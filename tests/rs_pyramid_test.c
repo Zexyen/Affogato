@@ -1,4 +1,4 @@
-/* games/bayonetta3/runtime/rs_pyramid.h: every size of the game's dynamic resolution keeps its depth levels, and nothing else is caught.
+/* runtime/rs_pyramid.h: every size of the game's dynamic resolution keeps its depth levels, and nothing else is caught.
  * clang -O2 -Wall -I runtime tests/rs_pyramid_test.c -o build/rs_pyramid_test */
 #include <stdio.h>
 #include "rs_pyramid.h"

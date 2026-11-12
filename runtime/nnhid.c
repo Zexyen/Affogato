@@ -646,13 +646,9 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
         ry = g->ry < -STICK_MAX ? -STICK_MAX : g->ry;
         wired = !g_x[slot].wireless;
     }
-    if (id == 0) {                                            /* [witchtime] button prompts follow the device: at once when it changes, else a few times a second */
-        void prompts_tick(void);
-        void menu_swap_tick(void);                            /* options_row.c */
-        static int used = -1, polls;
-        int changed = prompts_used >= 0 && prompts_used != used;
-        if (changed) { used = prompts_used; nnpad_prompts_used(used); }
-        if (changed || !(++polls & 15)) { prompts_tick(); menu_swap_tick(); }
+    if (id == 0) {                                            /* which device player 1 uses now: button prompts follow it (nnpad_button_prompts) */
+        static int used = -1;
+        if (prompts_used >= 0 && prompts_used != used) { used = prompts_used; nnpad_prompts_used(used); }
     }
     if (id == 0) record_or_replay(&buttons, &lx, &ly);
     if (lx < -STICK_MAX / 2) buttons |= 1ull << BTN_SL_LEFT;

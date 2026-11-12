@@ -95,12 +95,12 @@ GameStart prepare_game(const Paths& paths, int program, bool after_switch)
 	const std::string build = program_build(paths, program);
 	if (!file_exists(main_elf(paths, program)) || !file_exists(build + "/" + GAME_LIB) || !file_exists(build + "/" + GAME_EXE))
 	{
-		g.error = program ? "The Old Picture Book opens a second program of the game, which is not built: Rebuild with a dump that has it (README)."
+		g.error = program ? "The game asked for another of its programs, which is not built."
 			: "The game is not built yet.";
 		return g;
 	}
 	make_dir(paths.run);
-	// as games/bayonetta3/docs/STATUS.md runs it: the dump's data through targets/romfs, saves in build/userdata (..\userdata from build/run).
+	// as Witch Time's docs/STATUS.md runs it: the dump's data through targets/romfs, saves in build/userdata (..\userdata from build/run).
 	// After another program ran, by a switch or before it crashed, the variables it had are set again (Linux starts the
 	// launcher again in the same environment)
 	const char* last = std::getenv("WT_PROGRAM");

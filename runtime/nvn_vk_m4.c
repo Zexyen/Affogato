@@ -237,7 +237,7 @@ static void module_name(VkShaderModule mod, const SSrc *src) {
     vkSetDebugUtilsObjectNameEXT(V.device, &ni);
     printf("nvn_vk: shader module 0x%llx = %s\n", (unsigned long long)ni.objectHandle, nm);      /* GPU-AV names the module by handle only */
 }
-/* [witchtime] The scaled translations, made ahead (games/bayonetta3/docs/STATUS.md "Aspect ratios"). A run at resolution_scale 1.0 and 16:9
+/* [witchtime] The scaled translations, made ahead (Witch Time's docs/STATUS.md "Aspect ratios"). A run at resolution_scale 1.0 and 16:9
  * translates its fragment stages without the screen scale; a run at any other scale or aspect ratio needs them translated
  * with it (one set for every scale and ratio: the factors are push constants), 3,755 of them on the route measured: 29.5 s
  * of held loading screens the first time. So each fragment stage translated (not read from its record) in an unscaled run
@@ -2629,7 +2629,8 @@ static char g_prep_marker[240];
 static int g_prep_marked;
 static void pcache_save(void);
 static volatile int g_store_pct;
-#include "nvn_vk_store.c"                          /* session 11: the container store made by the host from data.arc */
+#include "hostrt.h"
+#include "nvn_vk_store.c"                          /* the game's folder: its shader containers into the store (vks_build_pkz) */
 static int prepfile_cmp(const void *a, const void *b) { const PrepFile *x = a, *y = b; return x->size < y->size ? 1 : x->size > y->size ? -1 : strcmp(x->name, y->name); }
 #define printf rpt_printf                  /* [Recomps#1] m4_report calls it inside its report: in order there, at once elsewhere */
 static void prep_line(const char *what) {

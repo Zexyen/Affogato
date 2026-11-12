@@ -232,7 +232,7 @@ bool create_shortcut(const std::string& desktop, const std::string& program, con
 		}
 		return o;
 	};
-	const std::string entry = "[Desktop Entry]\nType=Application\nName=Witch Time\nComment=Bayonetta 3, without the launcher's screens\n"
+	const std::string entry = "[Desktop Entry]\nType=Application\nName=Witch Time\nComment=The game, without the launcher's screens\n"
 		"Exec=\"" + value(program, true) + "\" --play\nPath=" + value(program.substr(0, program.find_last_of('/')), false) +
 		"\nIcon=" + value(icon, false) + "\nTerminal=false\nCategories=Game;\nStartupWMClass=witchtime\n";   // witchtime: the windows' app id
 	auto write = [&entry](const std::string& path) {

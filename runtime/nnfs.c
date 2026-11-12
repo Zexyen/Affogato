@@ -134,8 +134,6 @@ static void remove_tree(const char *dir) {
 #define FS_DIR_ROOTS (ROM_MOD_MAX + 2)
 static char g_rom_mod[ROM_MOD_MAX][MAX_PATH];            /* <mod>\romfs folders, the one that wins first */
 static int g_rom_mods;
-static char g_prompt_root[MAX_PATH];                     /* [Recomps#1] finding 148: the button prompt mod's romfs folder + '\' */
-static int g_prompt_swap;                                /* ... and its A / B and X / Y pictures change places (prompt_swap_open) */
 static int mod_cmp(const void *a, const void *b) { return _stricmp(*(char *const *)a, *(char *const *)b); }
 static int mod_family(const char *name) {                /* 2 playstation, 3 xbox, 0 neither: by the words of the name */
     char w[64]; int n = 0, fam = 0;
@@ -240,24 +238,6 @@ static void mod_report(const char *dir, const char *rel, int *files, int *repl, 
     } while (FindNextFileA(h, &fd));
     FindClose(h);
 }
-/* [Recomps#1] finding 148, Bayonetta 2 1.2: the HUD's action prompt ("Check", ...; FUN_7100d34050) has four button places
- * around its ring, top / left / right / bottom, given the masks of a table at 0x7101464340: X, Y, A, B (the Switch places;
- * only the place of the action's button is shown). With the face buttons by printed letter Y belongs at the top and A at
- * the bottom, as on a PlayStation or Xbox pad: the table becomes Y, X, B, A. Only that function reads it (the drawing, not
- * the input); it is written only when it holds the four values expected, so another game or version is left alone. The
- * ring's crescent turns toward the button by an angle the prompt's maker chooses from the button in code (A 0, B 90, X -90,
- * Y 180): scripts/prompt_fix.py patches those stores in the lifted C to take the angle of the button's place in this
- * table, so the ring follows this rewrite ("prompts:" lines). */
-static void prompt_places_by_letter(void) {
-    uint32_t *t = (uint32_t *)(uintptr_t)0x7101464340ull;
-    static const uint32_t sw[4] = {0x40, 0x80, 0x10, 0x20}, letter[4] = {0x80, 0x40, 0x20, 0x10};
-    DWORD old;
-    if (memcmp(t, sw, sizeof sw)) { printf("romfs mods: the action prompt's button places: not the table expected, left as they are\n"); return; }
-    if (!VirtualProtect(t, sizeof sw, PAGE_READWRITE, &old)) return;
-    memcpy(t, letter, sizeof letter);
-    VirtualProtect(t, sizeof sw, old, &old);
-    printf("romfs mods: the action prompt's button places follow the printed letters too (Y top, X left, B right, A bottom)\n");
-}
 static void rom_mods_init(void) {
     const char *env = getenv("WT_MODS");
     char dir[MAX_PATH], tmp[MAX_PATH], ini_path[MAX_PATH], pat[MAX_PATH], want[2][MAX_PATH];
@@ -315,16 +295,7 @@ static void rom_mods_init(void) {
         }
         if (nroots < 64) snprintf(roots[nroots++], MAX_PATH, "%s", romfs);
     }
-    if (prompt[0]) {
-        const char *e = getenv("WT_PROMPT_SWAP");      /* [Recomps#1] finding 148; TEST: 0 / 1 = never / always */
-        snprintf(g_rom_mod[g_rom_mods++], MAX_PATH, "%s", prompt);
-        snprintf(g_prompt_root, sizeof g_prompt_root, "%s\\", prompt);
-        g_prompt_swap = e && e[0] ? atoi(e) != 0 : nnpad_prompts_by_letter();
-        printf("romfs mods: button prompts for face buttons %s (from what drives A on player 1's pad%s)\n",
-               g_prompt_swap ? "by printed letter: the pictures of A and B, and of X and Y, change places" : "by position, as the mod draws them",
-               e && e[0] ? "; WT_PROMPT_SWAP" : "");
-        if (g_prompt_swap) prompt_places_by_letter();
-    }
+    if (prompt[0]) snprintf(g_rom_mod[g_rom_mods++], MAX_PATH, "%s", prompt);
     for (int i = nroots - 1; i >= 0 && g_rom_mods < ROM_MOD_MAX; i--) snprintf(g_rom_mod[g_rom_mods++], MAX_PATH, "%s", roots[i]);
     if (nroots + (prompt[0] != 0) > ROM_MOD_MAX) printf("romfs mods: more than %d mods with a romfs\\, the first ones by name are left out\n", ROM_MOD_MAX);
     for (int i = 0; i < g_rom_mods; i++) {
@@ -395,13 +366,6 @@ static int view_path(Mount *m, const char *rel, char *out) {
     }
     join(out, m->root, rel);
     return exists(out);
-}
-/* [witchtime] options_row.c: 1 when the RomFS file `rel` (e.g. "ui_000.pkz") the game reads is the one of the mod folder `mod` */
-int fs_rom_mod_serves(const char *rel, const char *mod) {
-    char out[MAX_PATH];
-    fs_roots();
-    for (int i = 0; i < g_rom_mods; i++) { join(out, g_rom_mod[i], rel); if (exists(out)) return strstr(g_rom_mod[i], mod) != NULL; }
-    return 0;
 }
 static int view_parent_is_dir(Mount *m, const char *rel) {
     char parent[MAX_PATH], host[MAX_PATH];
@@ -719,116 +683,6 @@ static void fs_QueryMountRomCacheSize(Ctx *c) {          /* (size_t *out) */
     RET(0);
 }
 
-/* [Recomps#1] finding 148: the prompt mod's face buttons for the printed-letter layout. Timo654's prompt mod (GameBanana
- * 360121) puts each PlayStation / Xbox picture where the Switch button sits (by position: Switch A, the right button, shows
- * Circle / Xbox B). With the face buttons by printed letter (nnpad_prompts_by_letter: A is the bottom button) the pictures
- * of A and B, and of X and Y, change places: when the game opens a .dat of the prompt mod, the records btn_001 (B) /
- * btn_002 (A) and btn_003 (Y) / btn_004 (X) of its .uvd atlases are found (PlatinumGames DAT: offset, extension and size
- * tables; UVD: count, record table, 96-byte records: name[64], id, texture, x, y, w, h, ...), and every read of the file
- * gets their texture and x, y, w, h exchanged. The mod's files stay as they are. */
-typedef struct { HANDLE h; int n; uint64_t off[8]; uint8_t val[8][20]; } PromptSwap;
-static PromptSwap g_pswap[16];
-static SRWLOCK g_pswap_lock = SRWLOCK_INIT;
-static int read_some(HANDLE h, uint64_t off, void *buf, DWORD n) {
-    OVERLAPPED ov = {0};
-    DWORD got = 0;
-    ov.Offset = (DWORD)off; ov.OffsetHigh = (DWORD)(off >> 32);
-    return ReadFile(h, buf, n, &got, &ov) && got == n;
-}
-static void prompt_swap_open(HANDLE h, const char *path) {
-    size_t lr = strlen(g_prompt_root), lp = strlen(path);
-    if (!g_prompt_swap || lp < 4 || _strnicmp(path, g_prompt_root, lr) || _stricmp(path + lp - 4, ".dat")) return;
-    uint32_t hd[7];                                      /* 'DAT\0', count, offsets, extensions, names, sizes, hash map */
-    if (!read_some(h, 0, hd, sizeof hd) || memcmp(hd, "DAT", 4) || !hd[1] || hd[1] > 4096) return;
-    uint32_t n = hd[1], *offs = calloc(n, 4), *sizes = calloc(n, 4);
-    char *ext = calloc(n, 4);
-    PromptSwap ps;
-    memset(&ps, 0, sizeof ps); ps.h = h;
-    if (offs && sizes && ext && read_some(h, hd[2], offs, 4 * n) && read_some(h, hd[3], ext, 4 * n) && read_some(h, hd[5], sizes, 4 * n)) {
-        for (uint32_t i = 0; i < n; i++) {
-            uint32_t u[4];                               /* textures, records, record table, texture table */
-            if (memcmp(ext + 4 * i, "uvd", 4) || sizes[i] < 16 || !read_some(h, offs[i], u, sizeof u)) continue;
-            if (!u[1] || u[1] > 65536 || (uint64_t)u[2] + 96ull * u[1] > sizes[i]) continue;
-            uint8_t *rec = malloc(96 * (size_t)u[1]);
-            int at[5] = {-1, -1, -1, -1, -1};
-            if (rec && read_some(h, (uint64_t)offs[i] + u[2], rec, 96 * u[1])) {
-                for (uint32_t k = 0; k < u[1]; k++) { const char *nm = (const char *)rec + 96 * k; if (!memcmp(nm, "btn_00", 6) && nm[6] >= '1' && nm[6] <= '4' && !nm[7]) at[nm[6] - '0'] = (int)k; }
-                for (int p = 1; p <= 3; p += 2) {        /* btn_001 <-> btn_002 (B, A), btn_003 <-> btn_004 (Y, X) */
-                    if (at[p] < 0 || at[p + 1] < 0 || ps.n + 2 > 8) continue;
-                    for (int s = 0; s < 2; s++) {
-                        ps.off[ps.n] = (uint64_t)offs[i] + u[2] + 96ull * (uint64_t)at[p + s] + 68;
-                        memcpy(ps.val[ps.n], rec + 96 * (size_t)at[p + 1 - s] + 68, 20);
-                        ps.n++;
-                    }
-                }
-            }
-            free(rec);
-        }
-    }
-    free(offs); free(sizes); free(ext);
-    if (!ps.n) return;
-    AcquireSRWLockExclusive(&g_pswap_lock);
-    for (int i = 0; i < 16; i++) if (!g_pswap[i].h) { g_pswap[i] = ps; break; }
-    ReleaseSRWLockExclusive(&g_pswap_lock);
-    printf("romfs mods: %s: the pictures of A and B, and of X and Y, change places\n", path + lr);
-}
-static void prompt_swap_read(HANDLE h, uint64_t off, uint8_t *buf, uint64_t got) {
-    if (!g_prompt_swap) return;
-    AcquireSRWLockShared(&g_pswap_lock);
-    for (int i = 0; i < 16; i++) {
-        if (g_pswap[i].h != h) continue;
-        for (int k = 0; k < g_pswap[i].n; k++) {
-            uint64_t a = g_pswap[i].off[k], b = a + 20, lo = a > off ? a : off, hi = b < off + got ? b : off + got;
-            if (lo < hi) memcpy(buf + (lo - off), g_pswap[i].val[k] + (lo - a), (size_t)(hi - lo));
-        }
-        break;
-    }
-    ReleaseSRWLockShared(&g_pswap_lock);
-}
-static void prompt_swap_close(HANDLE h) {
-    if (!g_prompt_swap) return;
-    AcquireSRWLockExclusive(&g_pswap_lock);
-    for (int i = 0; i < 16; i++) if (g_pswap[i].h == h) memset(&g_pswap[i], 0, sizeof g_pswap[i]);
-    ReleaseSRWLockExclusive(&g_pswap_lock);
-}
-
-/* [witchtime] The PC menu's hint (pcmenu.c): B3's pause menu reads ui/ui_photomode.dat from ui_000.pkz each time it opens (the
- * Options screen itself is loaded once at the start). The entry's offset is read from the archive's table at its first open
- * (format: games/bayonetta3/docs/RE_NOTES.md section 4); a read at that offset through a handle of that archive shows the hint. */
-void pcmenu_hint(void);
-static HANDLE g_ui_h[4];
-static volatile LONG g_ui_n;
-static int64_t g_ph_off = -2;                          /* -2 not looked up yet, -1 not in the archive */
-static void ui_pkz_open(HANDLE h, const char *game_path, const char *host_path) {
-    size_t n = strlen(game_path);
-    if (n < 11 || _stricmp(game_path + n - 11, "/ui_000.pkz")) return;
-    if (g_ph_off == -2) {
-        FILE *f = fopen(host_path, "rb");
-        uint8_t head[0x20], *t = NULL;
-        uint32_t count = 0, toff = 0, nsize = 0;
-        g_ph_off = -1;
-        if (f && fread(head, 1, 0x20, f) == 0x20 && !memcmp(head, "pkzl", 4)) {
-            memcpy(&count, head + 0x10, 4); memcpy(&toff, head + 0x14, 4); memcpy(&nsize, head + 0x18, 4);
-            size_t tl = (size_t)count * 0x20 + nsize;
-            if (count < 100000 && nsize < (16u << 20) && (t = malloc(tl + 1)) && !fseek(f, toff, SEEK_SET) && fread(t, 1, tl, f) == tl) {
-                t[tl] = 0;
-                for (uint32_t i = 0; i < count; i++) {
-                    uint32_t no; uint64_t off;
-                    memcpy(&no, t + i * 0x20, 4); memcpy(&off, t + i * 0x20 + 0x10, 8);
-                    if (no < nsize && !strcmp((char *)t + (size_t)count * 0x20 + no, "ui/ui_photomode.dat")) { g_ph_off = (int64_t)off; break; }
-                }
-            }
-        }
-        free(t);
-        if (f) fclose(f);
-        printf("pcmenu: the pause menu's ui/ui_photomode.dat %s\n", g_ph_off >= 0 ? "found in ui_000.pkz: the PC menu's hint is shown when the pause menu opens" : "NOT found in ui_000.pkz: no hint");
-    }
-    g_ui_h[InterlockedIncrement(&g_ui_n) & 3] = h;
-}
-static void ui_pkz_read(HANDLE h, int64_t off) {
-    if (off != g_ph_off) return;
-    for (int i = 0; i < 4; i++) if (g_ui_h[i] == h) { pcmenu_hint(); return; }
-}
 static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const char *path, int mode) */
     char rel[MAX_PATH], path[MAX_PATH];
     Mount *m = NULL;
@@ -860,12 +714,10 @@ static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const
         if (on) printf("fslog: open \"%s\" mode %d -> %s\n", STR(1), (int)A2, r ? "NOT FOUND" : "ok"); }
     if (r) { wr64(A0, 0); RET(r); return; }
     open_remember(h, (int)(A2 & 7), m);
-    ui_pkz_open(h, STR(1), path);
-    if (modded) prompt_swap_open(h, path);              /* [Recomps#1] finding 148 */
     wr64(A0, (uint64_t)h);
     RET(0);
 }
-static void fs_CloseFile(Ctx *c) { if (A0) { open_mode((HANDLE)A0, 1); prompt_swap_close((HANDLE)A0); CloseHandle((HANDLE)A0); } }
+static void fs_CloseFile(Ctx *c) { if (A0) { open_mode((HANDLE)A0, 1); CloseHandle((HANDLE)A0); } }
 extern int g_hitch_ms; void hitch_note(const char *s);      /* hitch.c: WT_HITCH */
 static uint64_t read_at(HANDLE h, int64_t offset, void *buf, uint64_t size) {
     uint64_t total = 0;
@@ -879,7 +731,6 @@ static uint64_t read_at(HANDLE h, int64_t offset, void *buf, uint64_t size) {
         if (!ReadFile(h, (char *)buf + total, chunk, &got, &ov) || got == 0) break;
         total += got;
     }
-    prompt_swap_read(h, (uint64_t)offset, (uint8_t *)buf, total);      /* [Recomps#1] finding 148 */
     /* [Recomps#1] the heap is write-watched (r2_imports.c): one CPU write per page of what was read, so the renderer's
      * texture-change check (nvn_gl.c ww_newest) sees the pages whatever the kernel's copy into them counts as */
     for (uint64_t off = 0; off < total; off += 4096 - (((uintptr_t)buf + off) & 4095)) { volatile uint8_t *q = (volatile uint8_t *)buf + off; *q = *q; }
@@ -889,7 +740,6 @@ static uint64_t read_at(HANDLE h, int64_t offset, void *buf, uint64_t size) {
 static volatile LONG g_read_log;
 static void fs_ReadFile(Ctx *c) {                     /* (handle, offset, buffer, size) */
     uint64_t got = read_at((HANDLE)A0, (int64_t)A1, (void *)(uintptr_t)A2, A3);
-    ui_pkz_read((HANDLE)A0, (int64_t)A1);
     if (InterlockedIncrement(&g_read_log) <= 60)
         trace_printf("     fs read offset %llx size %llx -> %llx bytes  from=%llx\n", (unsigned long long)A1,
                      (unsigned long long)A3, (unsigned long long)got, (unsigned long long)c->x[30] - 4);
@@ -898,7 +748,6 @@ static void fs_ReadFile(Ctx *c) {                     /* (handle, offset, buffer
 }
 static void fs_ReadFileCount(Ctx *c) {                /* (size_t *outRead, handle, offset, buffer, size) */
     uint64_t got = read_at((HANDLE)A1, (int64_t)A2, (void *)(uintptr_t)A3, A4);
-    ui_pkz_read((HANDLE)A1, (int64_t)A2);
     wr64(A0, got);
     if (got != A4 && getenv("WT_FSLOG")) printf("fslog: ReadFile(count) SHORT handle %llx offset %llx size %llx got %llx from=%llx\n", (unsigned long long)A1, (unsigned long long)A2, (unsigned long long)A4, (unsigned long long)got, (unsigned long long)c->x[30] - 4);   /* D2 debug */
     RET(0);

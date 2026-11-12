@@ -12,7 +12,6 @@ build (`scripts/setup.py` and the scripts it ran, removed from the repository on
 | lift | `lifter/recomp.py`, `lifter/recomp_eh.py` | `src/lifter/` |
 | compile | `scripts/compile_main.py` | `src/compile.rs` |
 | link | `scripts/build_runtime.py` | `src/link.rs` (split differently: "Prebuilt runtime" below) |
-| text | `scripts/pc_settings_mod.py`, `pkz.py`, `pgdat.py` | `src/text.rs` (also `pkz list`, `dat list` / `dat extract`) |
 | check | `lifter/test_ext.py`, `lifter/test_b3.py` (Unicorn) | skipped: a developer's check, `tools/lifter-check` (below) |
 
 Every file those steps wrote, it writes byte for byte the same, and its output lines, `build/setup_state.json` and
@@ -27,7 +26,7 @@ tools/wtbuild/target/release/wtbuild setup --dump <your dump folder> [--jobs N] 
                                            [--status] [--accept-modified] [--move-dump] [--mods <folder>] [--llvm <folder>]
 ```
 
-`--jobs N` defaults to half the logical CPUs (at most 24), for `compile` and `textures` too.
+`--jobs N` defaults to half the logical CPUs (at most 24), for `compile`.
 
 The launcher runs `build/wtbuild` (a release) or `tools/wtbuild/target/release/wtbuild` (a checkout); in a checkout
 where it was never built, the launcher says to run the `cargo build` line above.
@@ -49,8 +48,6 @@ and `romfs/` (the `.pkz` archives and `movie/`). Every step derives its files fr
 | lift | your main.elf -> `build/gen_eh` (C) |
 | compile | `build/gen_eh` -> `build/obj` (clang -O2; the longest step) |
 | link | `build/game.so` with the runtime (prebuilt, or built here); `game.dll` and `witch-time-game.exe` on Windows |
-| book | the Old Picture Book's program (program 1, README "The picture book"), when the dump has a `program1/` folder: checked by size and SHA-256, then convert, tables, lift, compile and link on `targets/program1` and `build/program1` (`src/layout.rs`; `--program 1` runs the developer commands on them); skipped without it |
-| text | the labels and values of the PC settings rows in the game's own text, as `mods/witchtime-pc-settings/` (from your dump's `ui_000.pkz`) |
 | check | skipped: the lifter's check against Unicorn is `tools/lifter-check` ("Regression tests" below) |
 
 ## Other commands
@@ -68,18 +65,12 @@ Mostly for developers; `--repo <folder>` names the checkout (default: the curren
 - `fake-nso <out.nso> [functions] [--seed N] [--extra <file.c|.s>]... [--ld <flag>]...`: the stand-in modules of
   `testdata/fake_main`, made with clang and ld.lld for AArch64 (`src/fake.rs` has the commands for the committed
   `main.nso` and `sdk.nso`).
-- `text [--romfs <folder>] [--dump <folder>] [--out <mods folder>]`, `textures [--romfs <folder>] [--dump <--pkz-dump folder>] [--jobs N]` (below).
 - `mods-tree <mods folder> [<main NSO>] [--ini=<mods.ini>]` (the launcher's Mods window),
   `mods-apply <mods folder> <main NSO> <in.elf> <out.elf> [--ini=<mods.ini>]`.
 - `sha256 <file>` (the launcher's updater).
-- `nvn-procs [<sdk.elf>] [name...]`: the sdk's NVN entry points, for `games/bayonetta3/lifter/sdklift_roots.txt`.
-- `pkz list <file.pkz>`, `dat list <file.dat>`, `dat extract <file.dat> <folder>` (refuses member names that would leave
-  the folder); the formats are in `games/bayonetta3/docs/RE_NOTES.md` section 4.
-- `fps-census <census at 60> <census above 60> [<fps_sites.txt>] [--all]` (`games/bayonetta3/docs/STATUS.md`, "Frame rates above 60").
+- `nvn-procs [<sdk.elf>] [name...]`: the sdk's NVN entry points, for `games/standin/lifter/sdklift_roots.txt`.
+- `fps-census <census at 60> <census above 60> [<fps_sites.txt>] [--all]` (`Witch Time's docs/STATUS.md`, "Frame rates above 60").
 - `lprof <lprof.txt> [threads (6)] [functions per list (25)]`: an `WT_LPROF` sample file (Linux).
-- `perf-bench run <scene> <scale> [--tag T] [--save DIR] [--desktop-scale F] [--secs N] [--env K=V]...` and
-  `perf-bench report <run dir>...` (Linux only: repeatable performance runs of the built game and their table,
-  `games/bayonetta3/docs/STATUS.md`, "Performance report").
 
 ## Mods
 
@@ -104,22 +95,6 @@ IPSwitch text patches (`.pchtxt`) and IPS / IPS32 patches (`.ips`), the formats 
 - **Build ID**: every file must name the build ID of your main (`@nsobid-<id>` / `<id>.ips`); a file for another build
   or module is refused.
 
-## Converted textures
-
-`wtbuild textures` is not a step of `setup`: the launcher runs it after a build that succeeds, unless `bc7_textures = off` or
-the drive lacks the room (#54); a build from the command line runs it by hand. It writes the game's 16,828 ASTC textures as BC7 to `build/cache/bc7`: 15.7 GB, and up to 3.2 GB more while it runs,
-about 16 minutes on 4 cores. It stops and resumes by family of archives (`src/texpack.rs`). `runtime/tex_pack.c`
-reads the result when `bc7_textures = on`; `games/bayonetta3/docs/STATUS.md`, "Converted textures" has the choice of format and the numbers.
-
-An archive entry that does not decode (a damaged or altered `.pkz`) is left out with a `left out:` line and a closing
-`warning:` line, which the launcher shows; the pack is made from the rest, and the game decodes those files itself, if it
-can (#158). A disk that cannot be read or written still fails the step. `build/logs/textures.log` keeps every run's lines.
-A family is not made again once its shard exists: after the archive is replaced, remove the converted textures first.
-
-ASTC is decoded by the runtime's own `tex_decode.c` (`build.rs` compiles it in, through `src/tex_shim.c`), BC7 encoded by
-Intel's ISPC encoder (`intel_tex_2`). That crate packs its encoder for MSVC only: on `x86_64-pc-windows-gnullvm`, what
-release.yml builds, it needs the archives under other names (the wtbuild step there) and three symbols (`msvc_shim`).
-
 ## Prebuilt runtime
 
 The runtime (`libwitchtime.so`, which the launcher loads, `witch-time-game`, which runs it as a program of its own,
@@ -128,14 +103,14 @@ are `extern const` variables there (`runtime/split`), defined in `game.so` by `r
 dump's sdk tables (`runtime/gen/sdkdata.c`, `sdklift_gen.c`). So the release workflow builds it once
 (`wtbuild runtime --out prebuilt`, against its own SDL3, FFmpeg 7.1 and a static glslang) and ships it in `prebuilt/`
 with a `manifest.json` that records the hash of the sources it was built from (`runtime/` but `gen/`, and
-`games/bayonetta3/lifter/sdklift_install.txt`). The link step copies it into `build/` when that hash matches and builds the runtime
+`games/standin/lifter/sdklift_install.txt`). The link step copies it into `build/` when that hash matches and builds the runtime
 itself otherwise (a checkout, or a release whose `runtime/` was edited), so changing the runtime works as before.
 
 What the player's PC compiles (the lifted code and those three files) uses only `runtime/freestanding` and clang's own
 headers, and `game.so` links with `-nostdlib` and the compiler's builtins: no libc development package, no system
 libraries. With the bundled compiler (`deps/llvm`, clang 23 and lld from LLVM's release, found before the system's)
 a player installs nothing to build. `wtbuild smoke` runs the tables, lift, compile and link steps on the stand-in
-modules (`testdata/fake_main`), checks that every symbol resolves (the game functions `games/bayonetta3/runtime/game_shim_eh.c` declares
+modules (`testdata/fake_main`), checks that every symbol resolves (the game functions `games/standin/runtime/game_shim_eh.c` declares
 may stay undefined) and runs `witch-time-game` until it has mapped the image; the release workflow runs it on the
 runtime it ships.
 
@@ -169,8 +144,6 @@ files in `testdata/golden`, made from stand-in programs with no game or sdk code
 | `lifter::eh::tests::lift_fake_main` | `nso2elf` and `lift --no-patches` of `testdata/fake_main/main.nso`: the conversion report, the sha256 of the ELF and of each C file, and the lift's log (510 functions, 24,850 instructions, 16 landing pads) | `lift_main.txt` |
 | `tables::tests::stand_ins` | the tables step on the stand-ins (`main.nso`, `sdk.nso`, `roots.txt`) in a tree with no `runtime/gen/`: the 8 files made from the dump and the printed lines, `sdk.elf` by its sha256, the 5 `runtime/gen_static` copies byte for byte | `tables/` |
 | `pchtxt::tests::random_mod_folders` | 60 random mod folders against a synthetic NSO and ELF: tree lines with and without the main, apply output and patched ELF, errors included (shown equal to `pchtxt.py` on 300 folders); plus unit tests of unescape, IPS, `mods.ini` keys and build IDs | `pchtxt_mods.txt` |
-| `text::tests::random_message_banks` | 10 made-up message banks in a stand-in `ui_000.pkz`: the archive's sha256 and the output, plus the archive's invariants (shown equal to `pc_settings_mod.py` on 30 archives) | `text_banks.txt` |
-| `perf_bench::tests::report_matches_the_python` | `perf-bench report` on four made-up runs | `perf_bench_report.md` |
 
 Other tests pin the compile and table flags (`compile::tests::lifted_flags_unchanged`, `link::tests::table_flags_unchanged`)
 and check the smaller commands one by one.
@@ -192,8 +165,8 @@ and check the smaller commands one by one.
   `UI_MARK_SITES`, the frame counters) or the sdk paths their code does not take, and nothing derived from a dump is
   committed. The compare scripts' dump modes (`compare_lift.py --main`, `compare_tables.py --exefs`,
   `compare_text.py --romfs --dump`) went with the Python. Their replacement is to compare two builds on your PC: run
-  `wtbuild lift targets/exefs/main.elf <dir>` (with the patches), `wtbuild tables .` (it writes `runtime/gen`) and
-  `wtbuild text --out <dir>` with the old and the new wtbuild, then `diff -r` the outputs; the lift is deterministic.
+  `wtbuild lift targets/exefs/main.elf <dir>` (with the patches) and `wtbuild tables .` (it writes `runtime/gen`)
+  with the old and the new wtbuild, then `diff -r` the outputs; the lift is deterministic.
 
 ### The lifter against Unicorn (tools/lifter-check)
 

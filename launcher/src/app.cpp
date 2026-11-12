@@ -28,14 +28,14 @@ const std::vector<Group>& groups()
 		{"II", "Unpack and apply mods", "Code files and your code mods", {"convert", "mods"}},
 		{"III", "Translate the code", "Switch code to portable C", {"tables", "lift"}},
 		{"IV", "Compile", "The longest step", {"compile"}},
-		{"V", "Link and finish", "The picture book, menu text, self-test", {"link", "book", "text", "check"}},
+		{"V", "Link and finish", "The game library and its self-test", {"link", "check"}},
 	};
 	return g;
 }
 float weight(const std::string& step)
 {
 	static const std::vector<std::pair<std::string, float>> w = {{"deps", 1}, {"verify", 6}, {"convert", 1}, {"mods", 1}, {"tables", 4},
-		{"lift", 20}, {"compile", 47}, {"link", 6}, {"book", 10}, {"text", 2}, {"check", 2}};
+		{"lift", 20}, {"compile", 47}, {"link", 18}, {"check", 2}};
 	for (auto& [s, v] : w)
 		if (s == step)
 			return v / 100.f;
@@ -51,7 +51,7 @@ const char* phase_of(const std::string& step)
 {
 	static const std::vector<std::pair<std::string, const char*>> p = {{"deps", "checking tools"}, {"verify", "checking your dump"},
 		{"convert", "unpacking"}, {"mods", "applying mods"}, {"tables", "reading the SDK"}, {"lift", "translating"},
-		{"compile", "compiling"}, {"link", "linking"}, {"book", "building the picture book"}, {"text", "making menu text"}, {"check", "self-testing"}};
+		{"compile", "compiling"}, {"link", "linking"}, {"check", "self-testing"}};
 	for (auto& [s, v] : p)
 		if (s == step)
 			return v;
@@ -76,23 +76,15 @@ const std::vector<SettingDef>& setting_defs()
 			{{"auto", "Auto"}, {"display", "Display"}, {"clock", "Clock"}, {"off", "Off"}, {"on", "On"}, {"mailbox", "Mailbox"}}, 0},
 		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 0, nullptr, "/launcher.ini"},
-		{"cutscene_fps", "Cutscene frame rate", "Title, menus and cutscenes; movies keep theirs", {{"30", "30 fps"}, {"60", "60 fps"}}, 0},
-		{"frame_rate", "Frame rate (experimental)", "Above 60 some effects may run fast; next start", {{"60", "60 fps"}, {"90", "90 fps"}, {"120", "120 fps"}}, 0},
-		{"resolution_scale", "Internal resolution", "What the game renders at; 900p is its own",
-			{{"0.4", "360p"}, {"0.5", "450p"}, {"0.6", "540p"}, {"0.75", "675p"}, {"0.8", "720p"}, {"1.0", "900p"}, {"1.2", "1080p"}, {"1.6", "1440p"}, {"2.0", "1800p"}, {"2.4", "2160p"}, {"3.0", "2700p"}},
+		{"resolution_scale", "Internal resolution", "What the game renders at, times its own size",
+			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
-		{"model_lod", "Model detail", "Highest keeps the finest detail at any distance", {{"game", "Game"}, {"highest", "Highest"}}, 1},
-		{"film_grain", "Film grain", "The game's moving noise; the vignette stays", {{"on", "On"}, {"off", "Off"}}, 1},
-		{"upscaler", "FSR 3.1", "Smooths edges; Quality and below upscale (experimental)",
-			{{"off", "Off"}, {"fsr3", "Native AA"}, {"fsr3_quality", "Quality"}, {"fsr3_balanced", "Balanced"}, {"fsr3_performance", "Performance"}, {"fsr3_ultra_performance", "Ultra Performance"}}, 1},
 		{"hdr", "HDR", "Auto follows the desktop's HDR; lights go above white", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
 		{"hdr_paper_white", "HDR white", "The game's white with HDR on; Auto is the desktop's",
 			{{"auto", "Auto"}, {"100", "100 nits"}, {"150", "150 nits"}, {"200", "200 nits"}, {"250", "250 nits"}, {"300", "300 nits"}, {"400", "400 nits"}}, 1},
 		{"hdr_peak", "HDR peak", "Your monitor's peak brightness, for the scene's lights",
 			{{"auto", "Auto"}, {"400", "400 nits"}, {"600", "600 nits"}, {"800", "800 nits"}, {"1000", "1000 nits"}, {"1500", "1500 nits"}, {"2000", "2000 nits"}, {"4000", "4000 nits"}}, 1},
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
-		{"aspect_ratio", "Aspect ratio", "Unlocked takes the window's shape; next start", {{"16:9", "Fixed"}, {"auto", "Unlocked"}}, 1},
-		{"hud_area", "HUD layout", "Wider than 16:9: HUD at the edges, or centred", {{"screen", "Full Screen"}, {"16:9", "Centered"}}, 1},
 		{"button_prompts", "Button prompts", "Auto follows what you use",
 			{{"auto", "Auto"}, {"playstation", "PlayStation"}, {"xbox", "Xbox"}, {"switch", "Switch"}, {"keyboard", "Keyboard"}}, 2, nullptr, "/controllers.ini", "general"},
 		{"swap_confirm", "Swap Confirm", "Menus only: B confirms, A goes back", {{"off", "Off"}, {"on", "On"}}, 2, nullptr, "/controllers.ini", "general"},
@@ -166,7 +158,9 @@ std::string minutes(double s)
 	return b;
 }
 
-// #54: 15.7 GB stay; up to 3.2 GB more while the largest archive family is unpacked
+// converted textures (a BC7 pack of the game's ASTC textures, runtime/tex_pack.c): off until the game's build tool has a
+// `textures` command that makes the pack; the sizes below are the first game's and want measuring again
+const bool TEXTURES = false;
 const double TEX_NEED = 19.5e9;
 double folder_bytes(const std::string& dir)
 {
@@ -1062,7 +1056,7 @@ void App::refresh_settings()
 	// the staircase (rows 500 dp wide from 620 dp) ends 20 dp inside the 1280 dp stage, however many rows a section has.
 	// Rows that step less than the diagonal (22.6 dp a 56 dp row) close in on its rule, 40 dp from the first row's corner:
 	// they come closer together too, so the last stays 12 dp clear (Graphics' nine, the converted textures' row too)
-	const float rows = float(settings.size() + (tab <= 1 ? 1 : 0)), tan22 = 0.4040f;   // Display: the desktop shortcut's row
+	const float rows = float(settings.size() + (tab == 0 || (tab == 1 && TEXTURES) ? 1 : 0)), tan22 = 0.4040f;   // Display: the desktop shortcut's row
 	row_step = rows > 1 ? std::min(26.f, 140.f / (rows - 1)) : 26.f;
 	row_pitch = rows > 1 ? std::clamp((row_step + 28.f / (rows - 1)) / tan22, 50.f, 56.f) : 56.f;
 	model.DirtyVariable("settings");
@@ -1090,10 +1084,10 @@ void App::refresh_settings()
 		std::snprintf(note, sizeof note, "Stopped part way, %.1f GB so far of about 16 GB. Continue, or remove them.", used / 1e9);
 	else
 		std::snprintf(note, sizeof note, "Normally made after a build. Takes about 16 GB of disk (%.0f GB free), 16 minutes on 4 cores, roughly 33 on a Steam Deck. Less CPU work while playing, a sharper picture.", room / 1e9);
-	tex_note = note;
-	tex_action = !built || complete || room + used < need ? "" : used > 0 ? "CONTINUE" : "CONVERT";
-	tex_remove = used > 0;
-	tex_switch = !complete ? "" : on ? "Turn off" : "Turn on";
+	tex_note = TEXTURES ? note : "";
+	tex_action = !TEXTURES || !built || complete || room + used < need ? "" : used > 0 ? "CONTINUE" : "CONVERT";
+	tex_remove = TEXTURES && used > 0;
+	tex_switch = !TEXTURES || !complete ? "" : on ? "Turn off" : "Turn on";
 	for (const char* v : {"tex_note", "tex_action", "tex_remove", "tex_switch"})
 		model.DirtyVariable(v);
 }
@@ -1374,7 +1368,7 @@ void App::tick()
 			play_after_stop = false;
 			want_play = true;
 		}
-		if (built_game && !runner.exit_code && built && ini_get(paths.config + "/graphics.ini", "", "bc7_textures", "on") == "on" && !file_exists(paths.build + "/cache/bc7/complete"))
+		if (TEXTURES && built_game && !runner.exit_code && built && ini_get(paths.config + "/graphics.ini", "", "bc7_textures", "on") == "on" && !file_exists(paths.build + "/cache/bc7/complete"))
 		{
 			std::error_code ec;
 			if (double(std::filesystem::space(paths.build, ec).available) + folder_bytes(paths.build + "/cache/bc7") >= TEX_NEED)
@@ -1434,7 +1428,7 @@ void App::play()
 	}
 	GameStart g = prepare_game(paths, program, after_switch);
 	if (!g.error.empty() && program)
-	{                                            // the picture book's program is missing: the next Play is the game again
+	{                                            // the other program is missing: the next Play is the game again
 		program_switch_drop(paths);
 		program = 0;
 	}

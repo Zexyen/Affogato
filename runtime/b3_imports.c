@@ -242,7 +242,7 @@ static void cxx_sleep_for(Ctx *c) {
 
 /* __nnmusl_init_dso: main's DT_INIT (musl _init) hands nnmusl the module's layout, linker symbols in x0..x7 and on the
  * stack, all of them relocated (a plain number such as an alignment arrives as image base + number). Read from B3's
- * main (games/bayonetta3/docs/RE_NOTES.md, "TLS"): x0 = image base, x2 = .tdata start, x3 = .tdata end, x4 = base + TLS alignment,
+ * main (Witch Time's docs/RE_NOTES.md, "TLS"): x0 = image base, x2 = .tdata start, x3 = .tdata end, x4 = base + TLS alignment,
  * x7 = end of the TLS block (.tbss end). The block sits at thread pointer + 16 rounded up to the alignment (AArch64
  * TLS variant 1, 16-byte TCB): main reads tpidr_el0 + 16 .. + 0x68 with local-exec offsets. Answer 1: _init then
  * skips its own init_array loop (boot.c runs the constructors). */

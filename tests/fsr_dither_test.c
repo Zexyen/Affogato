@@ -1,4 +1,4 @@
-/* Self-test of games/bayonetta3/runtime/fsr_dither.h (issue 118, step 2):
+/* Self-test of runtime/fsr_dither.h (issue 118, step 2):
  *   cc -Iruntime tests/fsr_dither_test.c -o /tmp/fsr_dither_test && /tmp/fsr_dither_test */
 #include "fsr_dither.h"
 #include <assert.h>

@@ -26,9 +26,9 @@ pub struct Image {
     pub patches: HashMap<i64, u32>,
     /// the frame counters that move by the game time due (fps::counters; main's, as the patches: empty for a stand-in)
     pub fps_counters: std::collections::HashSet<i64>,
-    /// [witchtime] this main is Bayonetta 3 (PRJ_040): only then do its address tables (host overrides, UI sites, the
-    /// Options rows, the frame counters) apply; program 1 of the same game (the picture book, PRJ_041) has other code
-    pub b3: bool,
+    /// this main is the game the address tables of crate::game are for (game::is_game): only then do its host
+    /// overrides, patches and frame counters apply; another program of the same application has other code
+    pub game: bool,
 }
 
 /// .text size (the first PT_LOAD) and the DYNAMIC tags (first value of each tag).
@@ -77,7 +77,7 @@ impl Image {
             strtab: g(5),
             patches: HashMap::new(),
             fps_counters: Default::default(),
-            b3: crate::game::is_b3(&img),
+            game: crate::game::is_game(&img),
             img,
         }
     }
@@ -92,7 +92,8 @@ impl Image {
         u32_at(&self.img, self.file_off + (addr - self.base) as usize)
     }
 
-    /// the word in the file, without patches
+    /// the word in the file, without patches (for a game's patches: crate::game::patches)
+    #[allow(dead_code)]
     pub fn raw_word(&self, addr: i64) -> u32 {
         u32_at(&self.img, self.file_off + (addr - self.base) as usize)
     }

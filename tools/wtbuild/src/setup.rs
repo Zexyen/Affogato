@@ -14,10 +14,10 @@
 //!   check    skipped: the lifter against Unicorn is a developer's tool (tools/lifter-check)
 
 use crate::compile::{self, which};
-use crate::game::{EXEFS, PROGRAM1_EXEFS, REQUIRED, ROMFS_FILES, ROMFS_MANIFEST, VERSION};
+use crate::game::{EXEFS, REQUIRED, ROMFS_FILES, ROMFS_MANIFEST, VERSION};
 use crate::target::{self, Target};
 use crate::util::{fmt_secs, py_repr, sha256_file};
-use crate::{lifter, link, nso, pchtxt, tables, text};
+use crate::{lifter, link, nso, pchtxt, tables};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -27,10 +27,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-const STEPS: [&str; 11] = ["deps", "verify", "convert", "mods", "tables", "lift", "compile", "link", "book", "text", "check"];
+const STEPS: [&str; 9] = ["deps", "verify", "convert", "mods", "tables", "lift", "compile", "link", "check"];
 /// cheap: deps finds the tools every later step uses, mods notices a changed mods folder
 const ALWAYS: [&str; 2] = ["deps", "mods"];
-const REDO_ON_UPDATE: [&str; 7] = ["tables", "lift", "compile", "link", "book", "text", "check"];
+const REDO_ON_UPDATE: [&str; 5] = ["tables", "lift", "compile", "link", "check"];
 
 const ENCRYPTED: [&str; 5] = [".nsp", ".xci", ".nca", ".nsz", ".xcz"];
 
@@ -529,7 +529,10 @@ fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
         }
     }
     let mut warnings = Vec::new();
-    for (name, _size, digest, bid) in EXEFS {
+    if EXEFS.is_empty() {
+        return Err(Fail(format!("this checkout names no game yet: fill in games/{}/wtbuild/mod.rs", crate::game::NAME)));
+    }
+    for &(name, _size, digest, bid) in EXEFS {
         let p = exefs.join(name);
         if !p.is_file() {
             if REQUIRED.contains(&name) {
@@ -570,7 +573,7 @@ fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
                 name,
                 got.unwrap_or_else(|| "None".into()),
                 VERSION,
-                EXEFS[0].3.unwrap()
+                EXEFS[0].3.unwrap_or("none")
             )));
         } else {
             warnings.push(format!("exefs/{} differs from the expected version (modified or other version)", name));
@@ -585,7 +588,7 @@ fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
         }
         warnings.push(format!("{}: the file list differs (other version, or modded)", msg));
     }
-    for (rel, size, want) in ROMFS_FILES {
+    for &(rel, size, want) in ROMFS_FILES {
         let p = romfs.join(rel);
         if fs::metadata(&p).map(|m| m.len()).ok() != Some(size) || sha256_file(&p).ok().as_deref() != Some(want) {
             warnings.push(format!("romfs/{} differs (corrupt, other version, or modded)", rel));
@@ -860,7 +863,7 @@ fn step_lift(cx: &mut Ctx) -> Result<(), Fail> {
     cx.logged("lift", |log| {
         let img = fs::read(&elf).map_err(|e| format!("{}: {}", elf.display(), e))?;
         let mut im = lifter::Image::main(img);
-        crate::game::options_row_patches(&mut im)?;
+        crate::game::patches(&mut im)?;
         lifter::eh::lift_main(&im, &out, log).map(|_| ())
     })
     .map(|_| ())
@@ -907,108 +910,11 @@ fn step_link(cx: &mut Ctx) -> Result<(), Fail> {
     Ok(())
 }
 
-fn step_book(cx: &mut Ctx) -> Result<(), Fail> {
-    let repo = cx.root().to_path_buf();
-    let (targets1, build1, _) = crate::layout::folders(&repo, 1);
-    // the dump's program1/; when the dump folder itself is gone (moved, deleted, its drive unplugged), the copy a
-    // finished book step left in targets/program1: an update redoes this step, and no other step it redoes needs the
-    // dump. A dump without program1/ skips it, so taking the folder out gets past a book that fails
-    let dump = cx.dump.as_deref().map(Path::new).filter(|d| d.is_dir());
-    let built = link_outputs(Target::host()).iter().all(|f| build1.join(f).is_file());
-    let src = match dump {
-        Some(d) if d.join("program1").join("exefs").join("main").is_file() => d.join("program1"),
-        None if built && targets1.join("exefs").join("main").is_file() => targets1.clone(),
-        _ => {
-            say("  skipped: the dump has no program1 folder, so the Old Picture Book cannot open (README, \"The picture book\")");
-            return Ok(());
-        }
-    };
-    for (name, size, sha) in PROGRAM1_EXEFS {
-        let f = src.join("exefs").join(name);
-        let have = (fs::metadata(&f).map(|m| m.len()).unwrap_or(0), sha256_file(&f).unwrap_or_default());
-        if have != (size, sha.to_string()) {
-            return Err(Fail(format!(
-                "program1/exefs/{}: not the picture book's program of this version (size {}, SHA-256 {}); expected {} bytes, {}",
-                name, have.0, have.1, size, sha
-            )));
-        }
-    }
-    // "Move the game data here" moved the romfs into targets/program1 the first time
-    if !src.join("romfs").join("root_000.pkz").is_file() && !targets1.join("romfs").join("root_000.pkz").is_file() {
-        return Err(Fail("program1/romfs/root_000.pkz is missing: the picture book's program needs its romfs too".into()));
-    }
-    crate::layout::set_program(1);
-    let r = build_program(cx, &repo, &src);
-    crate::layout::set_program(0);
-    r
-}
-
-/// the dump has the picture book's program, and build1 (build/program1) has no finished link of it
-fn book_not_built(dump: Option<&str>, build1: &Path) -> bool {
-    dump.map_or(false, |d| Path::new(d).join("program1").join("exefs").join("main").is_file())
-        && link_outputs(Target::host()).iter().any(|f| !build1.join(f).is_file())
-}
-
-fn build_program(cx: &mut Ctx, repo: &Path, src: &Path) -> Result<(), Fail> {
-    let (targets, build) = (crate::layout::targets(repo), crate::layout::build(repo));
-    let exefs = targets.join("exefs");
-    fs::create_dir_all(&exefs).map_err(|e| Fail(e.to_string()))?;
-    if src != targets {
-        // never with src == targets: place_folder's move would delete the files it keeps
-        for (name, _, _) in PROGRAM1_EXEFS {
-            copy2(&src.join("exefs").join(name), &exefs.join(name)).map_err(|e| Fail(format!("program1/exefs/{}: {}", name, e)))?;
-        }
-        say(format!("  targets/program1/romfs: {}", place_folder(&targets.join("romfs"), &src.join("romfs"), cx.a.move_dump)?));
-    } else {
-        say("  targets/program1: from the last build (the dump folder is gone)");
-    }
-    for name in ["main", "sdk"] {
-        convert_nso(&exefs.join(name), &exefs.join(format!("{}.elf", name))).map_err(|e| Fail(format!("program1 {}: {}", name, e)))?;
-    }
-    cx.logged("book-tables", |log| tables::run(repo, log))?;
-    let (elf, gen_eh) = (exefs.join("main.elf"), build.join("gen_eh"));
-    cx.logged("book-lift", |log| {
-        let img = fs::read(&elf).map_err(|e| format!("{}: {}", elf.display(), e))?;
-        lifter::eh::lift_main(&lifter::Image::main(img), &gen_eh, log).map(|_| ())
-    })?;
-    let (r, clang, jobs) = (cx.repo.clone(), cx.clang.clone(), cx.jobs);
-    let out = cx.logged("book-compile", |log| compile::run_step(&r, &clang, Target::host(), jobs, &child_env, log))?;
-    say(format!("  {}", out.lines().find(|l| l.starts_with("compiled ")).unwrap_or("compiled")));
-    cx.logged("book-link", |log| link::run_step(repo, &clang, Target::host(), &child_env, log))?;
-    for f in link_outputs(Target::host()) {
-        if !build.join(f).is_file() {
-            return Err(Fail(format!("build/program1/{} is missing after the link (see {})", f, cx.logs.join("book-link.log").display())));
-        }
-    }
-    // the release ships SDL3 in build/ only, and a Windows program finds its DLLs beside it
-    for f in ["SDL3.dll", "libSDL3.so.0"] {
-        let from = cx.build.join(f);
-        if from.is_file() {
-            // a running picture book has it loaded (#127)
-            crate::link::make_way(&build.join(f))
-                .and_then(|_| copy2(&from, &build.join(f)))
-                .map_err(|e| Fail(format!("build/program1/{}: {}", f, e)))?;
-        }
-    }
-    say("  build/program1: the picture book's program is built");
-    Ok(())
-}
-
-fn step_text(cx: &mut Ctx) -> Result<(), Fail> {
-    let root = cx.root().to_path_buf();
-    let romfs = cx.targets.join("romfs");
-    let mods = root.join("mods");
-    let out = cx.logged("text", |log| text::run(&root, &romfs, None, &mods, &child_env, log))?;
-    say(format!("  {}", out.trim().lines().last().unwrap_or("")));
-    Ok(())
-}
-
 fn step_check(_cx: &mut Ctx) -> Result<(), Fail> {
     say("  skipped (a developer's check of the lifter against Unicorn: cargo run --release --manifest-path tools/lifter-check/Cargo.toml)");
     Ok(())
 }
 
-// ---------------------------------------------------------------------------------------------- updates
 /// A newer Witch Time unpacked over a finished build: the files the later steps read have changed, so tables, lift,
 /// compile, link, text and check run again (compile then compiles only the C files that changed). This program itself
 /// stands for the lifter and the build scripts.
@@ -1149,10 +1055,6 @@ pub fn main(args: &[String]) -> i32 {
             done.remove(*s);
         }
     }
-    // a book step that found no program1 folder is done, so one put in the dump since then is built at the next run
-    if cx.done().contains_key("book") && book_not_built(cx.dump.as_deref(), &crate::layout::folders(Path::new(&repo), 1).1) {
-        cx.done().remove("book");
-    }
     let t_all = Instant::now();
     let n = STEPS.len();
     for (i, s) in STEPS.iter().enumerate() {
@@ -1171,8 +1073,6 @@ pub fn main(args: &[String]) -> i32 {
             "lift" => step_lift,
             "compile" => step_compile,
             "link" => step_link,
-            "book" => step_book,
-            "text" => step_text,
             _ => step_check,
         };
         // a bug (or a file of a shape nobody expected) ends the step with a message, not without its FAILED line
@@ -1202,7 +1102,7 @@ pub fn main(args: &[String]) -> i32 {
         }
         cx.save();
         say(format!(
-            "Start the game: build/{} targets/exefs/main.elf (games/bayonetta3/docs/STATUS.md)",
+            "Start the game: build/{} targets/exefs/main.elf (Witch Time's docs/STATUS.md)",
             Target::host().game_exe()
         ));
     }
@@ -1256,21 +1156,4 @@ mod tests {
         fs::remove_dir_all(&t).unwrap();
     }
 
-    #[test]
-    fn book_added_after_a_build() {
-        let t = std::env::temp_dir().join(format!("wtbuild_book_{}", std::process::id()));
-        let (dump, build1) = (t.join("dump"), t.join("build").join("program1"));
-        fs::create_dir_all(&build1).unwrap();
-        let d = dump.to_str();
-        assert!(!book_not_built(None, &build1)); // no dump known: nothing to build
-        assert!(!book_not_built(d, &build1)); // a dump without program1
-        fs::create_dir_all(dump.join("program1").join("exefs")).unwrap();
-        fs::write(dump.join("program1").join("exefs").join("main"), b"m").unwrap();
-        assert!(book_not_built(d, &build1)); // put in the dump after the build
-        for f in link_outputs(Target::host()) {
-            fs::write(build1.join(f), b"x").unwrap();
-        }
-        assert!(!book_not_built(d, &build1)); // built
-        fs::remove_dir_all(&t).unwrap();
-    }
 }

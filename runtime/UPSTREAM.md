@@ -33,7 +33,7 @@ Kept although test/diagnostic only: `hitch.c` (frame-timing log, woven into rend
 ## Generated (`gen/`, by the tables step, `wtbuild tables`)
 `image_layout.h`, `imports_all.txt`, `sdkdata.c` (8 `nn::util` constants from our sdk), empty audit lists, and `sdklift_gen.c` /
 `sdklift_install.h` / `sdklift_report.txt`: the SDK functions lifted from our sdk (`tools/wtbuild/src/sdklift.rs`; roots in
-`games/bayonetta3/lifter/sdklift_roots.txt`, installed over the imports in `games/bayonetta3/lifter/sdklift_install.txt`; on 2026-10-16 61 functions,
+`games/standin/lifter/sdklift_roots.txt`, installed over the imports in `games/standin/lifter/sdklift_install.txt`; on 2026-10-16 61 functions,
 4,662 instructions, about 385 KB of C). `targets/exefs/sdk.elf` is written too. The audit lists do not depend on the
 dump: they are copies of `gen_static/` (its README). The rest
 of `gen/` is made from the player's own dump and is never committed or published. The tables step was
@@ -90,12 +90,12 @@ Dependencies (2026-10-16: found through an environment variable or `deps/<name>`
   must be re-derived for our sdk (NVN 3.6.0) and lifted with sdklift.
 - `nvn_sdk.c`: **rewritten for our NVN 3.6.0** (offsets, builder/texture layouts, NvRmNvgpuDevice / HwHalFunctions_GM200 model,
   format table 0x923078). Raw storage class functions trap (not in 3.6.0). Lifted code from lifter/sdklift.py (roots in
-  games/bayonetta3/lifter/sdklift_roots.txt) via `runtime/gen/make_gen.py`.
+  games/standin/lifter/sdklift_roots.txt) via `runtime/gen/make_gen.py`.
 - `nvn_sdk.h`: format-table comment.
 - `nnsdk2.c`: `RECOMPS_NVN_SELFTEST=1` (with WT_SDK_SELFTEST=1) runs only the nvn_sdk checks.
 - `nvn_vk_m4.c`: `g_game_tables` defaults to 0 (Smash 13.0.4 offset tables outside our image).
 - `r2_imports.c`: nn::vi::SetLayerScalingMode.
-- `gen/make_gen.py`: `sdklift_install.h` from `games/bayonetta3/lifter/sdklift_install.txt` (imports whose host handler is replaced by lifted
+- `gen/make_gen.py`: `sdklift_install.h` from `games/standin/lifter/sdklift_install.txt` (imports whose host handler is replaced by lifted
   SDK code); NumberLineAllocator (10 imports) is the first such family.
 - `os_threads.c`: guest ThreadType kept in step with the SDK: state byte +0x40 (1 created, 3 started, 4 exited, 0
   destroyed), name pointer +0x1a8; DestroyThread waits for the host thread; ReleaseSemaphore(sem, count).
@@ -233,14 +233,14 @@ nnmusl TLS registration, pthread / libc++ once and thread id, SdkMutexType, pmr 
 no-ops), `boot.c` (phase 0: main's DT_INIT), `os_threads.c` (TLS image in every thread block), `nnfs.c` (SDK 13 fs
 variants), `nvn_stub.c` (API 55.12 default), `r2_imports.c` (3,285 MB application memory), `nnsdk2.c` (empty install
 list), `gen/make_gen.py` (layout from DYNAMIC, DT_INIT, NVN 13.3.2 device answers). `nvn_sdk.c` still holds B2's SDK
-3.6.0 addresses (games/bayonetta3/docs/STATUS.md, next step 1).
+3.6.0 addresses (Witch Time's docs/STATUS.md, next step 1).
 
 ## Witch Time
 - `boot.c`, `display.c`, `nnapplet.c`, `nnnet_c4a.inc`: name **Witch Time** (B3 Recomp from 2026-10-23, renamed 2026-10-27), so it does not clash with B2recomp's:
   process name (`prctl(PR_SET_NAME)`, Linux; threads inherit it), SDL app metadata (name "Witch Time", app id `witchtime`),
   window title "Witch Time" (WT_TITLE still overrides), class `witchtime_window`, software keyboard dialog
   "Software keyboard (Witch Time)", the online-mode message box.
-- 2026-10-28, aspect ratios (`[witchtime]`, games/bayonetta3/docs/STATUS.md "Aspect ratios"): `gfx_options.c|h` `aspect_ratio` (handed on as
+- 2026-10-28, aspect ratios (`[witchtime]`, Witch Time's docs/STATUS.md "Aspect ratios"): `gfx_options.c|h` `aspect_ratio` (handed on as
   RECOMPS_ASPECT); `r2_imports.c` more application memory for the wider render-target heap; `nvn_vk_draw.c` 16:9 targets in a
   wider window made wider (`rs_xstretch`, `rs_169_class`), `mx_fcs_y` (push constants 16 -> 20 bytes, also `nvn_vk_m4.c`);
   `mx_translate.c` `gl_FragCoord.y` scaled by `mx_fcs_y`; `nvn_vk_m4.c` fragment-stage key `rs1` -> `rs2`.

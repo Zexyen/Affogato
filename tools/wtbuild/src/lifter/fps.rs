@@ -1,4 +1,4 @@
-//! Frame rates above 60 (games/bayonetta3/docs/STATUS.md, "Frame rates above 60"): the game's per-frame accumulations, found by their
+//! Frame rates above 60 (Witch Time's docs/STATUS.md, "Frame rates above 60"): the game's per-frame accumulations, found by their
 //! form in the machine code. A site is a load of a field, an add or subtract on the loaded value (an immediate, a
 //! register, a float register) and a store of the result to the same field ([Xn + off]), in straight-line code (a
 //! conditional branch between them is allowed) with Xn unchanged. The census (WTBUILD_FPS_CENSUS=1 at lift time, then a
@@ -276,7 +276,7 @@ pub fn sites(im: &Image, entry: i64, end: i64) -> Vec<Site> {
 }
 
 /// WTBUILD_FPS_CENSUS=1 at lift time: every site's store reports its site, field and the value stored first
-/// (games/bayonetta3/runtime/game_shim_eh.c fps_census; a test build: the normal lift writes the files back)
+/// (games/standin/runtime/game_shim_eh.c fps_census; a test build: the normal lift writes the files back)
 pub fn census_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("WTBUILD_FPS_CENSUS").map(|v| v == "1").unwrap_or(false))
@@ -395,7 +395,7 @@ mod tests {
             strtab: 0,
             patches: Default::default(),
             fps_counters: Default::default(),
-            b3: false,
+            game: false,
         };
         let got: Vec<(i64, i64, i64, u32, i64)> =
             sites(&im, b, b + 4 * words.len() as i64).iter().map(|s| (s.load - b, s.op - b, s.store - b, s.base, s.off)).collect();

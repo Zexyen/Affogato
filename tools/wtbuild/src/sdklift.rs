@@ -2,7 +2,7 @@
 //!
 //! The SDK image is mapped by sdklift_rt.c at SDK_BASE; a call from a lifted function goes to another lifted SDK
 //! function, to the host handler of the same name (an exported SDK function the game imports: a "cut"), or to a trap.
-//! games/bayonetta3/lifter/sdklift_roots.txt: one mangled name per line = root; `cut <name>`, `trap <name>`, `lift <name>`,
+//! games/standin/lifter/sdklift_roots.txt: one mangled name per line = root; `cut <name>`, `trap <name>`, `lift <name>`,
 //! `addr <hex> [label]`, `nvn <nvnName>`, `vmethod <typeinfo name> <hex offset> <label>`.
 
 use crate::lifter::{extent, CallEnv, Fn, Image, Plt, Unimpl};
@@ -96,7 +96,7 @@ fn load(d: Vec<u8>, gen: &Path) -> Result<Sdk, String> {
         strtab: strtab as i64,
         patches: HashMap::new(),
         fps_counters: Default::default(),
-        b3: false,
+        game: false,
         img: d,
     };
     Ok(Sdk {

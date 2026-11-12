@@ -77,9 +77,9 @@ static const char *const k_default_ini =
 "\r\n"
 "; resolution_scale = 1.0\r\n"
 /* PR #8 (stephenjayakar): the range goes above 1.0 (supersampling); capped at 2.0 there (review 2026-10-16), strong GPUs only */
-/* [witchtime] Bayonetta 3's sizes (1600x900) and the measurements of 2026-10-25 (games/bayonetta3/docs/STATUS.md, "Resolution scale") */
-";   Internal resolution scale, 0.25 to 3.0 (Vulkan only; OpenGL ignores it). 1.0 = the game's own size: Bayonetta 3\r\n"
-";   renders at 1600x900. 1.2 = 1920x1080, 1.6 = 2560x1440, 2.4 = 3840x2160 (4K): drawn larger, shown at the window's\r\n"
+/* [witchtime] Bayonetta 3's sizes (1600x900) and the measurements of 2026-10-25 (Witch Time's docs/STATUS.md, "Resolution scale") */
+";   Internal resolution scale, 0.25 to 3.0 (Vulkan only; OpenGL ignores it). 1.0 = the game's own size. For a game that\r\n"
+";   renders at 1600x900: 1.2 = 1920x1080, 1.6 = 2560x1440, 2.4 = 3840x2160 (4K): drawn larger, shown at the window's\r\n"
 ";   size (width / height above). Measured on an RX 9070 XT (2026-10-25): 59.6-59.9 fps in a fight at every one of\r\n"
 ";   them; 2.4 takes about 1 GB of video memory more. The first run at a scale other than 1.0 holds the loading screens\r\n"
 ";   for about two minutes once, while the shaders are translated for it.\r\n"
@@ -124,16 +124,11 @@ static const char *const k_default_ini =
 ";   'frame-time:' line in the log. (Bars drawn into the picture are not implemented yet.)\r\n"
 "frame_time_overlay = off\r\n"
 "\r\n"
-"; pause_hint = first | always | off\r\n"
-";   The small \"PC SETTINGS  F1 \xC2\xB7 Start + Select\" note at the bottom right when the game's pause menu opens. first: only at the\r\n"
-";   first pause after each start. always: at every pause. off: never.\r\n"
-"pause_hint = first\r\n"
-"\r\n"
 "; frame_rate = 60      (60 .. 120; EXPERIMENTAL above 60)\r\n"
 ";   60: the game as made. 61 .. 120: the game's frame clock measures real time (its 1.0 floor lowered,\r\n"
-";   games/bayonetta3/runtime/game_shim_eh.c h_frame_clock) and the runtime paces the game at this value; the title, menus and cutscenes\r\n"
+";   games/standin/runtime/game_shim_eh.c h_frame_clock) and the runtime paces the game at this value; the title, menus and cutscenes\r\n"
 ";   run at it too (as cutscene_fps = 60). The game's timers that count frames are converted one by one\r\n"
-";   (games/bayonetta3/lifter/fps_counters.txt; games/bayonetta3/docs/STATUS.md, \"Frame rates above 60\"): some effects, input windows and countdowns\r\n"
+";   (games/standin/lifter/fps_counters.txt; Witch Time's docs/STATUS.md, \"Frame rates above 60\"): some effects, input windows and countdowns\r\n"
 ";   may still run faster than at 60.\r\n"
 "frame_rate = 60\r\n"
 "\r\n"
@@ -194,11 +189,8 @@ static const char *const k_default_ini =
 "; hdr_gamma = 2.2 | srgb\r\n"
 ";   How the game's colours are read with HDR on. 2.2: as an SDR monitor shows them (deep blacks). srgb: as Windows\r\n"
 ";   shows SDR programs in HDR (lighter dark parts).\r\n"
-"hdr_gamma = 2.2\r\n"
-"\r\n"
-"; discord_presence = on | off\r\n"
-";   on: a running Discord client shows your friends the chapter, verse, difficulty, area and time in the chapter.\r\n"
-"discord_presence = on\r\n";
+"hdr_gamma = 2.2\r\n";
+
 
 #define GFX_LOW_SCALE 0.5f
 #define GFX_LOW_SCALE_TEXT "0.50"
@@ -286,8 +278,6 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "hdr_peak")) { float v = (float)atof(val); o->hdr_peak = v >= 80.0f && v <= 10000.0f ? v : 0.0f; }      /* [witchtime] auto, or a value out of range */
         else if (!_stricmp(key, "cutscene_fps")) o->cutscene_fps = atoi(val) == 60 ? 60 : 30;      /* [witchtime] */
         else if (!_stricmp(key, "bc7_textures")) o->bc7_textures = !_stricmp(val, "on");      /* #54 */
-        else if (!_stricmp(key, "pause_hint")) {}      /* [witchtime] read by pcmenu.c (pcmenu_hint) */
-        else if (!_stricmp(key, "discord_presence")) {}      /* [witchtime] read by presence.c */
         else if (!_stricmp(key, "hud_area")) o->hud_centre = !strcmp(val, "16:9");      /* [witchtime] */
         else if (!_stricmp(key, "aspect_ratio")) { float a, b; int n = sscanf(val, "%f:%f", &a, &b); o->aspect_ratio = !_stricmp(val, "auto") ? -1.0f : n == 2 && b > 0 ? a / b : n == 1 ? a : 0.0f; }      /* [witchtime] */
         else unknown++;
@@ -319,7 +309,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     if (o->aspect_ratio != -1.0f && (!(o->aspect_ratio >= 0.25f && o->aspect_ratio <= 8.0f) || fabsf(o->aspect_ratio - 16.0f / 9.0f) < 0.001f)) o->aspect_ratio = 0.0f;
     if (o->aspect_ratio > 0.0f && !getenv("RECOMPS_ASPECT")) { char n[32]; snprintf(n, sizeof n, "%.6f", o->aspect_ratio); _putenv_s("RECOMPS_ASPECT", n); }
     if (o->hud_centre && !getenv("RECOMPS_HUD_CENTRE")) _putenv_s("RECOMPS_HUD_CENTRE", "1");
-    if (getenv("RECOMPS_ASPECT")) printf("graphics options: aspect_ratio %s (the game's screen width / height; experimental, games/bayonetta3/docs/STATUS.md \"Aspect ratios\")\n", getenv("RECOMPS_ASPECT"));
+    if (getenv("RECOMPS_ASPECT")) printf("graphics options: aspect_ratio %s (the game's screen width / height; experimental, Witch Time's docs/STATUS.md \"Aspect ratios\")\n", getenv("RECOMPS_ASPECT"));
     /* [Recomps#1] frame_rate above 60: switch on the game library's uncapped clock (game_shim_eh.c h_frame_clock), which reads
      * RECOMPS_UNCAP with getenv the first time the game's clock runs (after this, at the first frame).
      * The UCRT environment is one per process, so game.dll sees what is set here. Set variables (test runs) win. */
@@ -329,7 +319,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         int paced = !(pe && !atoi(pe));
         _putenv_s("RECOMPS_UNCAP", "1");
         if (!getenv("RECOMPS_UNCAP_FPS")) _putenv_s("RECOMPS_UNCAP_FPS", paced ? "0" : n);
-        printf("graphics options: frame_rate=%d: the game's clock measures real time, %s %d fps (experimental; games/bayonetta3/docs/STATUS.md, \"Frame rates above 60\")\n", o->frame_rate,
+        printf("graphics options: frame_rate=%d: the game's clock measures real time, %s %d fps (experimental; Witch Time's docs/STATUS.md, \"Frame rates above 60\")\n", o->frame_rate,
                paced ? "the game released and its pictures presented on a steady tick of" : "NOT capped (WT_PACE_120=0; B3 has no lifted limiter), not paced at", o->frame_rate);
     }
     if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */

@@ -3,7 +3,7 @@ mod fake;
 mod fps_census;
 mod freestanding_check;
 // the one game this checkout builds: a project made from this template points this at its own folder (and NAME in it)
-#[path = "../../../games/bayonetta3/wtbuild/mod.rs"]
+#[path = "../../../games/standin/wtbuild/mod.rs"]
 mod game;
 #[cfg(test)]
 mod golden;
@@ -14,7 +14,6 @@ mod lprof;
 mod nso;
 mod nvn_procs;
 mod pchtxt;
-mod perf_bench;
 mod py;
 mod sdklift;
 mod setup;
@@ -23,7 +22,6 @@ mod tables;
 mod target;
 mod util;
 
-use game::{texpack, text, text_strings};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -86,7 +84,7 @@ fn main() {
             let img = std::fs::read(&args[1]).unwrap_or_else(|e| die(format!("{}: {}", args[1], e)));
             let mut im = lifter::Image::main(img);
             if !args.iter().any(|a| a == "--no-patches") {
-                game::options_row_patches(&mut im).unwrap_or_else(|e| die(e));
+                game::patches(&mut im).unwrap_or_else(|e| die(e));
             }
             lifter::eh::lift_main(&im, Path::new(&args[2]), &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
         }
@@ -161,34 +159,6 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Some("text") => {
-            // text [--romfs <folder>] [--dump <folder>] [--out <mods folder>]
-            let repo = repo_root(&args);
-            let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(PathBuf::from);
-            let romfs = opt("--romfs").unwrap_or_else(|| repo.join("targets").join("romfs"));
-            let mods = opt("--out").unwrap_or_else(|| repo.join("mods"));
-            text::run(&repo, &romfs, opt("--dump").as_deref(), &mods, &|_| {}, &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
-        }
-        Some("textures") => {
-            // #54: the BC7 pack of the game's ASTC textures. textures [--romfs <folder>] [--dump <--pkz-dump folder>] [--jobs N]
-            let repo = repo_root(&args);
-            let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(PathBuf::from);
-            let romfs = opt("--romfs").unwrap_or_else(|| repo.join("targets").join("romfs"));
-            let jobs = opt("--jobs").and_then(|j| j.to_str()?.parse().ok()).unwrap_or_else(util::default_jobs);
-            // build/logs/textures.log too (#158): the launcher shows only the last lines
-            let logs = repo.join("build").join("logs");
-            let mut file = std::fs::create_dir_all(&logs).and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(logs.join("textures.log"))).ok();
-            let mut keep = |l: &str| file.as_mut().map(|f| writeln!(f, "{}", l).ok());
-            keep("\n$ wtbuild textures");
-            let r = texpack::run(&repo, &romfs, opt("--dump").as_deref(), jobs, &setup::child_env, &mut |l| {
-                keep(&l);
-                println!("{}", l)
-            });
-            r.unwrap_or_else(|e| {
-                keep(&e);
-                die(e)
-            });
-        }
         Some("fake-nso") => fake::main(&args[1..]).unwrap_or_else(|e| die(e)),
         Some("nvn-procs") => {
             // nvn-procs [<sdk.elf>] [name...]: the sdk's NVN entry points, by default all of targets/exefs/sdk.elf's
@@ -199,16 +169,6 @@ fn main() {
             };
             let d = std::fs::read(&path).unwrap_or_else(|e| die(format!("{}: {}", path.display(), e)));
             print_all(nvn_procs::procs(&d).map(|t| nvn_procs::listing(&t, &names)));
-        }
-        Some("pkz") if args.len() == 3 && args[1] == "list" => print_all(text::pkz_list(Path::new(&args[2]))),
-        Some("dat") if args.len() >= 3 => {
-            // dat list <file.dat> / dat extract <file.dat> <folder>
-            let d = std::fs::read(&args[2]).unwrap_or_else(|e| die(format!("{}: {}", args[2], e)));
-            match (args[1].as_str(), args.get(3)) {
-                ("list", _) => print_all(text::dat_list(&d)),
-                ("extract", Some(out)) => println!("{} files -> {}", text::dat_extract(&d, Path::new(out)).unwrap_or_else(|e| die(e)), out),
-                _ => die("usage: see tools/wtbuild/README.md"),
-            }
         }
         Some("fps-census") => {
             // fps-census <census at 60> <census above 60> [<fps_sites.txt>] [--all]
@@ -229,7 +189,6 @@ fn main() {
             let d = std::fs::read(path).unwrap_or_else(|e| die(format!("{}: {}", path, e)));
             print_all(Ok(lprof::report(&String::from_utf8_lossy(&d), count(1, 6), count(2, 25), &mut lprof::file_syms)));
         }
-        Some("perf-bench") => perf_bench::main(&args[1..]),
         Some("sha256") if args.len() == 2 => {
             // the launcher's updater checks a downloaded release with it
             println!("{}", util::sha256_file(Path::new(&args[1])).unwrap_or_else(|e| die(format!("{}: {}", args[1], e))));

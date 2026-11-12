@@ -116,17 +116,6 @@ const GLSLANG_LIBS: &str = "-lglslang -lglslang-default-resource-limits";
 const GAME_EXPORTS: (&[&str], &[&str]) = (
     &["game_bind", "game_eh_bind"],
     &[
-        "game_cutscene_fps",
-        "game_model_lod",
-        "game_rebind",
-        "game_rebind_on",
-        "game_rebind_live",
-        "game_presence",
-        "game_hud_centre",
-        "game_opt_five",
-        "game_fsr_w",
-        "game_fsr_h",
-        "game_fsr_phases",
         "sdk_data",
         "sdk_data_count",
         "sdk_fns",
@@ -457,7 +446,7 @@ fn game_def() -> String {
     for f in GAME_EXPORTS.0 {
         d += &format!("    {}\n", f);
     }
-    for v in GAME_EXPORTS.1 {
+    for v in GAME_EXPORTS.1.iter().chain(crate::game::EXPORTS) {
         d += &format!("    {} DATA\n", v);
     }
     d
@@ -833,7 +822,7 @@ mod tests {
         fs::write(d.join("runtime/a.c"), "a").unwrap();
         fs::write(d.join("runtime/gen/x.c"), "x").unwrap();
         let list = source_files(&d);
-        assert_eq!(list, ["games/bayonetta3/lifter/sdklift_install.txt", "runtime/a.c"]);
+        assert_eq!(list, ["games/standin/lifter/sdklift_install.txt", "runtime/a.c"]);
         let h = files_hash(&d, &list);
         fs::write(d.join("runtime/old.c"), "left by an older release").unwrap();
         assert_ne!(sources_hash(&d), h);

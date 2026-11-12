@@ -95,9 +95,6 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let root = crate::repo_root(args);
     let shim = crate::layout::game(&root).join("runtime").join("game_shim_eh.c");
     let only = game_only(&fs::read_to_string(&shim).map_err(|e| format!("{}: {}", shim.display(), e))?);
-    if only.is_empty() {
-        return Err(format!("{}: no game function prototypes found", shim.display()));
-    }
     let tmp = std::env::temp_dir().join(format!("wtsmoke_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let r = run(&root, &tmp, t, prebuilt.as_deref(), &libs, wine.as_deref(), &only);
@@ -254,8 +251,6 @@ mod tests {
         .collect::<Vec<_>>()
         .join("\n");
         assert_eq!(game_only(&shim).into_iter().collect::<Vec<_>>(), ["f_71007e1fe4", "f_7100b382c0"]);
-        let real = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/bayonetta3/runtime/game_shim_eh.c")).unwrap();
-        assert!(!game_only(&real).is_empty());
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //!   - the start of every FDE is a function entry; table.c also holds resume_table_main
 
 use super::{extent, fps, lift_lines, CallEnv, Fn, Image, Plt};
-use crate::game::{HOST_OVERRIDES, UI_MARK_SITES, UI_SIZE_SITES};
+use crate::game::HOST_OVERRIDES;
 use crate::util::{hx, i32_at, sext, u32_at, u64_at};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -256,11 +256,11 @@ struct FullEnv {
 }
 
 impl FullEnv {
-    fn new(b3: bool) -> FullEnv {
+    fn new(game: bool) -> FullEnv {
         FullEnv {
             wanted: Vec::new(),
             wanted_set: HashSet::new(),
-            overrides: if b3 { HOST_OVERRIDES.iter().cloned().collect() } else { HashMap::new() },
+            overrides: if game { HOST_OVERRIDES.iter().cloned().collect() } else { HashMap::new() },
         }
     }
     fn want(&mut self, a: i64) {
@@ -330,20 +330,6 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     let falls = end < im.text_end() && !TAILS.iter().any(|t| last.starts_with(t));
     let census = if fps::census_on() { fps::sites(im, entry, end) } else { Vec::new() };
     let mut lines = lines;
-    for (pc, stmt) in lines.iter_mut().filter(|_| im.b3) {
-        if let Some(&(_, r)) = UI_SIZE_SITES.iter().find(|s| s.0 == *pc) {
-            for (bits, f) in [("0x44a00000", "wt_ui_w_bits"), ("0x44340000", "wt_ui_h_bits")] {
-                if *stmt == format!("c->x[{}] = (uint32_t)({}ULL);", r, bits) {
-                    *stmt = format!("{{ extern uint32_t {}(void); c->x[{}] = (uint64_t){}(); }}", f, r, f);
-                }
-            }
-        }
-        if let Some(&(_, x, y, want)) = UI_MARK_SITES.iter().find(|s| s.0 == *pc) {
-            if stmt.contains(want) {
-                *stmt = format!("{{ extern void wt_ui_mark(Ctx *, int, int); wt_ui_mark(c, {}, {}); }} {}", x, y, stmt);
-            }
-        }
-    }
     let listed = &im.fps_counters;
     if lines.iter().any(|(pc, _)| listed.contains(pc)) {
         for s in fps::sites(im, entry, end).into_iter().filter(|s| listed.contains(&s.store)) {
@@ -418,7 +404,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         let results: Vec<(usize, usize, Vec<i64>)> = pending
             .par_chunks(400)
             .map(|part| {
-                let (mut plt, mut env) = (Plt::new(), FullEnv::new(im.b3));
+                let (mut plt, mut env) = (Plt::new(), FullEnv::new(im.game));
                 let (mut n, mut b) = (0, 0);
                 for &a in part {
                     let (_, k, kb, _) = lift_function(&cx, &mut plt, &mut env, a);
@@ -468,7 +454,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     let written: Vec<Result<(String, bool, Vec<(i64, i64)>), String>> = jobs
         .par_iter()
         .map(|(name, entries)| {
-            let (mut plt, mut env) = (Plt::new(), FullEnv::new(im.b3));
+            let (mut plt, mut env) = (Plt::new(), FullEnv::new(im.game));
             let mut texts = Vec::with_capacity(entries.len());
             let mut resume = Vec::new();
             for &a in entries {
@@ -522,13 +508,13 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         f += &format!("void u_{}(Ctx *c, uint64_t rp);\n", hx(a));
     }
     if !im.fps_counters.is_empty() {
-        // games/bayonetta3/runtime/game_shim_eh.c; without counters (a stand-in) funcs.h has none of them
+        // games/standin/runtime/game_shim_eh.c; without counters (a stand-in) funcs.h has none of them
         f += "uint32_t fps_ci(Ctx *c, uint64_t key, uint64_t field, uint32_t wb, int k, int sign);\n";
         f += "int fps_cf(Ctx *c, uint64_t key, uint64_t field, float w, int sign);\n";
         f += "float fps_fs(Ctx *c, uint64_t key, uint64_t field);\n";
     }
     if fps::census_on() {
-        // the census build: every counter site reports its store (games/bayonetta3/runtime/game_shim_eh.c), and the list of the sites
+        // the census build: every counter site reports its store (games/standin/runtime/game_shim_eh.c), and the list of the sites
         f += "void fps_census(Ctx *c, uint64_t site, uint64_t field, uint64_t v, int code);\n";
         let mut t = String::from("# store function load op kind field (lifter/fps.rs; WTBUILD_FPS_CENSUS=1)\n");
         for &a in &all_funcs {

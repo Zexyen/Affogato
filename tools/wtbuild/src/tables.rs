@@ -489,7 +489,7 @@ impl Sdk<'_> {
     }
 }
 
-/// runtime/gen/sdklift_install.h from games/bayonetta3/lifter/sdklift_install.txt (no dump needed: the prebuilt runtime has it too)
+/// runtime/gen/sdklift_install.h from games/standin/lifter/sdklift_install.txt (no dump needed: the prebuilt runtime has it too)
 pub fn install_header(root: &Path) -> Result<Vec<u8>, String> {
     let txt = fs::read(crate::layout::game(root).join("lifter").join("sdklift_install.txt")).map_err(|e| format!("sdklift_install.txt: {}", e))?;
     let txt = String::from_utf8_lossy(&txt);
@@ -540,8 +540,8 @@ mod tests {
         };
         put("targets/exefs/main.elf", &nso::nso2elf(&fs::read(fake.join("main.nso")).unwrap()).unwrap().elf);
         put("targets/exefs/sdk", &fs::read(fake.join("sdk.nso")).unwrap());
-        put("games/bayonetta3/lifter/sdklift_install.txt", &fs::read(repo.join("games/bayonetta3/lifter/sdklift_install.txt")).unwrap());
-        put("games/bayonetta3/lifter/sdklift_roots.txt", &fs::read(fake.join("roots.txt")).unwrap());
+        put("games/standin/lifter/sdklift_install.txt", &fs::read(repo.join("games/standin/lifter/sdklift_install.txt")).unwrap());
+        put("games/standin/lifter/sdklift_roots.txt", &fs::read(fake.join("roots.txt")).unwrap());
         for n in STATIC {
             put(&format!("runtime/gen_static/{}", n), &fs::read(st.join(n)).unwrap());
         }

@@ -7,8 +7,6 @@
 #include <sys/stat.h>
 
 volatile LONG g_guest_frozen, g_display_close;
-volatile int game_cutscene_fps, game_model_lod;
-volatile int game_hud_centre;
 static int g_vsync_applied, g_win_applied;
 void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int swap_ab) { (void)swap_ab; *b = 0; *lx = *ly = 0; }
 int nnhid_menu_key(int vk) { (void)vk; return 0; }
@@ -30,12 +28,8 @@ const char *nnpad_layout_setting(void) { return g_layout; }
 int nnpad_layout_set(const char *val) { g_layout = val; return 1; }
 int nnpad_button_prompts(void) { return 3; }
 int nnpad_prompts_by_letter(void) { return 1; }
-static uint8_t g_saved[2][16];
-static int g_saved_on[2], g_type[2];
-int nnpad_bind_get(int ch, unsigned char *o) { if (g_saved_on[ch]) memcpy(o, g_saved[ch], 16); return g_saved_on[ch]; }
-int nnpad_bind_set(int ch, const unsigned char *b) { g_saved_on[ch] = b != NULL; if (b) memcpy(g_saved[ch], b, 16); return 1; }
-int options_control_type(int ch) { return g_type[ch]; }
 static uint32_t g_pad;
+static int row_of(const char *key) { for (int i = 0; i < NROW; i++) if (!strcmp(k_rows[i].key, key)) return i; return -1; }
 uint32_t nnhid_menu_pad(void) { return g_pad; }
 int display_mouse_pixels(int *x, int *y) { *x = *y = -1; return 0; }
 SHORT GetAsyncKeyState(int vk) { (void)vk; return 0; }
@@ -73,19 +67,17 @@ int main(int argc, char **argv) {
     spit(ini, "; comment = not a key\r\nwindow = windowed\r\nvsync   =   auto   \r\nmystery = 7\r\naspect_ratio = 21:9\r\nhud_area = 16:9\r\n[section]\r\nvsync = clock\r\nresolution_scale = 1.0");
     setenv("WT_GRAPHICS_CONFIG", ini, 1);
     /* a value not in a row's list (v0.5.2's 1.4, a hand-edited 16:10): the nearest one that way; none: left / right stay */
-    int rs = row_of("resolution_scale"), ar = row_of("aspect_ratio"), ws = row_of("size");
+    int rs = row_of("resolution_scale"), ws = row_of("size");
     snprintf(g_raw[rs], sizeof g_raw[rs], "1.4");
     assert(!strcmp(k_rows[rs].val[nearest(rs, 1, 0)], "1.6") && !strcmp(k_rows[rs].val[nearest(rs, -1, 0)], "1.2"));
     snprintf(g_raw[rs], sizeof g_raw[rs], "9");
     assert(nearest(rs, 1, 0) == -1 && nearest(rs, 1, 1) == 0 && !strcmp(k_rows[rs].val[nearest(rs, -1, 0)], "3.0"));
-    snprintf(g_raw[ar], sizeof g_raw[ar], "16:10");
-    assert(!strcmp(k_rows[ar].val[nearest(ar, -1, 0)], "16:9") && nearest(ar, 1, 0) == -1);
     snprintf(g_raw[ws], sizeof g_raw[ws], "1280x800");
     assert(!strcmp(k_rows[ws].val[nearest(ws, -1, 0)], "1280x720") && !strcmp(k_rows[ws].val[nearest(ws, 1, 0)], "1600x900"));
     int vs = row_of("vsync");                              /* a number in a row of words: the ends, as before */
     snprintf(g_raw[vs], sizeof g_raw[vs], "1");
     assert(nearest(vs, 1, 0) == 0 && nearest(vs, -1, 0) == row_count(vs) - 1);
-    g_raw[rs][0] = g_raw[ar][0] = g_raw[ws][0] = g_raw[vs][0] = 0;
+    g_raw[rs][0] = g_raw[ws][0] = g_raw[vs][0] = 0;
     assert(gfx_options()->present == 0);                   /* the last vsync line wins: clock */
     assert(gfx_ini_get("vsync", buf, sizeof buf) && !strcmp(buf, "clock"));
     assert(fabsf(gfx_options()->aspect_ratio - 21.0f / 9.0f) < 1e-5f && fabs(atof(getenv("RECOMPS_ASPECT")) - 21.0 / 9.0) < 1e-5);      /* <w>:<h>, handed on */
@@ -110,81 +102,28 @@ int main(int argc, char **argv) {
     assert(pcmenu_gate(0, 0) == 0 && pcmenu_gate(0, 0xc00) == 1 && g_open);
     InterlockedExchange(&g_open, 0); Sleep(200);
     /* the menu's rows from that file; changes through the menu */
-    g_type[1] = 2;                                         /* Viola on the game's Type C */
-    menu_open("test", 0, 0);                              /* (its thread runs on with the stubs' idle input) */
-    assert(g_cur[5] == 7 && !strcmp(val_name(5), "1440p"));
+    menu_open("test");                              /* (its thread runs on with the stubs' idle input) */
+    int vsr = row_of("vsync");
+    assert(!strcmp(k_rows[rs].val[g_cur[rs]], "1.6"));
     assert(gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f);      /* fixed: the file's anisotropic_filtering = 8 is not used */
-    assert(!gfx_options()->model_lod_high && g_cur[6] == 0);
-    change(6, 1, 0); assert(gfx_options()->model_lod_high && game_model_lod == 2 && !row_restart(6));
-    assert(gfx_ini_get("model_lod", buf, sizeof buf) && !strcmp(buf, "highest"));
-    change(6, -1, 0); assert(!gfx_options()->model_lod_high && game_model_lod == 1);
-    assert(!gfx_options()->no_film_grain && g_cur[7] == 0);      /* not in the file: the game's own */
-    change(7, 1, 0); assert(gfx_options()->no_film_grain && !row_restart(7));
-    assert(gfx_ini_get("film_grain", buf, sizeof buf) && !strcmp(buf, "off"));
-    change(7, -1, 0); assert(!gfx_options()->no_film_grain);
-    assert(!gfx_options()->upscaler && g_cur[8] == 0);      /* issue 118: not in the file: off */
-    pcmenu_take_work(); change(8, 1, 0); assert(gfx_options()->upscaler == 1 && row_restart(8) && !(g_work & 4));      /* applies when the panel closes */
-    assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3"));
-    change(8, 1, 0); change(8, 1, 0); change(8, 1, 0); change(8, 1, 0); assert(gfx_options()->upscaler == 5 && !strcmp(val_name(8), "Ultra Performance"));
-    assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3_ultra_performance"));
-    for (int k = 0; k < 5; k++) change(8, -1, 0);
-    assert(!gfx_options()->upscaler);
-    change(2, 1, 0); assert(gfx_options()->present == 4 && g_vsync_applied == 1 && (g_work & 2));      /* auto -> display */
-    change(3, 1, 0); assert(game_cutscene_fps == 60);
-    pcmenu_take_work(); change(5, 1, 0); assert(row_restart(5) && !(g_work & 4));      /* 1.6 -> 2.0: applies when the panel closes */
-    change(5, 1, 0); change(5, 1, 0); change(5, 1, 0); assert(g_cur[5] == 10);      /* 3.0, the last: right stops there */
-    change(5, 1, 1); assert(g_cur[5] == 0); change(5, 1, 0); change(5, 1, 0); change(5, 1, 0); change(5, 1, 0); change(5, 1, 0);      /* A goes round */
-    g_sel = 5; g_ver++;
+    change(vsr, 1, 0); assert(gfx_options()->present == 4 && g_vsync_applied == 1 && (g_work & 2));      /* auto -> display */
+    pcmenu_take_work(); change(rs, 1, 0); assert(row_restart(rs) && !(g_work & 4));      /* 1.6 -> 2.0: applies when the panel closes */
+    change(rs, 1, 0); change(rs, 1, 0); change(rs, 1, 0); assert(g_cur[rs] == 10);      /* 3.0, the last: right stops there */
+    change(rs, 1, 1); assert(g_cur[rs] == 0);              /* A goes round */
+    g_sel = rs; g_ver++;
     panel(dir, "pcmenu_1280x720", 1280, 720);
     panel(dir, "pcmenu_3840x2160", 3840, 2160);
-    g_sel = 2; g_ver++;
+    g_sel = vsr; g_ver++;
     panel(dir, "pcmenu_1920x1080", 1920, 1080);
-    /* the Controls page. No layout yet: the game's type shows; a change makes a layout from it, and the button that had it moves */
-    int row[16], preset = -1, chr = -1;
-    for (int i = 0; i < NROW; i++) { if (k_rows[i].apply == A_BIND) row[k_rows[i].slot] = i; if (k_rows[i].apply == A_PRESET) preset = i; if (k_rows[i].apply == A_CHAR) chr = i; }
-    assert(!row_on(row[RB_ZR]) && row_on(0));
-    AcquireSRWLockExclusive(&g_lock); page_go(1); g_ver++; ReleaseSRWLockExclusive(&g_lock);
-    assert(row_on(row[RB_ZR]) && !row_on(0) && g_sel == chr && g_cur[preset] == 0);
-    panel(dir, "controls_1920x1080", 1920, 1080);
-    panel(dir, "controls_1280x720", 1280, 720);
-    assert(!strcmp(val_name(row[RB_ZR]), "RT") && !strcmp(val_name(row[0]), "A"));        /* an Xbox pad, by letter */
-    set_value(row[RB_ZR], RB_R);                           /* issue 82: dodge on the bumper */
-    assert(g_saved_on[0] && g_saved[0][RB_ZR] == RB_R && g_saved[0][RB_R] == RB_ZR && rb_valid(g_saved[0]));
-    assert(g_cur[row[RB_R]] == RB_ZR && !strcmp(val_name(row[RB_R]), "RT") && !strcmp(g_raw[preset], "Custom") && g_cur[preset] < 0);
-    change(chr, 1, 0); assert(g_ch == 1 && !g_saved_on[1] && g_cur[row[RB_L]] == RB_R);    /* Viola: her Type C, nothing saved */
-    change(row[9], 1, 1); assert(g_saved_on[1] && rb_valid(g_saved[1]));                   /* left / right on a row go round and swap too */
-    set_value(preset, 4); assert(g_saved_on[1] && g_saved[1][RB_ZR] == RB_R && g_cur[preset] == 4);      /* her Type D */
-    set_value(preset, 0); assert(!g_saved_on[1] && g_cur[preset] == 0 && g_cur[row[RB_L]] == RB_R);      /* the game's setting again */
-    change(chr, -1, 0); assert(g_ch == 0 && g_cur[row[RB_ZR]] == RB_R);
-    /* a press on the row: what is down has to go up first, then the next button is taken and does nothing else */
-    AcquireSRWLockExclusive(&g_lock); g_sel = row[RB_ZR]; activate(g_sel, 1); ReleaseSRWLockExclusive(&g_lock);
-    assert(g_cap == row[RB_ZR] && !strcmp(val_name(g_cap), "Press a button\xE2\x80\xA6"));
-    g_pad = 1u << 2; Sleep(100); assert(g_cap >= 0);       /* held from before */
-    g_pad = 0; Sleep(100); g_pad = 1u << 3; Sleep(100); assert(g_cap < 0 && g_saved[0][RB_ZR] == 3 && rb_valid(g_saved[0]));
-    g_pad = 0; Sleep(100);
-    assert(g_sel == row[RB_ZR] && g_page == 1);
-    /* back: to the first page, not out of the panel */
-    AcquireSRWLockExclusive(&g_lock); page_go(0); g_ver++; ReleaseSRWLockExclusive(&g_lock);
     /* closing: every player reads an idle pad until that player has let go (player 2 = a keyboard holding Esc = Plus) */
     InterlockedExchange(&g_open, 0); Sleep(200);           /* the menu's thread ends: what it does at a close */
-    assert(g_release == 0xff && !g_guest_frozen && (g_work & 4) && !row_restart(5));
+    assert(g_release == 0xff && !g_guest_frozen && (g_work & 4) && !row_restart(rs));
     pcmenu_take_work();
     assert(pcmenu_gate(1, 1u << 10) == 1);                 /* player 2 still holds Plus: not given */
     assert(pcmenu_gate(0, 0) == 0);                        /* player 1 let go: its input is back at once */
     assert(pcmenu_gate(1, 1u << 10) == 1);                 /* player 1's release does not free player 2 */
     assert(pcmenu_gate(1, 0) == 0 && pcmenu_gate(1, 1u << 10) == 0);      /* let go, then a new press reaches the game */
     assert(pcmenu_gate(0, 1u << 0) == 0);
-    /* the game's Options rows (options_row.c): by key, through the same change path */
-    int pending;
-    pcmenu_key_set("aspect", "keep"); assert(gfx_options()->aspect_stretch == 0 && !strcmp(pcmenu_key_get("aspect", NULL), "keep"));
-    pcmenu_key_set("resolution_scale", "1.6"); assert(!strcmp(pcmenu_key_get("resolution_scale", &pending), "1.6") && !pending && (g_work & 4));      /* at once */
-    pcmenu_key_set("resolution_scale", "2.4"); assert(!strcmp(pcmenu_key_get("resolution_scale", &pending), "2.4") && !pending && gfx_options()->scale == 2.4f);
-    pcmenu_key_set("resolution_scale", "7"); assert(!strcmp(pcmenu_key_get("resolution_scale", NULL), "2.4"));      /* none of the row's */
-    s = slurp(ini); assert(strstr(s, "resolution_scale = 2.4\n") && strstr(s, "anisotropic_filtering = 8\n")); free(s);      /* an old key's line stays as it was */
-    assert(!strcmp(pcmenu_key_get("no_such_key", NULL), ""));
-    pcmenu_key_set("swap_confirm", "on"); assert(!strcmp(g_menu_swap, "on") && !strcmp(pcmenu_key_get("swap_confirm", NULL), "on"));      /* a key of controllers.ini */
-    pcmenu_key_set("swap_confirm", "off"); assert(!strcmp(g_menu_swap, "off"));
-    pcmenu_key_set("layout", "labels"); assert(!strcmp(g_layout, "labels") && !strcmp(pcmenu_key_get("layout", NULL), "labels"));
     /* a new version over a player's file: its comments and keys, the player's values and keys, the old file kept */
     char old[320], bak[330];
     snprintf(old, sizeof old, "%s/graphics_old.ini", dir); snprintf(bak, sizeof bak, "%s.bak", old);
@@ -194,7 +133,7 @@ int main(int argc, char **argv) {
     spit(old, player);
     assert(gfx_ini_refresh(old) == 1);
     s = slurp(old);
-    assert(strstr(s, "Start + Select") && !strstr(s, "L3 + R3") && !strstr(s, "my note"));
+    assert(!strstr(s, "L3 + R3") && !strstr(s, "my note"));
     assert(strstr(s, "\r\nvsync = on\r\n") && strstr(s, "\r\nwindow = borderless\r\n") && strstr(s, "\r\nanisotropic_filtering = 8\r\n"));      /* the last line with a key won */
     assert(strstr(s, "\r\nhdr = auto\r\n") && strstr(s, "\r\n\r\nmystery = 7\r\n") && !strcmp(slurp(bak), player));
     assert(gfx_ini_refresh(old) == 0 && !strcmp(slurp(old), s));      /* once */
