@@ -13,7 +13,7 @@ pub const NAME: &str = "standin";
 pub const RUNTIME_SOURCES: &[&str] = &[];
 
 /// data the game library exports to the runtime besides the tables every game has (../runtime/game_shim_eh.c)
-pub const EXPORTS: &[&str] = &["game_fsr_w", "game_fsr_h", "game_fsr_phases"];
+pub const EXPORTS: &[&str] = &["game_fsr_w", "game_fsr_h", "game_fsr_phases", "game_mv_pairs"];
 
 // ---- the one version this port handles
 pub const VERSION: &str = "no game: games/standin/wtbuild/mod.rs names no dump yet";

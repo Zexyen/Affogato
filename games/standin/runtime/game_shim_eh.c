@@ -23,3 +23,9 @@ __declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *
 /* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
 __declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;
+
+/* Motion vectors for moving objects (runtime/nvn_vk_fsr.c fsr_mv_last): by the address of an object's constant-buffer
+ * slot this frame, the slot it used last frame. A game fills it from a host override of its upload; empty, objects keep
+ * the camera's vector. */
+typedef struct { volatile uint64_t dst, prev; } GameMvPair;
+__declspec(dllexport) GameMvPair game_mv_pairs[1 << 16];
