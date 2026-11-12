@@ -1,4 +1,4 @@
-/* runtime/language_pick.h through the game's own tables: whatever Windows calls its display language, the save's defaults
+/* games/bayonetta3/runtime/language_pick.h through the game's own tables: whatever Windows calls its display language, the save's defaults
  * must come out in that language, and never in Japanese unless Windows is Japanese (issue #160: en-GB did).
  *   clang -O1 -w -I runtime -I runtime/posix tests/language_test.c -o /tmp/language_test && /tmp/language_test */
 #include <assert.h>

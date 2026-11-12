@@ -41,6 +41,11 @@ pub fn folders(repo: &Path, p: u32) -> (PathBuf, PathBuf, PathBuf) {
     (repo.join("targets").join(sub_of(p)), b.clone(), b.join("gen"))
 }
 
+/// the game's own folder, games/<name>: its runtime sources, lifter lists and docs
+pub fn game(repo: &Path) -> PathBuf {
+    repo.join("games").join(crate::game::NAME)
+}
+
 pub fn targets(repo: &Path) -> PathBuf {
     folders(repo, program()).0
 }

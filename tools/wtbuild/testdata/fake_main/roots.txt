@@ -1,4 +1,4 @@
-# tables comparison roots for the stand-in sdk (lifter/sdklift_roots.txt's syntax)
+# tables comparison roots for the stand-in sdk (games/bayonetta3/lifter/sdklift_roots.txt's syntax)
 g3
 g40
 g41   # comment after a name

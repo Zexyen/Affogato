@@ -1,4 +1,4 @@
-//! Frame rates above 60 (docs/STATUS.md, "Frame rates above 60"): the game's per-frame accumulations, found by their
+//! Frame rates above 60 (games/bayonetta3/docs/STATUS.md, "Frame rates above 60"): the game's per-frame accumulations, found by their
 //! form in the machine code. A site is a load of a field, an add or subtract on the loaded value (an immediate, a
 //! register, a float register) and a store of the result to the same field ([Xn + off]), in straight-line code (a
 //! conditional branch between them is allowed) with Xn unchanged. The census (WTBUILD_FPS_CENSUS=1 at lift time, then a
@@ -276,22 +276,10 @@ pub fn sites(im: &Image, entry: i64, end: i64) -> Vec<Site> {
 }
 
 /// WTBUILD_FPS_CENSUS=1 at lift time: every site's store reports its site, field and the value stored first
-/// (runtime/game_shim_eh.c fps_census; a test build: the normal lift writes the files back)
+/// (games/bayonetta3/runtime/game_shim_eh.c fps_census; a test build: the normal lift writes the files back)
 pub fn census_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("WTBUILD_FPS_CENSUS").map(|v| v == "1").unwrap_or(false))
-}
-
-/// tools/wtbuild/fps_counters.txt: the store address of every site of main whose add counts the game time due
-/// (fps_ci / fps_cf / fps_fs). Taken with main's instruction patches (eh::options_row_patches): a stand-in (`lift
-/// --no-patches`) has none
-pub fn counters() -> std::collections::HashSet<i64> {
-    include_str!("../../fps_counters.txt")
-        .lines()
-        .filter_map(|l| l.split_whitespace().next())
-        .filter(|w| !w.starts_with('#'))
-        .map(|w| i64::from_str_radix(w, 16).expect("fps_counters.txt: a hex store address"))
-        .collect()
 }
 
 /// the op statement of a listed site with its +/-1 made the frames due: Err when the lifted text is not one of the forms

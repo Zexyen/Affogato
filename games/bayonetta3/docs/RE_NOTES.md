@@ -56,7 +56,7 @@ and a manifest hash of the RomFS file list (552 files, 15,047,510,227 bytes), th
 each one without a handler (`STRICT: import "..." has no handler`) and the `fake audit:` counts (`runtime/hostrt.c`).
 The numbers below were counted by B2recomp's `runtime_coverage.py` (removed 2026-11-02), which matched every import with
 the runtime file that handles it. Copied from B2recomp unchanged, the runtime handled 375 of the 600. After stage 1:
-402 by host handlers + 24 lifted from the player's sdk (`lifter/sdklift_roots.txt`) + the `nn::util` constants
+402 by host handlers + 24 lifted from the player's sdk (`games/bayonetta3/lifter/sdklift_roots.txt`) + the `nn::util` constants
 (`runtime/gen/sdkdata.c`). 174 have no handler yet; none of them is reached before the point where boot stops
 (section 7). By family (handled / imported, stage 1 end):
 
@@ -135,7 +135,7 @@ entry (0x20 bytes)
 - Entry names are paths (`core/core.dat`, `Text/BATTLE/bayo_EUde.bin`, `sound/bgm/BGM.bnk`); `root_000.pkz` holds the
   shader archives (`shader.dat`, `shadereff*.dat`, ...). The inner `.dat`/`.dtt` files are PlatinumGames DAT
   (`DAT\0`, as in B2), with `.bxm` XML; sound is Wwise `.bnk`.
-- **DAT** (little endian; B2recomp's `pgdat.py` had the only written copy; read by `tools/wtbuild/src/text.rs`
+- **DAT** (little endian; B2recomp's `pgdat.py` had the only written copy; read by `games/bayonetta3/wtbuild/text.rs`
   `dat_entries`):
 
 ```
@@ -236,7 +236,7 @@ What stopped boot, in order, and what fixed it:
    -> up to 24, stopping at anything that writes the register or branches.
 10. The game stops presenting after ~90 frames: the applet model suspends it when its window is not in the foreground
     (`WT_FOCUS_NOTIFY=0` for test runs).
-11. `div` reached as a stub (garbage quotients) -> the lifted sdk `div` installed (`lifter/sdklift_install.txt`).
+11. `div` reached as a stub (garbage quotients) -> the lifted sdk `div` installed (`games/bayonetta3/lifter/sdklift_install.txt`).
 12. Crash while loading: main's state function at 0x6d760 was cut by a jump-table base whose `adr` and `br` had an
     `fmov s10` between them (taken as a write of x10) -> SIMD / FP destinations ignored; no table base is an entry now.
 13. Compute stages translated from the 0x12345679 header instead of the code -> code at data + control +0x708.
@@ -335,7 +335,7 @@ four. The screen sets the four labels (0x7100aa6148, MENU_OPTION_CATEGORY_001-00
 (0x7100a305b0: (category + 4) mod 4 by `& ~3`); L / R move the category with the same arithmetic (7 places in all) and
 every per-category choice (row table, count, Controller's own table) is a 4-case jump table (about 17 in the screen's code).
 
-**The fifth tab** (2026-11-10, "PC Settings"; `runtime/game_shim_eh.c` `h_tabs_select`, `runtime/options_row.c` `strip_method`).
+**The fifth tab** (2026-11-10, "PC Settings"; `games/bayonetta3/runtime/game_shim_eh.c` `h_tabs_select`, `games/bayonetta3/runtime/options_row.c` `strip_method`).
 The game keeps its four categories; the fifth tab is category 3 with another row list.
 - A tab is not a layout of its own: element 3..6 of `option0011.uid` each name the sub-layout ("option", 0x12), and a tab
   object binds itself to one by its number (tab method +0xb0 = 0x7100abbc00 -> 0x7100c14b44). Once bound, the layout
@@ -434,7 +434,7 @@ the pad's bits. The other readers of the menus' copy there test the confirm vari
 
 ## 10. What the player is doing (2026-11-01; Discord Rich Presence)
 
-`runtime/presence.c` shows these; `game_shim_eh.c` `presence_tick` reads them on the game's thread once every 64 frames, in the empty
+`games/bayonetta3/runtime/presence.c` shows these; `game_shim_eh.c` `presence_tick` reads them on the game's thread once every 64 frames, in the empty
 function 0x7100983610 (`h_rebind_pads`: nothing is live across that call at 0x710095f40c). The message names below are as they are in
 `messcore.mcd`, `messhud.mcd` and `messmenu.mcd`, found through their hashes as immediates (section 8).
 

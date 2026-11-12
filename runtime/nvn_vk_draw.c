@@ -852,7 +852,7 @@ static float rs_scale(void) {
     return g_rs;
 }
 static float rs_render_scale(void) { rs_scale(); return g_rs_r; }
-/* [witchtime] aspect ratios (RECOMPS_ASPECT, game_shim_eh.c; docs/STATUS.md "Aspect ratios"): wider than 16:9 the game's
+/* [witchtime] aspect ratios (RECOMPS_ASPECT, game_shim_eh.c; games/bayonetta3/docs/STATUS.md "Aspect ratios"): wider than 16:9 the game's
  * window is wider, but its scene targets keep 16:9 sizes (1600x896 ...) and are stretched into it: such a target (of
  * the 16:9 class, not of the window's) is made this much wider again, so the scene has the window's pixels across */
 static float rs_xstretch(void) {

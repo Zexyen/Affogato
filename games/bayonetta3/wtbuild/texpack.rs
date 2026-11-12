@@ -329,7 +329,7 @@ fn pad4(w: usize, h: usize, rgba: &[u8]) -> (usize, usize, Vec<u8>) {
 }
 
 /// very fast: 12 dB above the runtime's BC3 on the game's textures; the next setting up gains 1.5 dB for 4 times the wait
-/// (docs/STATUS.md). A texture without alpha spends the block's bits on colour.
+/// (games/bayonetta3/docs/STATUS.md). A texture without alpha spends the block's bits on colour.
 fn bc7_level(w: usize, h: usize, rgba: &[u8], out: &mut Vec<u8>) {
     let (pw, ph, p) = pad4(w, h, rgba);
     let surface = RgbaSurface { data: &p, width: pw as u32, height: ph as u32, stride: (pw * 4) as u32 };

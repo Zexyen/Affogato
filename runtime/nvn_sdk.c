@@ -11,7 +11,7 @@
  * 0x38 bytes, [0] vtable, [1] the descriptor ("NVIDIA Tegra/Nintendo Switch", GPU id 0x12b at +0x10, kind table at
  * +0x48, count at +0x50), rest 0 (two factory arguments at [2] / [3] are not read by the kind methods).
  *
- * NVNdevice model: only the fields the lifted code reads (docs/RE_NOTES.md section 6).
+ * NVNdevice model: only the fields the lifted code reads (games/bayonetta3/docs/RE_NOTES.md section 6).
  *   +0xcc    u32  0x10000   big page size: the alignment of page-aligned kinds; nvnDeviceGetInteger also answers it.
  *                           Same value as B2's (+0x80) and Smash's (+0x90) on the same GPU: inferred, the writer is
  *                           in device initialisation from the GPU characteristics.

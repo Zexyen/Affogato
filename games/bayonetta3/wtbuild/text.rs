@@ -1,6 +1,6 @@
 //! The `text` step: the labels and values of the PC settings rows of the game's Options screen, spelled with the game's
 //! own glyphs, as a RomFS mod made from YOUR dump (mods/witchtime-pc-settings/romfs/ui_000.pkz). The MCD layout is in
-//! docs/RE_NOTES.md section 8; the DAT layout is at dat_entries. Also the developer commands `pkz list` and
+//! games/bayonetta3/docs/RE_NOTES.md section 8; the DAT layout is at dat_entries. Also the developer commands `pkz list` and
 //! `dat list|extract` over the same readers.
 
 use crate::py;

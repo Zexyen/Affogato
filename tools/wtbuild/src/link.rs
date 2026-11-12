@@ -67,12 +67,8 @@ const HOST_SOURCES: &[&str] = &[
     "r2_imports.c",
     "b3_imports.c",
     "watch.c",
-    "pkz_dump.c",
     "gamedll.c",
     "pcmenu.c",
-    "options_row.c",
-    "prompts.c",
-    "presence.c",
 ];
 const POSIX_SOURCES: &[&str] = &["plat_posix.c", "plat_audio_sdl.c"];
 /// the player's tables, compiled on their PC into game.so: the dump's sdk data, the lifted sdk code, and the values
@@ -208,7 +204,7 @@ pub fn table_flags(t: Target) -> Vec<String> {
     flags
 }
 
-/// what the runtime is built from: runtime/ except its generated gen/, and lifter/sdklift_install.txt (sorted)
+/// what the runtime is built from: runtime/ except its generated gen/, the game's runtime/ and its sdklift_install.txt (sorted)
 pub fn source_files(repo: &Path) -> Vec<String> {
     fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) {
         let Ok(rd) = fs::read_dir(dir) else { return };
@@ -227,7 +223,9 @@ pub fn source_files(repo: &Path) -> Vec<String> {
     }
     let mut files = Vec::new();
     walk(&repo.join("runtime"), "runtime", &mut files);
-    files.push("lifter/sdklift_install.txt".into());
+    let game = format!("games/{}", crate::game::NAME);
+    walk(&repo.join(&game).join("runtime"), &format!("{}/runtime", game), &mut files);
+    files.push(format!("{}/lifter/sdklift_install.txt", game));
     files.sort();
     files
 }
@@ -329,7 +327,8 @@ pub fn build_runtime(
     if t.windows() {
         flags.push("-gcodeview".into()); // debug information in a PDB beside the program (crash addresses -> source)
     }
-    for d in [rt.join("split"), rt.clone(), rt.join("gen_static"), install_inc.to_path_buf()] {
+    let game_rt = crate::layout::game(repo).join("runtime");
+    for d in [rt.join("split"), rt.clone(), game_rt.clone(), rt.join("gen_static"), install_inc.to_path_buf()] {
         flags.extend(["-I".into(), s(&d)]);
     }
     flags.extend(strs(&[
@@ -353,12 +352,14 @@ pub fn build_runtime(
     let sources: Vec<&str> = HOST_SOURCES.iter().chain(if t.windows() { &[][..] } else { POSIX_SOURCES }).cloned().collect();
     let jobs: Vec<(PathBuf, PathBuf)> = sources
         .iter()
-        .map(|n| (rt.join(n), objdir.join(format!("{}.obj", Path::new(n).file_stem().unwrap().to_string_lossy()))))
+        .map(|n| (&rt, n))
+        .chain(crate::game::RUNTIME_SOURCES.iter().map(|n| (&game_rt, n)))
+        .map(|(d, n)| (d.join(n), objdir.join(format!("{}.obj", Path::new(n).file_stem().unwrap().to_string_lossy()))))
         .collect();
     let failed = cl.compile_all(&jobs, &flags);
     log(format!(
         "host: {} files compiled in {:.0}s, {} failed",
-        sources.len(),
+        jobs.len(),
         t0.elapsed().as_secs_f64(),
         failed.len()
     ));
@@ -377,7 +378,7 @@ pub fn build_runtime(
     } else {
         strs(&["-fPIC", "-D__declspec(x)="])
     });
-    a.extend(["-I".into(), s(&rt), s(&rt.join("game_shim_eh.c")), "-o".into(), s(&out.join("game_shim_eh.o"))]);
+    a.extend(["-I".into(), s(&rt), s(&game_rt.join("game_shim_eh.c")), "-o".into(), s(&out.join("game_shim_eh.o"))]);
     let (code, o, _) = cl.run(&a);
     if code != Some(0) {
         log(tail(&o, 3000).to_string());
@@ -832,7 +833,7 @@ mod tests {
         fs::write(d.join("runtime/a.c"), "a").unwrap();
         fs::write(d.join("runtime/gen/x.c"), "x").unwrap();
         let list = source_files(&d);
-        assert_eq!(list, ["lifter/sdklift_install.txt", "runtime/a.c"]);
+        assert_eq!(list, ["games/bayonetta3/lifter/sdklift_install.txt", "runtime/a.c"]);
         let h = files_hash(&d, &list);
         fs::write(d.join("runtime/old.c"), "left by an older release").unwrap();
         assert_ne!(sources_hash(&d), h);

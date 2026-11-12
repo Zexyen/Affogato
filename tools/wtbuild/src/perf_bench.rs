@@ -1,4 +1,4 @@
-//! Repeatable performance runs of the built game and their report (docs/STATUS.md, "Performance report"), for developers
+//! Repeatable performance runs of the built game and their report (games/bayonetta3/docs/STATUS.md, "Performance report"), for developers
 //! on Linux.
 //!
 //! `perf-bench run <scene> <scale> [--tag T] [--save DIR] [--desktop-scale F] [--secs N] [--env K=V]...`
@@ -650,7 +650,7 @@ fn frames_end(line: &str) -> Option<i64> {
     (b > 0 && s[b..].starts_with(" frame time")).then(|| s[..b].parse().ok())?
 }
 
-/// (mode, epoch s) of every `fps mode: the game asks for mode (\d) .*? at ([\d.]+) s` (runtime/game_shim_eh.c)
+/// (mode, epoch s) of every `fps mode: the game asks for mode (\d) .*? at ([\d.]+) s` (games/bayonetta3/runtime/game_shim_eh.c)
 fn marks(log: &str) -> Result<Vec<(u8, f64)>, String> {
     const KEY: &str = "fps mode: the game asks for mode ";
     let mut out = Vec::new();

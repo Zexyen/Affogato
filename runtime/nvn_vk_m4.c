@@ -237,7 +237,7 @@ static void module_name(VkShaderModule mod, const SSrc *src) {
     vkSetDebugUtilsObjectNameEXT(V.device, &ni);
     printf("nvn_vk: shader module 0x%llx = %s\n", (unsigned long long)ni.objectHandle, nm);      /* GPU-AV names the module by handle only */
 }
-/* [witchtime] The scaled translations, made ahead (docs/STATUS.md "Aspect ratios"). A run at resolution_scale 1.0 and 16:9
+/* [witchtime] The scaled translations, made ahead (games/bayonetta3/docs/STATUS.md "Aspect ratios"). A run at resolution_scale 1.0 and 16:9
  * translates its fragment stages without the screen scale; a run at any other scale or aspect ratio needs them translated
  * with it (one set for every scale and ratio: the factors are push constants), 3,755 of them on the route measured: 29.5 s
  * of held loading screens the first time. So each fragment stage translated (not read from its record) in an unscaled run

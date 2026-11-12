@@ -1,6 +1,6 @@
 # Notices and attribution
 
-Witch Time (called b3recomp until 2026-10-27) is a copy of B2recomp @7725c57 adapted to Bayonetta 3; changes for it are marked
+Affogato is the shared base taken out of Witch Time (`games/bayonetta3`). Witch Time (called b3recomp until 2026-10-27) is a copy of B2recomp @7725c57 adapted to Bayonetta 3; changes for it are marked
 `[witchtime]` in the code. B2recomp's notice follows unchanged.
 
 B2recomp (Bayonetta 2 Recompiled)
@@ -77,7 +77,7 @@ them.
 
 No code, data, assets, icons, fonts, firmware or keys of Nintendo, PlatinumGames or SEGA, and nothing generated from
 them. Names of SDK functions and addresses used for interoperability appear in comments and in
-`lifter/sdklift_roots.txt`. `tools/wtbuild/src/setup.rs` holds SHA-256 hashes and sizes of the supported version's files, to
+`games/bayonetta3/lifter/sdklift_roots.txt`. `games/bayonetta3/wtbuild/mod.rs` holds SHA-256 hashes and sizes of the supported version's files, to
 check a player's dump before building.
 <!-- OPEN before publishing (notes/release-audit.md section 5): confirm with the ssbu-recomp author how they want to be
      credited (no per-file copyright lines upstream); confirm the suyu revision mx_ops.h came from (ssbu-recomp's

@@ -14,6 +14,7 @@
 //!   check    skipped: the lifter against Unicorn is a developer's tool (tools/lifter-check)
 
 use crate::compile::{self, which};
+use crate::game::{EXEFS, PROGRAM1_EXEFS, REQUIRED, ROMFS_FILES, ROMFS_MANIFEST, VERSION};
 use crate::target::{self, Target};
 use crate::util::{fmt_secs, py_repr, sha256_file};
 use crate::{lifter, link, nso, pchtxt, tables, text};
@@ -31,43 +32,6 @@ const STEPS: [&str; 11] = ["deps", "verify", "convert", "mods", "tables", "lift"
 const ALWAYS: [&str; 2] = ["deps", "mods"];
 const REDO_ON_UPDATE: [&str; 7] = ["tables", "lift", "compile", "link", "book", "text", "check"];
 
-// ---- the one version this port handles
-const VERSION: &str = "the build with main build ID b47cc79b88b7091e";
-/// name, size, sha256, NSO build id
-const EXEFS: [(&str, u64, &str, Option<&str>); 5] = [
-    (
-        "main",
-        16894145,
-        "499983f6adabc071488be7fe75f547c079c8c8dac95c3573e78a4277d7641800",
-        Some("b47cc79b88b7091ea514b2b725c50ae01c6f00df"),
-    ),
-    (
-        "sdk",
-        5989236,
-        "2a89fa1c0e677710e89ed29b578162affef530a0c9b8c93cda15d50a57a20d28",
-        Some("357efc198e728cb5d55265aff304f03cfc9cc0e3"),
-    ),
-    (
-        "subsdk0",
-        3385425,
-        "f38d30e8241ee208cbf3090f44613e328af517ad199eb5985619416bb2cbcb55",
-        Some("a8cb97803f7f442a3b6cce1c7cd4ee4a78b7def3"),
-    ),
-    (
-        "rtld",
-        7132,
-        "8e08c8cf2e4d6b39d69643af10ce765d39c06860878224c68f8cafc45a2636aa",
-        Some("567cdd4c5251494c5cd70822e3ccc740c190c2b2"),
-    ),
-    ("main.npdm", 1604, "0a716fe54a6bad240c5ae69310e6daebd0f94eccbd0348c15f3e786fd60089ca", None),
-];
-const REQUIRED: [&str; 4] = ["main", "sdk", "subsdk0", "main.npdm"]; // subsdk0: main imports from it (movie playback)
-const ROMFS_FILES: [(&str, u64, &str); 3] = [
-    ("root_000.pkz", 7323136, "87e7d717d1ced64d155d07e0b5197b2b24c08317b03c89d7ad49671699b2ce88"),
-    ("Text_000.pkz", 2395648, "e9eb6c45bf8ea944578497831e46baa80a6aedea3d2464e2f323b821f8b6c3c9"),
-    ("chapter_000.pkz", 39040, "dac504642db7b44018613a0c8aef968208ab65f7d54bfd54dab77c48aa05209e"),
-];
-const ROMFS_MANIFEST: (usize, u64, &str) = (552, 15047510227, "4926189e02ad8f4a385ac36f21fd62a914926fd70778869bec2f4bd19afab741");
 const ENCRYPTED: [&str; 5] = [".nsp", ".xci", ".nca", ".nsz", ".xcz"];
 
 /// the system libraries the link step uses when it builds the runtime: (what, a header the runtime includes, linker flags)
@@ -896,7 +860,7 @@ fn step_lift(cx: &mut Ctx) -> Result<(), Fail> {
     cx.logged("lift", |log| {
         let img = fs::read(&elf).map_err(|e| format!("{}: {}", elf.display(), e))?;
         let mut im = lifter::Image::main(img);
-        lifter::eh::options_row_patches(&mut im)?;
+        crate::game::options_row_patches(&mut im)?;
         lifter::eh::lift_main(&im, &out, log).map(|_| ())
     })
     .map(|_| ())
@@ -942,16 +906,6 @@ fn step_link(cx: &mut Ctx) -> Result<(), Fail> {
     ));
     Ok(())
 }
-
-/// [witchtime] program 1 of the application (issue 115): the Old Picture Book's story (the Bayonetta Origins prologue),
-/// which Bayonetta 3 starts with nn::oe::ExecuteProgram. From the dump's program1/ folder (exefs/ main, sdk, main.npdm and
-/// romfs/, extracted from the update as the game's own), when it has one: convert, tables, lift, compile and link on its
-/// own folders (layout.rs), into targets/program1 and build/program1. Without it the book cannot open; the rest plays.
-const PROGRAM1_EXEFS: [(&str, u64, &str); 3] = [
-    ("main", 12840018, "d6e43604b86503373c108e40800af680c8f4133d6d42af869f462a39dd7f3cdf"),
-    ("sdk", 5989236, "2a89fa1c0e677710e89ed29b578162affef530a0c9b8c93cda15d50a57a20d28"),
-    ("main.npdm", 1604, "060e9cc8c9541b245240ce76c44401a6984cc6f070e96d1d9ed428d553f05153"),
-];
 
 fn step_book(cx: &mut Ctx) -> Result<(), Fail> {
     let repo = cx.root().to_path_buf();
@@ -1248,7 +1202,7 @@ pub fn main(args: &[String]) -> i32 {
         }
         cx.save();
         say(format!(
-            "Start the game: build/{} targets/exefs/main.elf (docs/STATUS.md)",
+            "Start the game: build/{} targets/exefs/main.elf (games/bayonetta3/docs/STATUS.md)",
             Target::host().game_exe()
         ));
     }

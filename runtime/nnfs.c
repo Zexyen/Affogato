@@ -794,7 +794,7 @@ static void prompt_swap_close(HANDLE h) {
 
 /* [witchtime] The PC menu's hint (pcmenu.c): B3's pause menu reads ui/ui_photomode.dat from ui_000.pkz each time it opens (the
  * Options screen itself is loaded once at the start). The entry's offset is read from the archive's table at its first open
- * (format: docs/RE_NOTES.md section 4); a read at that offset through a handle of that archive shows the hint. */
+ * (format: games/bayonetta3/docs/RE_NOTES.md section 4); a read at that offset through a handle of that archive shows the hint. */
 void pcmenu_hint(void);
 static HANDLE g_ui_h[4];
 static volatile LONG g_ui_n;

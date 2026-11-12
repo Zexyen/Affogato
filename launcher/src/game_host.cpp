@@ -100,7 +100,7 @@ GameStart prepare_game(const Paths& paths, int program, bool after_switch)
 		return g;
 	}
 	make_dir(paths.run);
-	// as docs/STATUS.md runs it: the dump's data through targets/romfs, saves in build/userdata (..\userdata from build/run).
+	// as games/bayonetta3/docs/STATUS.md runs it: the dump's data through targets/romfs, saves in build/userdata (..\userdata from build/run).
 	// After another program ran, by a switch or before it crashed, the variables it had are set again (Linux starts the
 	// launcher again in the same environment)
 	const char* last = std::getenv("WT_PROGRAM");

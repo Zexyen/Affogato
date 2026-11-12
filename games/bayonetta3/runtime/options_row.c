@@ -1,6 +1,6 @@
 /* [witchtime] PC settings in the game's own Options screen (a fifth tab, "PC Settings"; page Screen Display without the rows' text): fifteen rows of the game's own kind that show
  * and change keys of graphics.ini, and a "PC Settings" row that opens the PC settings panel (pcmenu.c) for the rest.
- * docs/RE_NOTES.md section 8 has the Options screen as found in main.
+ * games/bayonetta3/docs/RE_NOTES.md section 8 has the Options screen as found in main.
  *
  * The screen's rows are objects behind a table of pointers (ROWS: 25 rows, slot 25 is 0); a page shows rows by number,
  * Screen Display the 7 of a table in main's read-only data. The lift (tools/wtbuild/src/lifter/eh.rs, options_row_patches) reads that
@@ -16,13 +16,13 @@
  *   +0x900  the fifth tabs, one for each of up to four tab strips: +0 the strip, +0x10 the tab object (0xb0 bytes)
  *   +0xc00  three row lists (u32 count, the numbers; 0x80 bytes each): Screen Display as above (0), the game's own 7 (1) and
  *           the tab "PC Settings" (2: rows 26 .. 40 and 25). With the rows' text there, the screen has that fifth tab and
- *           Screen Display is the game's again: game_shim_eh.c (h_tabs_select, h_options_list; docs/RE_NOTES.md section 8,
+ *           Screen Display is the game's again: game_shim_eh.c (h_tabs_select, h_options_list; games/bayonetta3/docs/RE_NOTES.md section 8,
  *           "The fifth tab") copies list 1 or 2 to +0x000 before the list is built
  *   +0x510  rows 1 and 2's method table, Controls (Bayonetta, Viola): the Brightness row's again, the label the game's own,
  *           and "decide" opens the panel's Controls page. Their objects follow row 35's. The list they were is the game's four
  *           control types, which that page has as presets. The page's picture of the pad is kept, and shows the layout (labels_tick)
  * The texts (labels in the menu bank, values in the core bank, where the digits are) are added to the game's messages by
- * the text step (tools/wtbuild/src/text.rs); the names here are theirs (the frame rate's label says it applies at the next start and is experimental). A value of graphics.ini that is none of a row's is "Custom" (one
+ * the text step (games/bayonetta3/wtbuild/text.rs); the names here are theirs (the frame rate's label says it applies at the next start and is experimental). A value of graphics.ini that is none of a row's is "Custom" (one
  * more value, until left / right leave it). The game's Restore Defaults does not touch these rows (its reset is the game's
  * own settings); the list row's reset button sets the row's default. Values change through pcmenu.c (pcmenu_key_set), so
  * the file is written and the live keys applied as from the panel. */
@@ -97,7 +97,7 @@ static uint32_t g_label[NPC], g_text[NPC][PC_VALUES], g_custom;
 static int g_text_mod;
 static uint64_t g_obj0;                  /* the guest address of row 26's object */
 
-/* controllers.ini swap_confirm (docs/RE_NOTES.md section 8): the game's two variables behind DECIDE_MASK and its "cancel" twin, which
+/* controllers.ini swap_confirm (games/bayonetta3/docs/RE_NOTES.md section 8): the game's two variables behind DECIDE_MASK and its "cancel" twin, which
  * every menu reads and gameplay does not, and the pictures of the button guide. Set by the game once, at its start: 0 before. */
 #define CONFIRM_BITS 0x7104dc8590ULL
 #define CANCEL_BITS  0x7104dc8594ULL
@@ -107,7 +107,7 @@ static uint64_t g_obj0;                  /* the guest address of row 26's object
 #define PIC_A 0x1760995eu                /* crc32("btn_002") & 0x7fffffff */
 #define PIC_B 0x0e69c8e4u                /* btn_001 */
 static int g_swap_known;
-/* The Controller page's picture of the pad (docs/RE_NOTES.md section 9): one drawing, its 18 labels from a table of messages by
+/* The Controller page's picture of the pad (games/bayonetta3/docs/RE_NOTES.md section 9): one drawing, its 18 labels from a table of messages by
  * type. A layout counts from Type A, so that type's table, in main's read-only data, is written to say what each button does. */
 #define PAD_LABELS 0x7101851340ULL       /* u32[18], Bayonetta's Type A; Viola's follows */
 static uint32_t g_labels[2][18];         /* the game's own */

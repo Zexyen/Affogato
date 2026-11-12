@@ -43,9 +43,9 @@ Further changes (2026-10-15):
   for byte (checked against the Python, then pinned by golden tests: `tools/wtbuild/README.md`, "Regression tests").
   Without `regcache.py` (B2recomp's optional register cache, off in every build).
 - Witch Time changes the lift carries besides those above (marked `[witchtime]` in `eh.rs`; some made in `recomp_eh.py` first):
-  host overrides (`eh.rs` `HOST_OVERRIDES`: direct calls of chosen game functions go to `runtime/game_shim_eh.c`), the
+  host overrides (`eh.rs` `HOST_OVERRIDES`: direct calls of chosen game functions go to `games/bayonetta3/runtime/game_shim_eh.c`), the
   Options-row patches (`options_row_patches`), the UI size sites of the aspect ratios (`UI_SIZE_SITES`) and, new in
-  Rust, the frame-counter sites (`fps.rs`, `tools/wtbuild/fps_counters.txt`).
+  Rust, the frame-counter sites (`fps.rs`, `games/bayonetta3/lifter/fps_counters.txt`).
 - `test_ext.py` and `test_b3.py` -> `tools/lifter-check`, which runs words of both kinds of forms through the shipped
   lifter (`wtbuild lift-words`), Unicorn and C. It finds `sq{r}dmulh` by element wrong when both 32-bit lanes are
   INT32_MIN (`v_ielem` in `runtime/rt_ext.h`; open).

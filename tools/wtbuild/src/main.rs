@@ -2,6 +2,9 @@ mod compile;
 mod fake;
 mod fps_census;
 mod freestanding_check;
+// the one game this checkout builds: a project made from this template points this at its own folder (and NAME in it)
+#[path = "../../../games/bayonetta3/wtbuild/mod.rs"]
+mod game;
 #[cfg(test)]
 mod golden;
 mod layout;
@@ -18,11 +21,9 @@ mod setup;
 mod smoke;
 mod tables;
 mod target;
-mod text;
-mod text_strings;
-mod texpack;
 mod util;
 
+use game::{texpack, text, text_strings};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -85,7 +86,7 @@ fn main() {
             let img = std::fs::read(&args[1]).unwrap_or_else(|e| die(format!("{}: {}", args[1], e)));
             let mut im = lifter::Image::main(img);
             if !args.iter().any(|a| a == "--no-patches") {
-                lifter::eh::options_row_patches(&mut im).unwrap_or_else(|e| die(e));
+                game::options_row_patches(&mut im).unwrap_or_else(|e| die(e));
             }
             lifter::eh::lift_main(&im, Path::new(&args[2]), &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
         }

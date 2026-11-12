@@ -223,7 +223,7 @@ pub fn run(root: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
     }
     // sdklift_install.h, then the SDK lift
     wr("sdklift_install.h", &install_header(root)?)?;
-    sdklift::gen(&sdk_elf, &root.join("lifter").join("sdklift_roots.txt"), &gen, log)?;
+    sdklift::gen(&sdk_elf, &crate::layout::game(root).join("lifter").join("sdklift_roots.txt"), &gen, log)?;
     log(format!("generated inputs written to {}", gen.display()));
     Ok(())
 }
@@ -489,9 +489,9 @@ impl Sdk<'_> {
     }
 }
 
-/// runtime/gen/sdklift_install.h from lifter/sdklift_install.txt (no dump needed: the prebuilt runtime has it too)
+/// runtime/gen/sdklift_install.h from games/bayonetta3/lifter/sdklift_install.txt (no dump needed: the prebuilt runtime has it too)
 pub fn install_header(root: &Path) -> Result<Vec<u8>, String> {
-    let txt = fs::read(root.join("lifter").join("sdklift_install.txt")).map_err(|e| format!("sdklift_install.txt: {}", e))?;
+    let txt = fs::read(crate::layout::game(root).join("lifter").join("sdklift_install.txt")).map_err(|e| format!("sdklift_install.txt: {}", e))?;
     let txt = String::from_utf8_lossy(&txt);
     let install: Vec<&str> = txt.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).map(str::trim).collect();
     let mut f = String::from(
@@ -540,8 +540,8 @@ mod tests {
         };
         put("targets/exefs/main.elf", &nso::nso2elf(&fs::read(fake.join("main.nso")).unwrap()).unwrap().elf);
         put("targets/exefs/sdk", &fs::read(fake.join("sdk.nso")).unwrap());
-        put("lifter/sdklift_install.txt", &fs::read(repo.join("lifter/sdklift_install.txt")).unwrap());
-        put("lifter/sdklift_roots.txt", &fs::read(fake.join("roots.txt")).unwrap());
+        put("games/bayonetta3/lifter/sdklift_install.txt", &fs::read(repo.join("games/bayonetta3/lifter/sdklift_install.txt")).unwrap());
+        put("games/bayonetta3/lifter/sdklift_roots.txt", &fs::read(fake.join("roots.txt")).unwrap());
         for n in STATIC {
             put(&format!("runtime/gen_static/{}", n), &fs::read(st.join(n)).unwrap());
         }

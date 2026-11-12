@@ -72,14 +72,14 @@ Mostly for developers; `--repo <folder>` names the checkout (default: the curren
 - `mods-tree <mods folder> [<main NSO>] [--ini=<mods.ini>]` (the launcher's Mods window),
   `mods-apply <mods folder> <main NSO> <in.elf> <out.elf> [--ini=<mods.ini>]`.
 - `sha256 <file>` (the launcher's updater).
-- `nvn-procs [<sdk.elf>] [name...]`: the sdk's NVN entry points, for `lifter/sdklift_roots.txt`.
+- `nvn-procs [<sdk.elf>] [name...]`: the sdk's NVN entry points, for `games/bayonetta3/lifter/sdklift_roots.txt`.
 - `pkz list <file.pkz>`, `dat list <file.dat>`, `dat extract <file.dat> <folder>` (refuses member names that would leave
-  the folder); the formats are in `docs/RE_NOTES.md` section 4.
-- `fps-census <census at 60> <census above 60> [<fps_sites.txt>] [--all]` (`docs/STATUS.md`, "Frame rates above 60").
+  the folder); the formats are in `games/bayonetta3/docs/RE_NOTES.md` section 4.
+- `fps-census <census at 60> <census above 60> [<fps_sites.txt>] [--all]` (`games/bayonetta3/docs/STATUS.md`, "Frame rates above 60").
 - `lprof <lprof.txt> [threads (6)] [functions per list (25)]`: an `WT_LPROF` sample file (Linux).
 - `perf-bench run <scene> <scale> [--tag T] [--save DIR] [--desktop-scale F] [--secs N] [--env K=V]...` and
   `perf-bench report <run dir>...` (Linux only: repeatable performance runs of the built game and their table,
-  `docs/STATUS.md`, "Performance report").
+  `games/bayonetta3/docs/STATUS.md`, "Performance report").
 
 ## Mods
 
@@ -109,7 +109,7 @@ IPSwitch text patches (`.pchtxt`) and IPS / IPS32 patches (`.ips`), the formats 
 `wtbuild textures` is not a step of `setup`: the launcher runs it after a build that succeeds, unless `bc7_textures = off` or
 the drive lacks the room (#54); a build from the command line runs it by hand. It writes the game's 16,828 ASTC textures as BC7 to `build/cache/bc7`: 15.7 GB, and up to 3.2 GB more while it runs,
 about 16 minutes on 4 cores. It stops and resumes by family of archives (`src/texpack.rs`). `runtime/tex_pack.c`
-reads the result when `bc7_textures = on`; `docs/STATUS.md`, "Converted textures" has the choice of format and the numbers.
+reads the result when `bc7_textures = on`; `games/bayonetta3/docs/STATUS.md`, "Converted textures" has the choice of format and the numbers.
 
 An archive entry that does not decode (a damaged or altered `.pkz`) is left out with a `left out:` line and a closing
 `warning:` line, which the launcher shows; the pack is made from the rest, and the game decodes those files itself, if it
@@ -128,14 +128,14 @@ are `extern const` variables there (`runtime/split`), defined in `game.so` by `r
 dump's sdk tables (`runtime/gen/sdkdata.c`, `sdklift_gen.c`). So the release workflow builds it once
 (`wtbuild runtime --out prebuilt`, against its own SDL3, FFmpeg 7.1 and a static glslang) and ships it in `prebuilt/`
 with a `manifest.json` that records the hash of the sources it was built from (`runtime/` but `gen/`, and
-`lifter/sdklift_install.txt`). The link step copies it into `build/` when that hash matches and builds the runtime
+`games/bayonetta3/lifter/sdklift_install.txt`). The link step copies it into `build/` when that hash matches and builds the runtime
 itself otherwise (a checkout, or a release whose `runtime/` was edited), so changing the runtime works as before.
 
 What the player's PC compiles (the lifted code and those three files) uses only `runtime/freestanding` and clang's own
 headers, and `game.so` links with `-nostdlib` and the compiler's builtins: no libc development package, no system
 libraries. With the bundled compiler (`deps/llvm`, clang 23 and lld from LLVM's release, found before the system's)
 a player installs nothing to build. `wtbuild smoke` runs the tables, lift, compile and link steps on the stand-in
-modules (`testdata/fake_main`), checks that every symbol resolves (the game functions `runtime/game_shim_eh.c` declares
+modules (`testdata/fake_main`), checks that every symbol resolves (the game functions `games/bayonetta3/runtime/game_shim_eh.c` declares
 may stay undefined) and runs `witch-time-game` until it has mapped the image; the release workflow runs it on the
 runtime it ships.
 

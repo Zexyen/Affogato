@@ -1,4 +1,4 @@
-/* runtime/quad_walk.h against the walk's leaf rule, leaf by leaf, on random maps with uniform patches and on nodes past the
+/* games/bayonetta3/runtime/quad_walk.h against the walk's leaf rule, leaf by leaf, on random maps with uniform patches and on nodes past the
  * edges.   clang -O2 -Wall -I runtime tests/quad_walk_test.c -o build/quad_walk_test */
 #include <stdio.h>
 #include <stdlib.h>

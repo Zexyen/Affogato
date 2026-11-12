@@ -120,7 +120,7 @@ static DWORD WINAPI worker(LPVOID arg) {
     return 0;
 }
 
-/* entries of one archive appended to g_ent (layout: docs/RE_NOTES.md section 4); 0 = ok */
+/* entries of one archive appended to g_ent (layout: games/bayonetta3/docs/RE_NOTES.md section 4); 0 = ok */
 static int read_archive(int arc, char **filters, int nfilters) {
     char path[2048];
     snprintf(path, sizeof path, "%s/%s", g_romfs, g_arcs[arc]);

@@ -28,7 +28,7 @@ __declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *
 #include <time.h>
 #include "quad_walk.h"
 #include "rebind.h"
-/* [witchtime] Button rebinding (docs/RE_NOTES.md section 9). The runtime keeps these (options_row.c menu_swap_tick). */
+/* [witchtime] Button rebinding (games/bayonetta3/docs/RE_NOTES.md section 9). The runtime keeps these (options_row.c menu_swap_tick). */
 __declspec(dllexport) uint8_t game_rebind[2][16];      /* by character, 0 Bayonetta, 1 Viola: the layout, rebind.h */
 __declspec(dllexport) uint8_t game_rebind_on[2];       /* the character has a layout of its own, not the game's control type */
 __declspec(dllexport) volatile int game_rebind_live;   /* a pad is in use: the keyboard has its own bindings on top of Type A */
@@ -39,7 +39,7 @@ static const uint8_t *rebind_cur(Ctx *c) {
     int ch = (uint32_t)c->x[0] == 1;
     return rebind_of(ch) ? game_rebind[ch] : NULL;
 }
-/* [witchtime] What runtime/presence.c shows on Discord (docs/RE_NOTES.md section 10): chapter, difficulty, verse (0: none), location
+/* [witchtime] What games/bayonetta3/runtime/presence.c shows on Discord (games/bayonetta3/docs/RE_NOTES.md section 10): chapter, difficulty, verse (0: none), location
  * banner. Read on the game's thread: the two getters are the game's own, and the verse records are remade between phases. */
 __declspec(dllexport) volatile int game_presence[4] = {-1, 0, 0, 0};
 B3_FN void f_71007bcc50(Ctx *c);                             /* (x0 the flow object) -> the current chapter, -1 outside one */
@@ -266,7 +266,7 @@ void h_step_kind(Ctx *c) {
     if (scene_second(&g_half, g_one_pass)) { uint32_t f = state_flags() & ~0x8000000u; memcpy((void *)(uintptr_t)c->x[19], &f, 4); }
     f_710067037c(c);
 }
-/* The frame-counter census (docs/STATUS.md, "Frame rates above 60"): a build lifted with WTBUILD_FPS_CENSUS=1 calls
+/* The frame-counter census (games/bayonetta3/docs/STATUS.md, "Frame rates above 60"): a build lifted with WTBUILD_FPS_CENSUS=1 calls
  * fps_census before the store of every counter site (tools/wtbuild/src/lifter/fps.rs, the list in gen_eh/fps_sites.txt).
  * WT_FPS_CENSUS=<file>: per (site, field) the visits are counted against the game clock's updates (h_frame_clock):
  * a visit in the update after the last one of the same field (consec: a frame counter, whatever the frame rate), in the
@@ -334,7 +334,7 @@ void fps_census(Ctx *c, uint64_t site, uint64_t field, uint64_t v, int code) {
     }
     __atomic_store_n(&fc_lock, 0, __ATOMIC_RELEASE);
 }
-/* Frame counters at any frame rate (tools/wtbuild/fps_counters.txt: the sites; the lifter makes their +/-1 a call of
+/* Frame counters at any frame rate (games/bayonetta3/lifter/fps_counters.txt: the sites; the lifter makes their +/-1 a call of
  * fps_ci / fps_cf). The game's counters move 1 a frame, made for 60 Hz frames (30 Hz in the 30 fps scenes). Each clock
  * update adds its step (frames of the game's own cadence) to an accumulator; G = the whole frames due so far (at most 4
  * an update). A counter visit moves by the frames due since that field's last visit when it also ran in the previous
@@ -509,7 +509,7 @@ void h_frame_clock(Ctx *c) {
     }
     /* frame_rate above 60: a measured step (w1 = 1) is this frame's ms / the ms of a 60 Hz frame (+0xec) with the floor 1.0
      * lowered to 1/16 (960 fps) and no carry; the 2.0 ceiling (slow below 30 fps) and the global override (7100ba3300's float,
-     * when above 0) stay the game's. The game's frame counters of tools/wtbuild/fps_counters.txt follow (fps_ci below). */
+     * when above 0) stay the game's. The game's frame counters of games/bayonetta3/lifter/fps_counters.txt follow (fps_ci below). */
     if (!fixed && uncap_on()) {
         uint64_t p; float ov, ms, per;
         memcpy(&p, (void *)(uintptr_t)0x71024aaea0ull, 8); memcpy(&ov, (void *)(uintptr_t)p, 4);
@@ -536,7 +536,7 @@ void h_frame_clock(Ctx *c) {
 }
 
 /* [witchtime] aspect ratios (graphics.ini aspect_ratio; gfx_options.c hands it on as RECOMPS_ASPECT = width / height;
- * docs/STATUS.md "Aspect ratios"). f_710070a740(int *w x0, int *h x1) answers the docked screen size, 1600x900;
+ * games/bayonetta3/docs/STATUS.md "Aspect ratios"). f_710070a740(int *w x0, int *h x1) answers the docked screen size, 1600x900;
  * f_710070a760 the handheld one, 1280x720. Their callers (the NVN window textures, 0x7100d0c990; the docked / handheld
  * switch, 0x7100cfdc50) take it as the window's size. The height stays, the width follows the ratio (even). The scene's
  * targets keep their 16:9 sizes in the game (nvn_vk_draw.c makes them wider: rs_xstretch); the cameras follow below.
@@ -917,13 +917,13 @@ void h_ui_element(Ctx *c) {
     memcpy((void *)(uintptr_t)(out + 0x10), &x, 4);
 }
 
-/* [witchtime] The Options screen's fifth tab, "PC Settings" (docs/RE_NOTES.md section 8, "The fifth tab"). The game has four
+/* [witchtime] The Options screen's fifth tab, "PC Settings" (games/bayonetta3/docs/RE_NOTES.md section 8, "The fifth tab"). The game has four
  * categories in about 30 places, so it keeps four: the fifth tab is category 3 (Screen Display) with another row list.
  * - the strip's layout (option0011.uid) gets an eighth element, a fifth anchor like the other four, and the five 160 apart
- * - each strip gets a fifth tab object in the page of runtime/options_row.c, which also has the strip's methods call it
+ * - each strip gets a fifth tab object in the page of games/bayonetta3/runtime/options_row.c, which also has the strip's methods call it
  * - the tab select, which every change of category calls just after storing it, counts five positions and stores 3 for 3 and 4
  * - the list build takes the row list of the position */
-#define OPTX        0x7105a00000ull                       /* runtime/options_row.c OPTX_BASE */
+#define OPTX        0x7105a00000ull                       /* games/bayonetta3/runtime/options_row.c OPTX_BASE */
 #define OPT_SLOT(i) (OPTX + 0x900 + 0xc0ull * (i))        /* four of them: +0 the strip, +0x10 its fifth tab (0xb0 bytes) */
 #define OPT_LIST(k) (OPTX + 0xc00 + 0x80ull * (k))        /* u32 count and row numbers: 0 Screen Display with the PC rows (four tabs), 1 the game's Screen Display, 2 PC Settings */
 #define OPT_PC_LABEL 0x1a9a646fu                          /* crc32("menu_option_list_pc_settings") & 0x7fffffff */

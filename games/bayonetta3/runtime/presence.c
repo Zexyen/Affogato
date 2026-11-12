@@ -1,5 +1,5 @@
 /* Discord Rich Presence: chapter, verse, difficulty, area and the time in the chapter, sent to the Discord client on this machine
- * over its local IPC (docs/RE_NOTES.md section 10). The game's thread publishes game_presence (game_shim_eh.c); this thread only
+ * over its local IPC (games/bayonetta3/docs/RE_NOTES.md section 10). The game's thread publishes game_presence (game_shim_eh.c); this thread only
  * reads it, so a slow or missing Discord never touches a frame. graphics.ini: discord_presence = off stops it. */
 #include <stdint.h>
 #include <stdio.h>

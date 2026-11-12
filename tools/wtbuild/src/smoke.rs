@@ -93,7 +93,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let t = Target::from_args(args)?;
     let wine = wine.or_else(|| (t.windows() && !cfg!(windows)).then(|| "wine".into()));
     let root = crate::repo_root(args);
-    let shim = root.join("runtime").join("game_shim_eh.c");
+    let shim = crate::layout::game(&root).join("runtime").join("game_shim_eh.c");
     let only = game_only(&fs::read_to_string(&shim).map_err(|e| format!("{}: {}", shim.display(), e))?);
     if only.is_empty() {
         return Err(format!("{}: no game function prototypes found", shim.display()));
@@ -113,12 +113,14 @@ fn run(root: &Path, tmp: &Path, t: Target, prebuilt: Option<&Path>, libs: &[Path
     let (build, exefs) = (repo.join("build"), repo.join("targets").join("exefs"));
     // an exact copy, or link.rs's sources hash differs from the prebuilt runtime's
     copy_tree(&root.join("runtime"), &repo.join("runtime"), &["gen"])?;
-    for d in [repo.join("runtime").join("gen"), repo.join("lifter"), exefs.clone(), build.clone()] {
+    let (game, lists) = (crate::layout::game(root), crate::layout::game(&repo).join("lifter"));
+    copy_tree(&game.join("runtime"), &crate::layout::game(&repo).join("runtime"), &[])?;
+    for d in [repo.join("runtime").join("gen"), lists.clone(), exefs.clone(), build.clone()] {
         fs::create_dir_all(&d).map_err(|e| io(&d, e))?;
     }
     for (from, to) in [
-        (root.join("lifter").join("sdklift_install.txt"), repo.join("lifter").join("sdklift_install.txt")),
-        (fake.join("roots.txt"), repo.join("lifter").join("sdklift_roots.txt")),
+        (game.join("lifter").join("sdklift_install.txt"), lists.join("sdklift_install.txt")),
+        (fake.join("roots.txt"), lists.join("sdklift_roots.txt")),
         (fake.join("sdk.nso"), exefs.join("sdk")),
     ] {
         fs::copy(&from, &to).map_err(|e| io(&from, e))?;
@@ -252,7 +254,7 @@ mod tests {
         .collect::<Vec<_>>()
         .join("\n");
         assert_eq!(game_only(&shim).into_iter().collect::<Vec<_>>(), ["f_71007e1fe4", "f_7100b382c0"]);
-        let real = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/game_shim_eh.c")).unwrap();
+        let real = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/bayonetta3/runtime/game_shim_eh.c")).unwrap();
         assert!(!game_only(&real).is_empty());
     }
 

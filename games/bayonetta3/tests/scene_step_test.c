@@ -1,4 +1,4 @@
-/* runtime/scene_step.h: steady frames take the even step, a hitch is paid gently, a stall in full, a slow machine keeps real
+/* games/bayonetta3/runtime/scene_step.h: steady frames take the even step, a hitch is paid gently, a stall in full, a slow machine keeps real
  * time; the ride's steps stay exact and its two kinds alternate. The write of bit 27, the reset on a seek and the choice of
  * flag 16 are in game_shim_eh.c, for the game's runs to show.   clang -O2 -Wall -I runtime tests/scene_step_test.c -o build/scene_step_test */
 #include <math.h>

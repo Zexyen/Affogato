@@ -20,7 +20,7 @@ implemented" stop in 1,500 s of the prologue and 1,100 s of chapter 1 (tessellat
 
 Tools: `wtbuild pkz list` (`.pkz` entries; `witch-time-game --pkz-dump` extracts and checks every entry, Kraken
 included, section "RomFS archives"), `wtbuild dat list | extract` (DAT), `wtbuild nvn-procs` (NVN entry points of the
-sdk); imports vs handlers: `runtime/gen/imports_all.txt` and a run with `WT_STRICT=report` (docs/RE_NOTES.md section 2).
+sdk); imports vs handlers: `runtime/gen/imports_all.txt` and a run with `WT_STRICT=report` (games/bayonetta3/docs/RE_NOTES.md section 2).
 
 ## How far it boots (stage 2, 2026-10-23)
 
@@ -47,7 +47,7 @@ What runs now, measured on the developer's PC (RX 9070 XT, RADV), Vulkan back en
 
 1. Everything of stage 1 (image, `DT_INIT`, constructors, `nnMain`, RomFS, 72 `.pkz`, threads, NVN device / queue / pools).
 2. **NVN texture setup**: storage size / alignment / class / sparse layout run the sdk's own NVN 13.3.2 code, found by name
-   (section "NVN" of `docs/RE_NOTES.md`); self-test 22,396 cases, 0 failures (`WT_SDK_SELFTEST=1 RECOMPS_NVN_SELFTEST=1`).
+   (section "NVN" of `games/bayonetta3/docs/RE_NOTES.md`); self-test 22,396 cases, 0 failures (`WT_SDK_SELFTEST=1 RECOMPS_NVN_SELFTEST=1`).
    About 2,300 textures, 40,000 buffers, 7,900 shader programs (7,830 graphics, 74 compute) are set up.
 3. Wwise starts (IOThread, BankManager, EventManager, Opus decoding threads), 23 guest threads in all.
 4. **Frames are presented**: the loading emblem (frame ~15), then the **title screen** at about frame 600 (~20 s):
@@ -405,7 +405,7 @@ What it was, in order of the commits:
   while a train lasts): the main thread in the game's `f_7100b382c0`, called from a deep recursion of `f_71007e1fe4` (a
   tree walk): it splits a 32-bit value into its even and odd bits with three bit reversals and a 32-step loop, 171.6 ns a
   call lifted. New: `lifter/recomp_eh.py` `HOST_OVERRIDES` sends every direct call of a chosen game function to a host
-  function (`runtime/game_shim_eh.c`); `h_morton_split32` takes 1.7 ns. `WT_HOSTFN_CHECK=1` (test): 200,000 values
+  function (`games/bayonetta3/runtime/game_shim_eh.c`); `h_morton_split32` takes 1.7 ns. `WT_HOSTFN_CHECK=1` (test): 200,000 values
   through both, 0 differ.
 Screenshots of every run (`/tmp/shots/<run>/`) compared: no visual difference (the band of purple glyphs at the clouds of
 erasure is the game's: it is also there with `WT_VK_VRC=0`).
@@ -533,7 +533,7 @@ cutscenes in the game's 60 fps mode.
   frame's step at clock+0xe0: in gameplay a ratio of the measured frame time, in mode-1 scenes (flags 28 and 30) a fixed
   1.0, and each frame of such a scene runs two logic steps (see "One logic step" below), 60 a second at 30 fps. Forcing only
   the mode played the same cutscene in 46.6 s instead of 92.1 s.
-- **What is done**: two host overrides (`lifter/recomp_eh.py` `HOST_OVERRIDES`, `runtime/game_shim_eh.c`):
+- **What is done**: two host overrides (`lifter/recomp_eh.py` `HOST_OVERRIDES`, `games/bayonetta3/runtime/game_shim_eh.c`):
   `h_fps_mode_set` makes a 1 a 0, and `h_frame_clock` replaces the fixed step while such a scene runs at 60 by the last
   frame's measured length (the clock's own, +0xf0) in 30 Hz frames, 0.5 on time, more for a late frame, so the
   scene keeps real time when frames are late (at most 1.0 at first; see "Late frames" below; a measured gameplay
@@ -644,7 +644,7 @@ cutscenes in the game's 60 fps mode.
   about 4.8 s late, and about 6 s late after that. So long streams run on real time, but the timeline starts them, and it starts its
   other sounds too; the catch-up is right, a racing timeline takes those along. The step at clock+0xe0 is not a playback speed: the game's
   sound code reads it only for delayed stops, one listener fade and a stage parameter.
-  `scene_step` (`runtime/scene_step.h`) replaces the 2.0 burst and the frame-by-frame measured step: even on time, up to one
+  `scene_step` (`games/bayonetta3/runtime/scene_step.h`) replaces the 2.0 burst and the frame-by-frame measured step: even on time, up to one
   even step stays owed, past that an eighth of the rest a frame. No stalls at 30: 98.7 % of frames take exactly 1.0, the
   longest step 1.02, 91.98 s. 80 ms stall every 30 frames: longest step 2.0 -> 1.31, frames at 1.5 or more 168 -> 0, length
   92.31 s -> 92.35 s, later streams about 40-60 ms later than v0.4.2. 300 ms stalls: 92.39 s at 30, 92.01 s at 60.
@@ -790,12 +790,12 @@ stored. At 0.8, every fifth one: a fixed grid of zeros (the image's clear), so 6
 - **Texture filtering fixed, every setting on the Options tab** (2026-11-10): anisotropic filtering is 16 and the mip bias -1
   for everyone (`gfx_options.c`; `profile = low` keeps the game's own, `WT_TEXTURE_LOD_BIAS` still wins); the two keys are
   read and ignored, and their rows are gone from the panel, the Options screen and the launcher. The Options screen's
-  "PC Settings" tab (`docs/RE_NOTES.md` section 8, "The fifth tab") has every row of the panel but Controls: window size,
+  "PC Settings" tab (`games/bayonetta3/docs/RE_NOTES.md` section 8, "The fifth tab") has every row of the panel but Controls: window size,
   FSR 3.1, picture fit, button prompts, Swap Confirm and face buttons are new there, and Internal Resolution has all 11
   sizes. Texts: `text_strings.rs`, with shorter second spellings where a language's file lacks letters (Xbox is "MS" in
   the Chinese and Korean files, which have no X). Checked on Linux in English only; the launcher was not rebuilt.
-- **Options screen rows** (`runtime/options_row.c`, rows 34 and 35): Model Detail (Default / Highest) and Film Grain (ON /
-  OFF, the game's own words), after Texture Detail; their text in `tools/wtbuild/src/text_strings.rs`.
+- **Options screen rows** (`games/bayonetta3/runtime/options_row.c`, rows 34 and 35): Model Detail (Default / Highest) and Film Grain (ON /
+  OFF, the game's own words), after Texture Detail; their text in `games/bayonetta3/wtbuild/text_strings.rs`.
   "Highest" is spelled with each file's glyphs: Highest (en, ja, ko), Maximal, Maximum, Massimo, Максимум, Ultra (es, zh-Hans,
   zh-Hant: no 'x', 最 or 高 there). Seen in 10 languages from the title and from the chapter menu: both rows change
   graphics.ini and apply at once; nothing overflows; the ko label and the ja Film Grain are English, as the other rows there.
@@ -849,7 +849,7 @@ pipelines, 0.5 s once, then the SPIR-V cache), and a host of our own (`runtime/n
   R * c7[4] + G * c7[5]. The game's pattern (read back): R 1 .. 254 in 2 x 2 blocks, none in 96 .. 127, G = 255 - R exactly,
   so the two meshes of a cross-fade (weights (1, 0) and (0, 1), alphas a and 1 - a) cover each pixel once; nothing in it changes
   from frame to frame (the weights alternate per object, not per frame). While FSR runs, every draw into a scene depth that
-  samples that texture at unit 14 gets one of 13 phases of it (`runtime/fsr_dither.h`, `tests/fsr_dither_test.c`): phase p gives
+  samples that texture at unit 14 gets one of 13 phases of it (`games/bayonetta3/runtime/fsr_dither.h`, `tests/fsr_dither_test.c`): phase p gives
   each texel the thresholds of the texel p * 4096 / 13 places further in the order of R (ranks, not values, because of the
   uneven histogram), so every frame is a permutation of the game's own values and covers exactly what the game's pattern covers;
   over frames (order 8 * frame mod 13, about the golden ratio, coprime with the 8 steps of the jitter) a pixel is drawn in that
@@ -931,7 +931,7 @@ resolution. `fsr3` stays native AA.
 
 ## Frame rates above 60: feasibility (2026-10-25; a study, not implemented)
 
-**First step done (2026-10-27): `frame_rate = 61 .. 120` in graphics.ini.** `h_frame_clock` (`runtime/game_shim_eh.c`)
+**First step done (2026-10-27): `frame_rate = 61 .. 120` in graphics.ini.** `h_frame_clock` (`games/bayonetta3/runtime/game_shim_eh.c`)
 replaces the measured step by this frame's ms / +0xec with the floor 1/16 instead of 1.0 (the 2.0 ceiling and the global
 override stay, the carry is zeroed); the 30 fps-mode scenes run at frame_rate as with `cutscene_fps = 60`; display.c paces
 at frame_rate (Recomps#1). Measured (1.0 scale, vsync = clock, 120): the Shibuya street from the end of loading to the
@@ -945,7 +945,7 @@ not changed; it is to be retired).
   +/-1.0) of the loaded value and store to the same field, conditional branches and a CSEL allowed between: 17,370 in
   main (12,147 int32 immediates, 4,233 float adds of a register, ...).
 - **Census**: `WTBUILD_FPS_CENSUS=1 wtbuild setup --from lift` makes every site's store call `fps_census` first
-  (`runtime/game_shim_eh.c`; `build/gen_eh/fps_sites.txt` lists them); a run with `WT_FPS_CENSUS=<file>` records per
+  (`games/bayonetta3/runtime/game_shim_eh.c`; `build/gen_eh/fps_sites.txt` lists them); a run with `WT_FPS_CENSUS=<file>` records per
   site the visits per field against the clock's updates and what each visit adds. `wtbuild fps-census <at 60>
   <above 60> [--all]` compares two runs of the same scene: a site that adds as much per visit at 120 as at 60 is frame-locked;
   half as much, it takes the frame's time already. One run at each rate replaces B2's alternating 60 / 120 run. A normal
@@ -954,7 +954,7 @@ not changed; it is to be retired).
   time (most of the gameplay: B3 times with the frame's delta far more than B2), 61 are frame-locked but on a thread
   with its own clock (visited as often per second at both rates: engine, audio, 60 Hz vsync), **62 are frame-locked on
   the game's frames**: the list to read (`build/perf/census_report.txt` of the run; regenerate with `wtbuild fps-census`).
-- **Fix, variable rate** (`tools/wtbuild/fps_counters.txt`: the store addresses; the lifter rewrites each site's op):
+- **Fix, variable rate** (`games/bayonetta3/lifter/fps_counters.txt`: the store addresses; the lifter rewrites each site's op):
   an integer counter moves by the whole frames of game time due since its last visit (`fps_ci`: B2's rules: a countdown
   never passes 0 in one visit, an up-counter moves at most 1, the rest is owed), a float +/-1.0 the same (`fps_cf`), a
   float x +/- a by a x this update's step (`fps_fs`: fractional, motion stays smooth). Each clock update adds its step
@@ -1054,7 +1054,7 @@ per-site hit counts while the frame rate alternates 60 / 120, then read one by o
 ## RomFS archives: the game's own Kraken decoder (2026-10-25)
 
 `build/witch-time-game targets/exefs/main.elf --pkz-dump <folder | -> [filter...]` (cwd `build/<run>`, `WT_ROMFS` as for a
-run; `runtime/pkz_dump.c`) writes every `.pkz` entry to `<folder>/<entry name>`: Kraken entries decompressed by main's
+run; `games/bayonetta3/runtime/pkz_dump.c`) writes every `.pkz` entry to `<folder>/<entry name>`: Kraken entries decompressed by main's
 own Oodle decoder (lifted), stored ones copied. No window, no audio, no game code but the decoder (image, relocations and
 import handlers only); 8 threads (`WT_PKZ_JOBS`); a filter keeps entries whose archive or entry name contains it; `-`
 decodes without writing. Entry names are unique across the archives, so the folder mirrors the game's paths. Write it
@@ -1092,7 +1092,7 @@ Bayonetta 2's. Now:
   the window (at once when fullscreen); that click is not given to the game; Esc or losing the focus releases it.
 - **Pad and keyboard together**: both drive player 1 at once (buttons add up; a pad's stick wins while it is off
   centre), so switching is just using the other device. The button prompts are chosen at start (`button_prompts`, below).
-- **Button prompts** (`runtime/prompts.c`, no mod): all prompts come from one atlas (`core_sys_btn`, texture 0
+- **Button prompts** (`games/bayonetta3/runtime/prompts.c`, no mod): all prompts come from one atlas (`core_sys_btn`, texture 0
   of `core.wtp` in `ui_core*.dtt`; ASTC 4x4, BC3 in `ui_core_gb`). `nvn_gl.c` `tex_initialize` paints over it in memory when
   the texture is made, in the texture's own format, and `prompts_tick` (player 1's pad poll) again when the choice changes,
   then `nvn_gl_memory_written` has the renderers read it again; only the two atlases known by hash are touched. `auto`
@@ -1103,7 +1103,7 @@ Bayonetta 2's. Now:
   A cell holds two pictures: alpha is the button, RGB its backing (the outline with its holes filled, 2 texels wider, white on black). The action guides (`hud011x`: "Climax", "Break Free") draw the cell a second time in black with `uibaseshader`'s vertex flag that takes alpha from (r + g + b) / 3, so an RGB of any other shape shows as a black shape behind the button: first the whole cell, then, after blackening the empty blocks, the blocks around the picture. Painted cells now hold the same backing. ASTC needs two weight planes for that (block mode 0x453, 3-bit weights); all 8,192 blocks of each set match ARM's decoder (`astccmp --file`). PlayStation prompts confirmed by the user in a fight on Linux (RADV).
   Checked in the running game (Options help screen, Vulkan): PlayStation, Xbox, by letter, keyboard with a rebound key, Switch
   untouched, all changed while it ran; keyboard <-> pad and hot-plug with a uinput Xbox pad under headless gamescope (the
-  game takes input only with a focused window); `tests/prompts_test.c`. `button_prompts` is also a row of the PC settings panel and of the launcher's Settings; it is written to `controllers.ini`. `swap_confirm` is the same kind of key: menus confirm with B and go back with A, and their guides show it (`options_row.c` `menu_swap_tick`, `docs/RE_NOTES.md` section 8), for a pad only: on the keyboard Enter stays confirm. Checked in the running game on Linux with scripted input: Main Menu, Difficulty, the Naive Angel notice, on, off and on with the keyboard in use; X / Y and gameplay are not touched, by the reading of main; Windows not run. The launcher's footer uses the same drawings
+  game takes input only with a focused window); `tests/prompts_test.c`. `button_prompts` is also a row of the PC settings panel and of the launcher's Settings; it is written to `controllers.ini`. `swap_confirm` is the same kind of key: menus confirm with B and go back with A, and their guides show it (`options_row.c` `menu_swap_tick`, `games/bayonetta3/docs/RE_NOTES.md` section 8), for a pad only: on the keyboard Enter stays confirm. Checked in the running game on Linux with scripted input: Main Menu, Difficulty, the Naive Angel notice, on, off and on with the keyboard in use; X / Y and gameplay are not touched, by the reading of main; Windows not run. The launcher's footer uses the same drawings
   (`runtime/prompt_art.h`, `gen:glyph`) and the same rule: its fixed Enter / Esc, or A / B or Cross / Circle by the label on
   the button, which is how it takes confirm and back. Native ASTC is checked only through our decoder (desktop GPUs have none).
 - **Linux key state** comes from the window's SDL events (window thread), not from SDL_GetKeyboardState on the game's
@@ -1136,7 +1136,7 @@ visible window (the test window is hidden, so SDL's relative mode was not switch
 ## Button rebinding (2026-11-01; issues 82 and 84)
 
 The game's control types are replaced by a page of our own: every button of gameplay, for Bayonetta and for Viola, and the
-game's prompts, its HUD and its picture of the pad follow. The game's findings are in docs/RE_NOTES.md section 9.
+game's prompts, its HUD and its picture of the pad follow. The game's findings are in games/bayonetta3/docs/RE_NOTES.md section 9.
 
 - **Where**: Options, Controller, the rows Controls (Bayonetta) and (Viola) are action rows now and open the panel's Controls
   page, for that character; PC Settings has a Controls row to the same page. Character, Preset (Game's setting, Type A .. D), and
@@ -1147,7 +1147,7 @@ game's prompts, its HUD and its picture of the pad follow. The game's findings a
 - **controllers.ini**: `bind_bayonetta`, `bind_viola`: `game` or 16 Pro buttons in order. Anything else is reported and means
   `game`. With `game` nothing is translated and the save's control type stands, so nothing changes for a player who rebinds nothing.
 - **How**: the bits are moved in the pads' copies that gameplay reads, just after the game makes them (`h_rebind_pads`,
-  runtime/rebind.h), not in nn::hid: that would move the menus' buttons too, which is what issue 82 asks to be rid of. Masks were not
+  games/bayonetta3/runtime/rebind.h), not in nn::hid: that would move the menus' buttons too, which is what issue 82 asks to be rid of. Masks were not
   rewritten either: gameplay has sites that test the copies directly. Pause and Subscreen are read from the menus' copy, so
   `h_rebind_menu_pads` moves those two bits there while gameplay has the pad. A layout counts from Type A: `h_control_type` answers 0.
 - **Prompts**: `h_prompt_number` and `h_text_symbol` (the HUD's lists are text with button tags, rebuilt every frame). The atlas
@@ -1213,14 +1213,14 @@ then a runtime overlay, then a tie to the game's menus). `runtime/pcmenu.c`, `ru
   Defaults, opens the panel (A / Enter on it; the game's confirm sound; the panel's own first press is ignored, so the A
   that opened it changes nothing). Found without a run: the Options labels are messages of `messmenu.mcd` (MCD, in
   `ui/ui_menu_<lang>.dat`, not the PTD tables), their hashes are immediates in main, and they led to the screen's 25 row
-  objects and its page tables (docs/RE_NOTES.md section 8). How it is built:
+  objects and its page tables (games/bayonetta3/docs/RE_NOTES.md section 8). How it is built:
   - **Lift** (`lifter/recomp_eh.py`, `_options_row_patches`): the 13 adrp + add pairs that read Screen Display's 7 row
     numbers read them from a page the runtime maps after main's image (0x7105a00000), and its two row counts say 8;
     28 words, each original checked against the binary. Re-lifting changes one C file.
-  - **Runtime** (`runtime/options_row.c`, at boot): that page with the numbers 18 .. 23, 25, 24; row 25 is an object
+  - **Runtime** (`games/bayonetta3/runtime/options_row.c`, at boot): that page with the numbers 18 .. 23, 25, 24; row 25 is an object
     whose method table is the Brightness row's (an action row) with two host methods: the label (message
     MENU_OPTION_LIST_PC_SETTINGS) and "decide" (the game's own confirm test and sounds; opens the panel, returns "used").
-  - **Text** (`tools/wtbuild/src/text.rs`, setup step `text`): the message added to all 13 `messmenu.mcd` (spelled with
+  - **Text** (`games/bayonetta3/wtbuild/text.rs`, setup step `text`): the message added to all 13 `messmenu.mcd` (spelled with
     each file's own glyphs: PC Settings / PC-Einstellungen / Paramètres PC / Ajustes de PC / Impostazioni PC /
     Настройки ПК / PC設定 / PC设置 / PC 설정; the Chinese and Korean "PC" from the files' Latin font), served as
     `mods/witchtime-pc-settings/romfs/ui_000.pkz`: the dump's archive byte for byte plus the 13 entries appended stored
@@ -1304,7 +1304,7 @@ row), X resets the row to its default (the game's own "Reset Option" guide); a v
 row's shows "Custom" (an extra value until left / right leave it). The game's Restore Defaults does not touch these rows
 (its reset is the game's own Screen Display settings).
 
-**Why not a tab** (main, docs/RE_NOTES.md section 8): the tab strip is its own layout, `option0011.uid`, which places four
+**Why not a tab** (main, games/bayonetta3/docs/RE_NOTES.md section 8): the tab strip is its own layout, `option0011.uid`, which places four
 instances of the tab layout `option0012.uid` at fixed x positions (-250, -80, 80, 250; L / R icons at +-380), and its class
 (screen + 0x1d0) embeds exactly four tab objects (0xb0 bytes each, screen + 0x270 .. 0x480) with every method unrolled
 four times (load, attach to slots 3..6, update, draw, select animation). The screen keeps the category (0..3) at
@@ -1321,14 +1321,14 @@ How it is built:
   Screen Display's row numbers from the runtime's page (0x7105a00000); the 9 adrp + add pairs that read the 25 row objects
   (0x7101c2b1a8) read a longer table on that page; the list build reads the page's row count from the page (+0xffc) and
   the cursor wrap reads the count the list widget was given (`ldr w21, [x20, #0x28bc]`) instead of the constant 7.
-- **Runtime** (`runtime/options_row.c`): the page holds rows 18 .. 23, 26 .. 32, 25, 24 (15) and the table; rows 26 .. 32
+- **Runtime** (`games/bayonetta3/runtime/options_row.c`): the page holds rows 18 .. 23, 26 .. 32, 25, 24 (15) and the table; rows 26 .. 32
   share one method table copied from the Display Language row (a list row; fill, decide, button guide, refresh and the
   reset button are the game's) with its seven value methods ours (+0x38 label, +0x40 get, +0x48 set, +0x50 bank, +0x58
   value text, +0x60 count, +0x68 reset). Values go through `pcmenu_key_get` / `pcmenu_key_set` (pcmenu.c, the panel's own
   `set_value`), so graphics.ini is written with its comments kept and the live keys applied exactly as from the panel.
   When the panel opened from the PC Settings row closes, that row calls the game's list build (as Restore Defaults does),
   so the rows show what was changed in the panel.
-- **Text** (`tools/wtbuild/src/text.rs`, setup step `text`): 8 labels (MENU_OPTION_LIST_PC_*) into the 13 `messmenu.mcd`
+- **Text** (`games/bayonetta3/wtbuild/text.rs`, setup step `text`): 8 labels (MENU_OPTION_LIST_PC_*) into the 13 `messmenu.mcd`
   and 21 values (CORE_PC_*) into the 13 `messcore.mcd`: a list row names the bank of its values (+0x50: crc32("core") for
   the language names, crc32("menu") for the control types), and only messcore has all digits (messmenu lacks 0 and 5-9 in
   every language). ON / OFF are the game's own CORE_SETTING_003 / 004. Each text is spelled with the file's own glyphs,
@@ -1360,7 +1360,7 @@ Runs (muted, hidden window, copies of the save and of the user's graphics.ini; s
   and ko (전체 화면) again on the last build. **nl**: the game's own Dutch core text is empty (its ON / OFF and button guides are blank) and its messcore has
   no digits, so our values are partly blank there too; pt has the same files (not run). WT_LANGUAGE=en-GB showed the
   Japanese text: the game's defaults for a new save send en-GB, fr-CA and es-419 to Japanese (table at 0x71018541e4), so
-  since issue #160 `nn::oe::GetDesiredLanguage` answers en-US, fr and es for them (`runtime/language_pick.h`,
+  since issue #160 `nn::oe::GetDesiredLanguage` answers en-US, fr and es for them (`games/bayonetta3/runtime/language_pick.h`,
   `tests/language_test.c`; empty save through the launcher on Linux: en-GB English, fr-CA French, es-MX Spanish). The
   `_gb` layouts are no longer reached.
 - Without the mod (WT_MODS=none, `nomod_8rows`): the 8 rows, cursor wrap over 8.
@@ -1516,10 +1516,10 @@ a value saved for the next start. The launcher never names the game: the code na
 
 ## Discord Rich Presence (2026-11-01)
 
-`runtime/presence.c` shows the chapter, verse, difficulty, area and time in the chapter on a running Discord client, over its local IPC
+`games/bayonetta3/runtime/presence.c` shows the chapter, verse, difficulty, area and time in the chapter on a running Discord client, over its local IPC
 (a socket on Linux, the Flatpak and Snap clients included; a named pipe on Windows). `presence_tick` in `game_shim_eh.c` publishes the state on
 the game's thread once every 64 frames; a thread of its own sends a change at most every 5 s, so Discord can't touch a frame.
-`discord_presence = off` in `graphics.ini` stops it. docs/RE_NOTES.md section 10 has where each value comes from.
+`discord_presence = off` in `graphics.ini` stops it. games/bayonetta3/docs/RE_NOTES.md section 10 has where each value comes from.
 
 The images are the game's, so the repo holds only their keys: they are uploaded to the Discord app, and a key the app lacks is dropped by
 Discord without an error.
@@ -1883,7 +1883,7 @@ run does not finish a verse).
 What it takes (found by reading main with `llvm-objdump` and by gdb watchpoints on the lifted code):
 - **The screen size**: `0x710070a740(int *w, int *h)` stores 1600x900 (docked), `0x710070a760` 1280x720 (handheld);
   callers: the NVN window set-up `0x7100d0c990` (the window textures) and the per-frame docked / handheld check
-  `0x7100cfdc50`. Host overrides `screen_docked` / `screen_handheld` (`runtime/game_shim_eh.c`): the height stays,
+  `0x7100cfdc50`. Host overrides `screen_docked` / `screen_handheld` (`games/bayonetta3/runtime/game_shim_eh.c`): the height stays,
   the width follows the ratio. Alone, this squeezes or stretches the picture: the scene is still drawn at 1600x896 and
   put into the window texture.
 - **The render-target heap**: from 1944x900 up the start-up failed (`HOST SIGNAL 11` at address 8 in `f_7100b845a0`:

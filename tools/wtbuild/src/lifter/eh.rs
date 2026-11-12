@@ -8,179 +8,12 @@
 //!   - the start of every FDE is a function entry; table.c also holds resume_table_main
 
 use super::{extent, fps, lift_lines, CallEnv, Fn, Image, Plt};
+use crate::game::{HOST_OVERRIDES, UI_MARK_SITES, UI_SIZE_SITES};
 use crate::util::{hx, i32_at, sext, u32_at, u64_at};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-
-/// [witchtime] Game functions whose direct calls (BL) go to a host function instead (runtime/game_shim_eh.c); the lifted
-/// body stays (indirect calls, the check WT_HOSTFN_CHECK=1). 0x7100b382c0: splits a 32-bit value into its even and odd
-/// bits with three bit reversals and a 32-step loop; a tree walk of B3 calls it so often that the main thread spent
-/// 115-130 ms a frame in it in trains of frames in Tokyo. 0x7100d02de0: the main loop's frame-rate mode setter (one
-/// caller, 0x7100670c4c; 0 = 60 fps, 1 = 30, 2 = 15): with cutscene_fps = 60 a 1 becomes 0; 0x7100c1f600: the per-frame
-/// clock, whose fixed step is then halved (real time).
-/// The last five are the Options screen's fifth tab (docs/RE_NOTES.md section 8, "The fifth tab").
-pub const HOST_OVERRIDES: &[(i64, &str)] = &[
-    (0x7100b382c0, "morton_split32"),
-    (0x7100d02de0, "fps_mode_set"),
-    (0x7100c1f600, "frame_clock"),
-    (0x71007e1fe4, "quad_walk"),
-    (0x7100b20a20, "main_pass"),
-    (0x710067037c, "step_kind"),
-    (0x7100983610, "rebind_pads"),
-    (0x710095f464, "rebind_menu_pads"),
-    (0x7100b22cc0, "prompt_number"),
-    (0x7100b22ee0, "action_mask"),
-    (0x7100b31b60, "control_type"),
-    (0x7100c0f960, "text_symbol"),
-    (0x710070a740, "screen_docked"),
-    (0x710070a760, "screen_handheld"),
-    (0x7100d01380, "gfx_setup"),
-    (0x7100cba90c, "camera_perspective"),
-    (0x7100cba97c, "camera_fov"),
-    (0x7100c0ef04, "ui_element"),
-    (0x7100d02d70, "screen_w"),
-    (0x7100a6f5a0, "aim_pos"),
-    (0x7100d02d90, "target_w"),
-    (0x7100d04414, "clip_cmd"),
-    (0x7100d07610, "ui_ortho"),
-    (0x7100c025a4, "capture_quad"),
-    (0x7100c00b98, "gauss_quad"),
-    (0x7100c1656c, "ui_pos"),
-    (0x7100bfcf70, "ui_w"),
-    (0x7100bfcf80, "ui_h"),
-    (0x7100d02db0, "target_h"),
-    (0x7100bd563c, "model_lod"),
-    (0x7100cb9440, "cam_upload"),
-    (0x7100c0f6d0, "ui_file"),
-    (0x7100aa4c64, "tabs_ctor"),
-    (0x7100aa4de4, "tabs_dtor"),
-    (0x7100aa5718, "tabs_select"),
-    (0x7100a32390, "options_list"),
-];
-
-/// [witchtime] aspect ratios: a sprite in the UI's screen mode (+0x4c = 1: the dims, 16 x 9 or 100 x 100 in their layouts) is as
-/// large as the screen, 1280.0 and 720.0, immediates, in these functions (0x7100c15ae4, 0x7100c180xx, 0x7100c190fc,
-/// 0x7100c19590 ...). Each load (pc, register) gets the UI's size from the game library instead (game_shim_eh.c
-/// wt_ui_w_bits, wt_ui_h_bits), checked against the expected statement so another binary keeps its own.
-const UI_SIZE_SITES: &[(i64, u32)] = &[
-    (0x7100c15b78, 9),
-    (0x7100c15bd8, 8),
-    (0x7100c1818c, 8),
-    (0x7100c181dc, 8),
-    (0x7100c19108, 8),
-    (0x7100c19110, 8),
-    (0x7100c19250, 8),
-    (0x7100c19270, 8),
-    (0x7100c19330, 8),
-    (0x7100c19350, 8),
-    (0x7100c19688, 9),
-    (0x7100c19694, 9),
-    (0x7100c19d18, 8),
-    (0x7100c19d30, 8),
-    (0x7100c19df4, 8),
-    (0x7100c19e0c, 8),
-    (0x7100c19ea4, 10),
-    (0x7100c19f00, 10),
-    (0x7100c19f64, 10),
-    (0x7100c19fd8, 8),
-    (0x7100c1a06c, 10),
-    (0x7100c1a0e8, 10),
-    (0x7100c1a108, 8),
-    (0x7100c1a1a4, 8),
-    (0x7100c1a610, 10),
-    (0x7100c1a628, 10),
-    (0x7100c1a6c8, 10),
-    (0x7100c1a6ec, 10),
-    (0x7100c1a7d4, 10),
-    (0x7100c1a7f4, 8),
-    (0x7100c1a808, 8),
-    (0x7100c1a8f4, 8),
-];
-
-/// [witchtime] aspect ratios: markers kept on screen (0x71009a81f4, 0x71009b0444) place themselves at 0..1 of the screen times
-/// its size, clamped, which is a position from the UI's left edge. Their position (pc; x and y registers) gets the UI's
-/// left and top edge (game_shim_eh.c wt_ui_mark) just before it is stored; the operand names the statement expected.
-const UI_MARK_SITES: &[(i64, u32, u32, &str)] = &[(0x71009a83e8, 1, 0, "&c->v[1]"), (0x71009b05fc, 8, 0, "&c->v[8]")];
-
-/// runtime/options_row.c OPTX_BASE: the page after main's image
-const OPTX_PAGE: i64 = 0x7105a00000;
-
-/// [witchtime] the PC settings rows of the Options screen: instruction patches.
-pub fn options_row_patches(im: &mut Image) -> Result<(), String> {
-    if !im.b3 {
-        return Ok(()); // another program: these addresses are Bayonetta 3's
-    }
-    fn adrp(rd: u32, pc: i64, target: i64) -> u32 {
-        let imm = (((target >> 12) - (pc >> 12)) & 0x1fffff) as u32;
-        0x90000000 | (imm & 3) << 29 | (imm >> 2) << 5 | rd
-    }
-    fn add(rd: u32, imm: u32) -> u32 {
-        0x91000000 | imm << 10 | rd << 5 | rd
-    }
-    fn movz_w(rd: u32, imm: u32) -> u32 {
-        0x52800000 | imm << 5 | rd
-    }
-    fn ldr_w(rt: u32, rn: u32, off: u32) -> u32 {
-        0xb9400000 | (off / 4) << 10 | rn << 5 | rt
-    }
-    let mut want: Vec<(i64, (u32, u32))> = Vec::new();
-    let put = |want: &mut Vec<(i64, (u32, u32))>, a: i64, v: (u32, u32)| {
-        if let Some(e) = want.iter_mut().find(|e| e.0 == a) {
-            e.1 = v;
-        } else {
-            want.push((a, v));
-        }
-    };
-    for (a, r) in [
-        (0x7100a30db0, 9),
-        (0x7100a31808, 9),
-        (0x7100a31890, 9),
-        (0x7100a319fc, 9),
-        (0x7100a31b48, 9),
-        (0x7100a31bd8, 9),
-        (0x7100a31d10, 9),
-        (0x7100a31e1c, 9),
-        (0x7100a31f08, 9),
-        (0x7100a320dc, 9),
-        (0x7100a321e0, 9),
-        (0x7100a322fc, 9),
-        (0x7100a32438, 28),
-    ] {
-        put(&mut want, a - 4, (adrp(r, a - 4, 0x7101851000), adrp(r, a - 4, OPTX_PAGE)));
-        put(&mut want, a, (add(r, 0x1bc), add(r, 0)));
-    }
-    for (a, r) in [
-        (0x7100a30dc0, 10),
-        (0x7100a318b8, 10),
-        (0x7100a31a0c, 10),
-        (0x7100a31b58, 10),
-        (0x7100a31be8, 10),
-        (0x7100a31d20, 10),
-        (0x7100a31e44, 10),
-        (0x7100a31f10, 23),
-        (0x7100a3245c, 24),
-    ] {
-        put(&mut want, a, (adrp(r, a, 0x7101c2b000), adrp(r, a, OPTX_PAGE)));
-        put(&mut want, a + 4, (add(r, 0x1a8), add(r, 0x100)));
-    }
-    put(&mut want, 0x7100a31fe8, (movz_w(21, 7), ldr_w(21, 20, 0x28bc)));
-    put(&mut want, 0x7100a32430, (movz_w(20, 7), adrp(28, 0x7100a32430, OPTX_PAGE)));
-    let old434 = want.iter().find(|e| e.0 == 0x7100a32434).unwrap().1 .0;
-    put(&mut want, 0x7100a32434, (old434, ldr_w(20, 28, 0xffc)));
-    let old438 = want.iter().find(|e| e.0 == 0x7100a32438).unwrap().1 .0;
-    put(&mut want, 0x7100a32438, (old438, add(28, 0)));
-    for (a, (old, new)) in want {
-        let have = im.raw_word(a);
-        if have != old {
-            return Err(format!("options row patch {:x}: the binary has {:08x}, expected {:08x}", a, have, old));
-        }
-        im.patches.insert(a, new);
-    }
-    im.fps_counters = fps::counters();
-    Ok(())
-}
 
 pub struct EhInfo {
     pub pads: Vec<i64>,
@@ -624,7 +457,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
             missing.sort();
             return Err(format!("fps_counters.txt: not a counter site of main: {}", missing.join(" ")));
         }
-        log(format!("fps counters: {} sites move by the game time due above 60 fps (tools/wtbuild/fps_counters.txt)", listed.len()));
+        log(format!("fps counters: {} sites move by the game time due above 60 fps (lifter/fps_counters.txt of the game)", listed.len()));
     }
     const BUCKET: i64 = 0xC000; // one output file per 48 KB of guest code: file contents stay stable across runs
     let mut buckets: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
@@ -689,13 +522,13 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         f += &format!("void u_{}(Ctx *c, uint64_t rp);\n", hx(a));
     }
     if !im.fps_counters.is_empty() {
-        // runtime/game_shim_eh.c; without counters (a stand-in) funcs.h has none of them
+        // games/bayonetta3/runtime/game_shim_eh.c; without counters (a stand-in) funcs.h has none of them
         f += "uint32_t fps_ci(Ctx *c, uint64_t key, uint64_t field, uint32_t wb, int k, int sign);\n";
         f += "int fps_cf(Ctx *c, uint64_t key, uint64_t field, float w, int sign);\n";
         f += "float fps_fs(Ctx *c, uint64_t key, uint64_t field);\n";
     }
     if fps::census_on() {
-        // the census build: every counter site reports its store (runtime/game_shim_eh.c), and the list of the sites
+        // the census build: every counter site reports its store (games/bayonetta3/runtime/game_shim_eh.c), and the list of the sites
         f += "void fps_census(Ctx *c, uint64_t site, uint64_t field, uint64_t v, int code);\n";
         let mut t = String::from("# store function load op kind field (lifter/fps.rs; WTBUILD_FPS_CENSUS=1)\n");
         for &a in &all_funcs {
