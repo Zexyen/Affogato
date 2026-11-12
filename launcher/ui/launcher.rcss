@@ -1,4 +1,4 @@
-/* Witch Time: the launcher's look. Lengths are dp: the screens are laid out for 1280 x 800 and scaled with the window
+/* The launcher's look. Lengths are dp: the screens are laid out for 1280 x 800 and scaled with the window
  * (app.cpp). A pearl ground crossed by an indigo panel on a 22 degree diagonal, a runic stripe on its edge, lists that
  * step down the diagonal as a staircase of bars, a clockwork wheel on the pearl side, a dark message band and a pale
  * hint band at the bottom (docs: the design page). Colours: pearl #eeedf2, indigo #1b1628, violet #6a49d0 (focus),
@@ -93,7 +93,7 @@ body {
 .wheel .gear2 { left: 52.74%; top: 55.19%; animation: 14s linear infinite spin; }
 .wheel .gear3 { left: 62.54%; top: 36.08%; animation: 14s linear infinite spin; }
 
-/* ---- the header plate, as on the gallery screens: WITCH TIME, a lozenge, the screen's name ---- */
+/* ---- the header plate, as on the gallery screens: the project's name, a lozenge, the screen's name ---- */
 .plate { left: 0; top: 30dp; height: 44dp; width: 340dp; display: flex; flex-direction: row; align-items: center; gap: 14dp; padding-left: 44dp;
 	decorator: image(gen:grad?c0=15111f&c1=1f1930&p1=0.55&c2=1f1930&a2=0 fill); color: #f3f0fb; font-weight: 600; font-size: 22dp; letter-spacing: 3dp; }
 .plate .crumb { font-size: 14dp; letter-spacing: 3dp; color: #d7ccf7; font-weight: 400; tab-index: auto; nav: auto; }
@@ -138,7 +138,7 @@ body {
 .mi.fail .num, .mi.fail .sub { color: #ffb3bd; }
 
 /* ---- the title ---- */
-.logo { left: 40dp; top: 60dp; width: 380dp; height: 157dp; }
+.logo { left: 60dp; top: 120dp; width: 420dp; font-family: "Marcellus"; font-size: 64dp; line-height: 70dp; letter-spacing: 4dp; color: #f3f0fb; }
 .title .wheel { left: 600dp; top: 40dp; }
 
 /* ---- the build screen ---- */

@@ -14,11 +14,11 @@
 #include <algorithm>
 #include <cstdlib>
 
-/* test aid: WITCHTIME_SLOWMO=<n> slows every animation n times (RmlUi's clock), so frames of a 0.3 s motion can be grabbed */
+/* test aid: LAUNCHER_SLOWMO=<n> slows every animation n times (RmlUi's clock), so frames of a 0.3 s motion can be grabbed */
 struct SlowSystem : SystemInterface_SDL
 {
 	double slow = 1;
-	explicit SlowSystem(SDL_Window* w) : SystemInterface_SDL(w) { if (const char* e = std::getenv("WITCHTIME_SLOWMO")) slow = std::max(1.0, std::atof(e)); }
+	explicit SlowSystem(SDL_Window* w) : SystemInterface_SDL(w) { if (const char* e = std::getenv("LAUNCHER_SLOWMO")) slow = std::max(1.0, std::atof(e)); }
 	double GetElapsedTime() override { return SystemInterface_SDL::GetElapsedTime() / slow; }
 	// RmlUi's own drops a query (it rebuilds the path from the URL's parts); ui_render.cpp reads a picture's "?a=" alpha
 	void JoinPath(Rml::String& out, const Rml::String& document, const Rml::String& path) override
@@ -90,6 +90,7 @@ private:
 	bool leaving = false;                  // a screen is on its way out (its leaving animations play); next_screen then opens
 	Rml::String next_screen; double leave_at = 0;
 	int bump_count[64] = {};               // per setting row: how many changes, signed by the last one                       // settings: 0 Display, 1 Graphics, 2 Controls
+	Rml::String app_name = APP_NAME;
 	Rml::String tex_note, tex_action, tex_switch;  // settings: the converted textures (#54); tex_switch: "Turn off"/"Turn on" (#136)
 	bool tex_remove = false;
 	Rml::String shortcut_note = "Starts the game without the launcher";   // settings: the desktop shortcut (#143), then where it is

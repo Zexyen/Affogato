@@ -41,7 +41,7 @@ int g_out = -1, g_err = -1;                   // the launcher's own stdout / std
 void log_to_file(const Paths& paths)
 {
 	std::string log = paths.run + "/witch-time-game.log";
-	std::fprintf(stderr, "witch-time: the game's output goes to %s\n", log.c_str());
+	std::fprintf(stderr, "launcher: the game's output goes to %s\n", log.c_str());
 	std::fflush(nullptr);
 	int fd = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 	if (fd < 0)
@@ -120,9 +120,9 @@ GameStart prepare_game(const Paths& paths, int program, bool after_switch)
 		set_env("WT_CONFIG", config, false);
 	else if (c && config == c)
 		unset_env("WT_CONFIG");                  // ours, from program N: program 0 finds config/ itself, and refreshes graphics.ini
-	set_env("WT_TITLE", "Witch Time", false);
+	set_env("WT_TITLE", APP_NAME, false);
 	set_env("WT_VK_MISSING", "warn", false);
-	// Linux runs the game in this process, named witch-time, which nnaudio.c's test-copy rule would leave silent
+	// Linux runs the game in this process, under the launcher's name, which nnaudio.c's test-copy rule would leave silent
 	set_env("WT_VOLUME", "100", false);
 	if (!change_dir(paths.run))
 	{
@@ -138,7 +138,7 @@ GameStart prepare_game(const Paths& paths, int program, bool after_switch)
 	{
 		g.host = dlopen(lib.c_str(), RTLD_NOW | RTLD_GLOBAL);
 		if (!g.host)
-			std::fprintf(stderr, "witch-time: %s; starting witch-time-game instead\n", dlerror());
+			std::fprintf(stderr, "launcher: %s; starting witch-time-game instead\n", dlerror());
 	}
 	g.in_process = g.host && dlsym(g.host, "wt_host_main") && dlsym(g.host, "plat_exit_hook");
 	return g;

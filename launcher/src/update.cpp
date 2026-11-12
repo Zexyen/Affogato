@@ -16,7 +16,7 @@ namespace fs = std::filesystem;
 namespace update {
 namespace {
 
-const char* const LATEST = "https://api.github.com/repos/Zexyen/Witch-Time/releases/latest";
+const char* const LATEST = "https://api.github.com/repos/" UPDATE_REPO "/releases/latest";
 #ifdef _WIN32
 const char* const ASSET = "-windows-x86_64.zip";
 #else
@@ -131,7 +131,7 @@ void run_update(Paths paths, std::string tag, std::string url, std::string sha25
 	out = run_capture({"tar", "-xf", archive, "-C", dir + "/new"}, paths.build, &code);
 	if (code)
 		return set(State::failed, "Cannot unpack the download: " + out);
-	fs::path top;    // the archive holds one folder, WitchTime-<tag>-<os>
+	fs::path top;    // the archive holds one folder, <name>-<tag>-<os>
 	for (const auto& e : fs::directory_iterator(to_path(dir + "/new"), ec))
 		top = e.path();
 	if (top.empty())
@@ -151,7 +151,7 @@ void check(const Paths& paths)
 	std::error_code ec;
 	fs::remove_all(to_path(paths.build + "/update"), ec);    // what the last update replaced (fails harmlessly if busy)
 	const long long mine = version_number(WT_VERSION);
-	if (mine < 0)
+	if (mine < 0 || !UPDATE_REPO[0])           // a developer's build, or a project that names no repository to update from
 		return;
 	set(State::checking, "");
 	std::thread([mine] {
@@ -211,7 +211,7 @@ void restart(const Paths& paths)
 	if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
 	{
 		CloseHandle(pi.hThread);
-		WaitForSingleObject(pi.hProcess, INFINITE);   // the top-level witch-time.exe (start.c), and Steam through it, waits for this process
+		WaitForSingleObject(pi.hProcess, INFINITE);   // the top-level launcher (start.c), and Steam through it, waits for this process
 		CloseHandle(pi.hProcess);
 	}
 #else

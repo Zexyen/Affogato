@@ -49,10 +49,11 @@ None of this calls into a game any more, but it was written against one game and
   nothing until taught its own; FSR also needs the game to jitter its camera (`game_fsr_*` in `game_shim_eh.c`).
 - `graphics.ini` keys that need a host function in the game: `frame_rate` above 60, `cutscene_fps`, `model_lod`,
   `film_grain`, `aspect_ratio`, `hud_area`.
-- The launcher: the Witch Time name, art and release address (`launcher/src/update.cpp`), and its build-time and
-  disk-space numbers. Converted textures are switched off (`TEXTURES` in `launcher/src/app.cpp`) until a game's build
+- The launcher: its art is Witch Time's (the wheel's rings spell the name in runes), and its build-time and
+  disk-space numbers are that game's. Its name, app id and update address are three defines in
+  `launcher/src/platform.h`; it does not update itself until one is set. Converted textures are switched off (`TEXTURES` in `launcher/src/app.cpp`) until a game's build
   tool has a `textures` command.
-- Names: `wtbuild`, `witch-time-game`, `libwitchtime.so` and the `WT_*` variables.
+- Names: `wtbuild`, `witch-time-game`, `libwitchtime.so` and the `WT_*` variables. The launcher is `recomp-launcher`.
 - Comments say where a behaviour was found ("B3", "Bayonetta 3", `[witchtime]`): history, not conditions.
 
 ## Licence and credits

@@ -21,7 +21,7 @@
 //                                          a gradient with up to four stops (c0 at 0, c3 at 1, c1 and c2 at p1 and p2),
 //                                          left to right (d=h, the default) or top to bottom (d=v): the panel, the bars
 // A file source ending in .bmp (ui/img, made by the design's scripts) is an 8-bit BMP whose palette carries alpha in its
-// fourth byte, colours premultiplied: the wheel, the hands, the runic stripe and the logo. ?a= scales its alpha.
+// fourth byte, colours premultiplied: the wheel, the hands, the runic stripe. ?a= scales its alpha.
 namespace {
 
 struct Params {
@@ -278,7 +278,7 @@ Image bmp(const Rml::String& path, const Params& p)
 	Image im(1, 1);
 	if (!bytes)
 	{
-		Rml::Log::Message(Rml::Log::LT_ERROR, "witch-time: cannot read %s", path.c_str());
+		Rml::Log::Message(Rml::Log::LT_ERROR, "launcher: cannot read %s", path.c_str());
 		return im;
 	}
 	const uint8_t* b = static_cast<const uint8_t*>(bytes);

@@ -1,9 +1,18 @@
 // What differs between Linux and Windows for the launcher: file names, folders, the environment, and (Windows) starting
 // programs with their output read through a pipe. Paths are UTF-8 with '/' on both; on Windows the program runs with
-// UTF-8 as its code page (witch-time.manifest), so the C library's file functions take them as they are.
+// UTF-8 as its code page (runtime/win32/utf8.manifest), so the C library's file functions take them as they are.
 #pragma once
 #include <string>
 #include <vector>
+
+// The project as the player sees it: the name in the window title, the screens, the shortcut and messages; the id of
+// its windows and desktop entry; the GitHub repository whose releases the launcher updates itself from ("owner/name";
+// empty: it never looks). A project made from the template sets these three.
+#define APP_NAME "Recomp"
+#define APP_ID "recomp"
+#define UPDATE_REPO ""
+// this program's file name, in build/ and (a release) at the top of the folder
+#define LAUNCHER_NAME "recomp-launcher"
 
 #ifdef _WIN32
 #define WT_EXE ".exe"
@@ -26,7 +35,7 @@ void unset_env(const char* name);
 bool change_dir(const std::string& path);
 // a program file that can be started (on Windows: that exists)
 bool is_program(const std::string& path);
-// A shortcut that starts `program --play` (#143): on Windows "Witch Time.lnk" in `desktop`; on Linux witchtime.desktop
+// A shortcut that starts `program --play` (#143): on Windows "<APP_NAME>.lnk" in `desktop`; on Linux <APP_ID>.desktop
 // in the application menu and, when there is one, in `desktop` (a folder ending in a separator, or empty). `icon` is
 // the Linux entry's picture; the Windows one shows the program's own. Made again, it replaces the old one. *said: where
 // it is now, or why not.

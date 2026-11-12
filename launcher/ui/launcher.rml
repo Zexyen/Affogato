@@ -1,7 +1,7 @@
 <rml>
 <head>
-	<title>Witch Time</title>
-	<link type="text/rcss" href="witch.rcss"/>
+	<title>Launcher</title>
+	<link type="text/rcss" href="launcher.rcss"/>
 </head>
 <body data-model="wt">
 
@@ -23,7 +23,7 @@
 	<div class="wedge"></div>
 	<div class="stripe"><img src="img/stripe.bmp"/></div>
 	<div class="rule r1"></div><div class="rule r2"></div>
-	<img class="logo" src="img/logo.bmp"/>
+	<div class="logo">{{ app_name }}</div>
 	<div data-for="m, i : menu" class="mi autofocus" data-class-dim="m.dim" data-style-left="(70 + 26 * i) + 'dp'" data-style-top="(330 + 50 * i) + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out' : (0.35 + 0.08 * i) + 's cubic-out stair-in'" data-event-click="menu(i)">
 		<div class="halo"></div><div class="fill"></div><div class="chev">»</div>
 		<span>{{ m.label }}</span><span class="tag" data-if="m.tag != ''">{{ m.tag }}</span>
@@ -55,7 +55,7 @@
 	</div>
 	<div class="stripe"><img src="img/stripe.bmp"/></div>
 	<div class="rule r1"></div><div class="rule r2"></div>
-	<div class="plate"><span class="crumb" data-event-click="go('title')">Witch Time</span><span class="sep"></span><span>{{ built ? 'Your dump' : 'First run' }}</span></div>
+	<div class="plate"><span class="crumb" data-event-click="go('title')">{{ app_name }}</span><span class="sep"></span><span>{{ built ? 'Your dump' : 'First run' }}</span></div>
 	<div class="lead-block">
 		<h2>Point the launcher at your dump</h2>
 		<div class="flourish"></div>
@@ -115,7 +115,7 @@
 	<div class="wedge" style="width: 640dp;"></div>
 	<div class="stripe" style="left: 340dp;"><img src="img/stripe.bmp"/></div>
 	<div class="rule r1" style="left: 390dp;"></div><div class="rule r2" style="left: 395dp;"></div>
-	<div class="plate"><span class="crumb" data-event-click="go('title')">Witch Time</span><span class="sep"></span><span>Building</span></div>
+	<div class="plate"><span class="crumb" data-event-click="go('title')">{{ app_name }}</span><span class="sep"></span><span>Building</span></div>
 	<div data-for="s, i : steps" class="mi" data-class-on="s.state == 'run'" data-class-run="s.state == 'run'" data-class-dim="s.state == 'wait'" data-class-fail="s.state == 'fail'" data-style-left="(60 + 36 * i) + 'dp'" data-style-top="(170 + 70 * i) + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out' : (0.35 + 0.08 * i) + 's cubic-out stair-in'" style="width: 300dp;">
 		<div class="halo"></div><div class="fill"></div><div class="chev">»</div>
 		<span class="num">{{ s.num }}</span><div class="lbl"><div>{{ s.name }}</div></div>
@@ -161,7 +161,7 @@
 	</div>
 	<div class="stripe"><img src="img/stripe.bmp"/></div>
 	<div class="rule r1"></div><div class="rule r2"></div>
-	<div class="plate"><span class="crumb" data-event-click="go('title')">Witch Time</span><span class="sep"></span><span>Mods</span></div>
+	<div class="plate"><span class="crumb" data-event-click="go('title')">{{ app_name }}</span><span class="sep"></span><span>Mods</span></div>
 	<div class="lead-block">
 		<h2>Mods</h2>
 		<div class="flourish"></div>
@@ -209,7 +209,7 @@
 	</div>
 	<div class="stripe"><img src="img/stripe.bmp"/></div>
 	<div class="rule r1"></div><div class="rule r2"></div>
-	<div class="plate"><span class="crumb" data-event-click="go('title')">Witch Time</span><span class="sep"></span><span>Settings</span></div>
+	<div class="plate"><span class="crumb" data-event-click="go('title')">{{ app_name }}</span><span class="sep"></span><span>Settings</span></div>
 	<div class="lead-block">
 		<h2>Settings</h2>
 		<div class="flourish"></div>

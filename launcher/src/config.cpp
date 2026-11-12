@@ -106,7 +106,7 @@ Paths Paths::find(const char* argv0)
 	ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
 	p.self = n > 0 ? std::string(buf, size_t(n)) : std::string(argv0);
 #endif
-	const char* env = std::getenv("WITCHTIME_REPO");
+	const char* env = std::getenv("LAUNCHER_REPO");
 	p.repo = env && env[0] ? env : dirname(dirname(p.self));
 	p.build = p.repo + "/build";
 	p.ui = p.repo + "/launcher/ui";

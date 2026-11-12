@@ -1,10 +1,10 @@
-# Builds the Witch Time launcher for Linux and Windows and publishes them as a release.
+# Builds the launcher for Linux and Windows and publishes them as a release.
 #
 #   git tag v0.1.0 && git push origin v0.1.0     -> builds, then makes the v0.1.0 release with both archives attached
 #   Actions > Release > Run workflow, or a PR    -> builds only; the archives are kept as workflow artifacts
 #
 # The archive is this repository's source (scripts, runtime, lifter, launcher screens) with:
-#   build/witch-time, libSDL3.so.0   the launcher and the SDL3 it was built with
+#   build/recomp-launcher, libSDL3.so.0   the launcher and the SDL3 it was built with
 #   build/wtbuild                    the build tool (tools/wtbuild: no Python needed to build the game)
 #   prebuilt/                        the runtime, built here (libwitchtime.so, witch-time-game, libwt_glslang.so with a
 #                                    static glslang, game_shim_eh.o) and the FFmpeg it uses; nothing in it comes from a
@@ -15,8 +15,8 @@
 # Nothing derived from the game is in it: the player builds that from their own dump.
 #
 # Windows (job windows, cross-built on Ubuntu with llvm-mingw; job windows-test then runs it on Windows): a .zip with
-#   witch-time.exe                   starts build/witch-time.exe
-#   build/witch-time.exe, SDL3.dll   the launcher (C++ runtime linked in) and SDL3, built here with llvm-mingw
+#   recomp-launcher.exe                   starts build/recomp-launcher.exe
+#   build/recomp-launcher.exe, SDL3.dll   the launcher (C++ runtime linked in) and SDL3, built here with llvm-mingw
 #   build/wtbuild.exe                the build tool
 #   prebuilt/                        the runtime: witch-time-game.exe (+ .pdb), wt_glslang.dll (static glslang),
 #                                    game_shim_eh.o, libucrtbase.a (game.dll's C functions come from the UCRT, part of
@@ -59,7 +59,7 @@ jobs:
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then v="$GITHUB_REF_NAME"; else v="dev-${GITHUB_SHA::7}"; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "name=WitchTime-$v-linux-x86_64" >> "$GITHUB_OUTPUT"
+          echo "name=Recomp-$v-linux-x86_64" >> "$GITHUB_OUTPUT"
 
       - name: Packages
         run: |
@@ -151,7 +151,7 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/sdl3" -DWT_VERSION="${{ steps.version.outputs.version }}"
           cmake --build build/launcher
           # only $ORIGIN: the libSDL3.so.0 shipped beside it, which libwitchtime.so then shares
-          patchelf --set-rpath '$ORIGIN' build/witch-time
+          patchelf --set-rpath '$ORIGIN' build/recomp-launcher
 
       - name: wtbuild
         run: |
@@ -189,18 +189,18 @@ jobs:
           mkdir -p "dist/$name/build" "dist/$name/deps" "dist/$name/licenses"
           git archive HEAD | tar -x -C "dist/$name"
           rm -rf "dist/$name/.github"
-          cp build/witch-time "dist/$name/build/"
+          cp build/recomp-launcher "dist/$name/build/"
           cp tools/wtbuild/target/release/wtbuild "dist/$name/build/"
           cp -L "$RUNNER_TEMP/sdl3/lib/libSDL3.so.0" "dist/$name/build/"
-          strip "dist/$name/build/witch-time" "dist/$name/build/libSDL3.so.0"
+          strip "dist/$name/build/recomp-launcher" "dist/$name/build/libSDL3.so.0"
           cp -a prebuilt "dist/$name/prebuilt"
           cp -a deps/llvm "dist/$name/deps/llvm"
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "dist/$name/licenses/SDL3.txt"
           cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "dist/$name/licenses/FFmpeg-LGPL-2.1.txt"
           cp "$RUNNER_TEMP/glslang/LICENSE.txt" "dist/$name/licenses/glslang.txt"
           cp deps/llvm/LICENSE.TXT "dist/$name/licenses/LLVM.txt"
-          ln -s build/witch-time "dist/$name/witch-time"
-          LD_LIBRARY_PATH= ldd "dist/$name/build/witch-time" | tee /dev/stderr | grep -q "dist/$name/build/libSDL3.so.0"
+          ln -s build/recomp-launcher "dist/$name/recomp-launcher"
+          LD_LIBRARY_PATH= ldd "dist/$name/build/recomp-launcher" | tee /dev/stderr | grep -q "dist/$name/build/libSDL3.so.0"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
           ls -la dist
@@ -216,7 +216,7 @@ jobs:
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          name: Witch Time ${{ steps.version.outputs.version }}
+          name: ${{ github.event.repository.name }} ${{ steps.version.outputs.version }}
           generate_release_notes: true
           files: |
             dist/*.tar.gz
@@ -232,7 +232,7 @@ jobs:
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then v="$GITHUB_REF_NAME"; else v="dev-${GITHUB_SHA::7}"; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "name=WitchTime-$v-windows-x86_64" >> "$GITHUB_OUTPUT"
+          echo "name=Recomp-$v-windows-x86_64" >> "$GITHUB_OUTPUT"
 
       - name: Packages
         run: |
@@ -347,7 +347,7 @@ jobs:
             -DSDL3_DIR="$RUNNER_TEMP/sdl3/lib/cmake/SDL3" -DFREETYPE_LIBRARY="$RUNNER_TEMP/freetype/lib/libfreetype.a" \
             -DFREETYPE_INCLUDE_DIRS="$RUNNER_TEMP/freetype/include/freetype2" -DWT_VERSION="${{ steps.version.outputs.version }}"
           cmake --build build/launcher
-          ls -la build/witch-time.exe witch-time.exe
+          ls -la build/recomp-launcher.exe recomp-launcher.exe
 
       # wtbuild twice: for this runner (it builds the Windows runtime below) and for Windows (what players run)
       - name: wtbuild
@@ -410,10 +410,10 @@ jobs:
           mkdir -p "$p/build" "$p/deps" "$p/licenses"
           git archive HEAD | tar -x -C "$p"
           rm -rf "$p/.github"
-          cp witch-time.exe "$p/"
-          cp build/witch-time.exe "$RUNNER_TEMP/sdl3/bin/SDL3.dll" "$p/build/"
+          cp recomp-launcher.exe "$p/"
+          cp build/recomp-launcher.exe "$RUNNER_TEMP/sdl3/bin/SDL3.dll" "$p/build/"
           cp tools/wtbuild/target/x86_64-pc-windows-gnullvm/release/wtbuild.exe "$p/build/"
-          llvm-strip "$p/build/witch-time.exe" "$p/build/SDL3.dll" "$p/witch-time.exe"
+          llvm-strip "$p/build/recomp-launcher.exe" "$p/build/SDL3.dll" "$p/recomp-launcher.exe"
           cp -a prebuilt "$p/prebuilt"
           cp -a "$RUNNER_TEMP/llvm-win" "$p/deps/llvm"
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "$p/licenses/SDL3.txt"
@@ -447,7 +447,7 @@ jobs:
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then v="$GITHUB_REF_NAME"; else v="dev-${GITHUB_SHA::7}"; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "name=WitchTime-$v-windows-x86_64" >> "$GITHUB_OUTPUT"
+          echo "name=Recomp-$v-windows-x86_64" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v4
         with:
@@ -470,7 +470,7 @@ jobs:
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          name: Witch Time ${{ steps.version.outputs.version }}
+          name: ${{ github.event.repository.name }} ${{ steps.version.outputs.version }}
           generate_release_notes: true
           files: |
             dist/*.zip

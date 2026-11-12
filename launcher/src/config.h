@@ -37,5 +37,5 @@ bool file_exists(const std::string& path);
 // The build tool and the arguments before a command's own: wtbuild (tools/wtbuild; the release ships it in build/).
 // Empty in a checkout where it was never built: NO_BUILD_TOOL is what to tell the player. command: "setup", "mods-tree"...
 std::vector<std::string> build_command(const std::string& repo, const std::string& command);
-#define NO_BUILD_TOOL "The build tool is not built. In the Witch Time folder, run: cargo build --release --manifest-path tools/wtbuild/Cargo.toml"
+#define NO_BUILD_TOOL "The build tool is not built. In this folder, run: cargo build --release --manifest-path tools/wtbuild/Cargo.toml"
 std::string run_capture(const std::vector<std::string>& argv, const std::string& cwd, int* exit_code);

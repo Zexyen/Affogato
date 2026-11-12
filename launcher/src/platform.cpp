@@ -173,7 +173,7 @@ void ChildProcess::stop()
 
 bool create_shortcut(const std::string& desktop, const std::string& program, const std::string&, std::string* said)
 {
-	std::wstring exe = widen(program), lnk = widen(desktop + "Witch Time.lnk");
+	std::wstring exe = widen(program), lnk = widen(desktop + APP_NAME ".lnk");
 	std::replace(exe.begin(), exe.end(), L'/', L'\\');
 	std::replace(lnk.begin(), lnk.end(), L'/', L'\\');
 	HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);    // S_FALSE where SDL already did; both are undone below
@@ -232,9 +232,9 @@ bool create_shortcut(const std::string& desktop, const std::string& program, con
 		}
 		return o;
 	};
-	const std::string entry = "[Desktop Entry]\nType=Application\nName=Witch Time\nComment=The game, without the launcher's screens\n"
+	const std::string entry = "[Desktop Entry]\nType=Application\nName=" APP_NAME "\nComment=The game, without the launcher's screens\n"
 		"Exec=\"" + value(program, true) + "\" --play\nPath=" + value(program.substr(0, program.find_last_of('/')), false) +
-		"\nIcon=" + value(icon, false) + "\nTerminal=false\nCategories=Game;\nStartupWMClass=witchtime\n";   // witchtime: the windows' app id
+		"\nIcon=" + value(icon, false) + "\nTerminal=false\nCategories=Game;\nStartupWMClass=" APP_ID "\n";   // the windows' app id
 	auto write = [&entry](const std::string& path) {
 		FILE* f = std::fopen(path.c_str(), "w");
 		if (!f)
@@ -248,7 +248,7 @@ bool create_shortcut(const std::string& desktop, const std::string& program, con
 		return *said = "The game folder's name has a line break", false;
 	for (const std::string& dir : {share.substr(0, share.find_last_of('/')), share, share + "/applications"})    // ~/.local first
 		make_dir(dir);
-	bool menu = write(share + "/applications/witchtime.desktop"), desk = !desktop.empty() && write(desktop + "witchtime.desktop");
+	bool menu = write(share + "/applications/" APP_ID ".desktop"), desk = !desktop.empty() && write(desktop + APP_ID ".desktop");
 	*said = menu && desk ? "In your app menu and on your desktop now" : menu ? "In your app menu now" :
 		desk ? "On your desktop now" : "Could not write to the app menu's folder";
 	return menu || desk;

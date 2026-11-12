@@ -195,10 +195,10 @@ bool App::init(int argc, char** argv)
 		if (p >= 0)
 			program = p, after_switch = want_play = true;
 	}
-	SDL_SetAppMetadata("Witch Time", nullptr, "witchtime");
+	SDL_SetAppMetadata(APP_NAME, nullptr, APP_ID);
 	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS))
 	{
-		std::fprintf(stderr, "witch-time: SDL cannot start: %s\n", SDL_GetError());
+		std::fprintf(stderr, "launcher: SDL cannot start: %s\n", SDL_GetError());
 		return false;
 	}
 	if (!create_window() || !create_ui())
@@ -209,9 +209,9 @@ bool App::init(int argc, char** argv)
 	refresh_title();
 	refresh_build();
 	update::check(paths);
-	if (const char* t = std::getenv("WITCHTIME_TAB"))       // test aid: the settings' section
+	if (const char* t = std::getenv("LAUNCHER_TAB"))       // test aid: the settings' section
 		tab = std::atoi(t) % 3;
-	if (const char* s = std::getenv("WITCHTIME_SCREEN"))    // test aid: start on another screen (setup, build, mods, settings)
+	if (const char* s = std::getenv("LAUNCHER_SCREEN"))    // test aid: start on another screen (setup, build, mods, settings)
 		go(s);
 	return true;
 }
@@ -230,17 +230,17 @@ bool App::create_window()
 		h = int(h * f);
 	}
 	// a Vulkan window: the game makes its own Vulkan surface on it after the launcher lets go (runtime/display.c)
-	window = SDL_CreateWindow("Witch Time", w, h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+	window = SDL_CreateWindow(APP_NAME, w, h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	if (!window)
 	{
-		std::fprintf(stderr, "witch-time: no window: %s\n", SDL_GetError());
+		std::fprintf(stderr, "launcher: no window: %s\n", SDL_GetError());
 		return false;
 	}
 	SDL_SetWindowMinimumSize(window, 640, 400);
 	gpu = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, nullptr);
 	if (!gpu || !SDL_ClaimWindowForGPUDevice(gpu, window))
 	{
-		std::fprintf(stderr, "witch-time: no Vulkan device for the launcher's screens: %s\n", SDL_GetError());
+		std::fprintf(stderr, "launcher: no Vulkan device for the launcher's screens: %s\n", SDL_GetError());
 		return false;
 	}
 	return true;
@@ -268,7 +268,7 @@ bool App::create_ui()
 		void* bytes = io ? SDL_LoadFile_IO(io, &size, true) : nullptr;
 		if (!bytes)
 		{
-			std::fprintf(stderr, "witch-time: font %s missing\n", f.file);
+			std::fprintf(stderr, "launcher: font %s missing\n", f.file);
 			continue;
 		}
 		font_data.emplace_back(static_cast<Rml::byte*>(bytes), static_cast<Rml::byte*>(bytes) + size);   // RmlUi keeps using it
@@ -284,7 +284,7 @@ bool App::create_ui()
 	Rml::ElementDocument* doc = ctx->LoadDocument(paths.ui + "/launcher.rml");
 	if (!doc)
 	{
-		std::fprintf(stderr, "witch-time: cannot load %s/launcher.rml\n", paths.ui.c_str());
+		std::fprintf(stderr, "launcher: cannot load %s/launcher.rml\n", paths.ui.c_str());
 		return false;
 	}
 	doc->Show();
@@ -341,6 +341,7 @@ void App::bind_model()
 	c.Bind("built", &built);
 	c.Bind("menu", &menu);
 	c.Bind("version", &version);
+	c.Bind("app_name", &app_name);
 	c.Bind("stale", &stale);
 	c.Bind("hour_deg", &hour_deg);
 	c.Bind("minute_deg", &minute_deg);
@@ -423,8 +424,8 @@ void App::bind_model()
 	c.BindEventCallback("switch_textures", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { switch_textures(); });
 	c.BindEventCallback("remove_textures", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { remove_textures(); });
 	c.BindEventCallback("create_shortcut", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
-		// the release's own witch-time(.exe) at the top, which an update keeps in place; a checkout without one: this program
-		std::string top = paths.repo + "/witch-time" WT_EXE, said;
+		// the release's own launcher at the top, which an update keeps in place; a checkout without one: this program
+		std::string top = paths.repo + "/" LAUNCHER_NAME WT_EXE, said;
 		const char* desktop = SDL_GetUserFolder(SDL_FOLDER_DESKTOP);
 		create_shortcut(desktop ? desktop : "", is_program(top) ? top : paths.self, paths.ui + "/img/icon.png", &said);
 		shortcut_note = said;
@@ -762,7 +763,7 @@ void App::back()
 // ---------------------------------------------------------------------------------------------------- screens
 void App::go(const Rml::String& to)
 {
-	if (to != screen && !screen.empty() && !std::getenv("WITCHTIME_SCREEN"))
+	if (to != screen && !screen.empty() && !std::getenv("LAUNCHER_SCREEN"))
 	{                                      // the screen on show leaves first (its animations); tick() opens the next one
 		next_screen = to;
 		if (!leaving)
@@ -972,7 +973,7 @@ void App::refresh_build()
 			r.right = run ? "Next" : "";
 		steps.push_back(r);
 	}
-	if (const char* d = std::getenv("WITCHTIME_BUILD_DEMO"))     // test aid: the first n stages done, the next running
+	if (const char* d = std::getenv("LAUNCHER_BUILD_DEMO"))     // test aid: the first n stages done, the next running
 	{
 		const int n = std::atoi(d);
 		for (int i = 0; i < int(steps.size()); i++)
