@@ -4,8 +4,6 @@ A template for static recompilations of Nintendo Switch games on PC: the game's 
 player's PC from their own dump and runs on a re-implemented system layer (threads, file system, input, audio, NVN on
 Vulkan). Create a repository from it for each game and fill in the one game folder.
 
-It was taken out of [Witch Time](https://github.com/Zexyen/Witch-Time) (Bayonetta 3), the first game built on it.
-
 **No game code, game assets, Nintendo SDK code or keys are in this repository.** Everything derived from a dump is
 generated locally into `targets/`, `build/`, `cache/` and `runtime/gen/`, which git ignores.
 
