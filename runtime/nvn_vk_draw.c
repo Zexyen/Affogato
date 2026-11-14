@@ -3083,8 +3083,14 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
     if (cb_keep_mode() && g_cb_nkept) {            /* WT_VK_CBKEEP: the buffer of the last dispatch into this very range, as the GPU left it */
         for (int i = 0; i < g_cb_hi; i++) {
             CB *k = &g_cb[i];
-            if (k->state != 3 || k->addr != addr || k->size != size) continue;
-            if (g_cb_ww && cb_guest_wrote(k)) { cb_kept_land(k, 4); break; }      /* the game wrote into the range: merged back, then filled again below */
+            if ((k->state != 3 && (k->state != 4 || R.in_pass)) || k->addr != addr || k->size != size) continue;
+            if (g_cb_ww && cb_guest_wrote(k)) { if (k->state == 4) cb_land_force(k, 4); else cb_kept_land(k, 4); break; }      /* the game wrote into the range: merged back, then filled again below */
+            if (k->state == 4) {                   /* [lm3] its landing (WT_VK_CBAGE) is still copying: taken back as a kept buffer instead of waiting for
+                                                    * the GPU (the lobby's one dispatch a frame, 4 batches a frame: a 4-14 ms wait at 120 fps, scale 2.0).
+                                                    * The copy's bytes are never merged; what writes the buffer next runs after the copy has read it. */
+                cmd_begin();
+                vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 0, NULL);
+            }
             if (g_ngcp) gcp_src_rewritten(k);      /* [witchtime] the GPU writes it again: copies from it keep their bytes (issue 156: on the GPU, no wait) */
             k->state = 1; k->dirty = 0; g_cb_live++; g_ck_hits++; cb_live_add(k);
             if (--g_cb_nkept == 0) { g_kept_lo = ~0ull; g_kept_hi = 0; }
@@ -3220,7 +3226,8 @@ static int buf_ref(uint64_t addr, uint64_t size, uint64_t align, BufRef *b) {
  * kept (512). A stream that overlaps a compute buffer goes to buf_ref (vrc_cb_touch); not used for a draw tagged by WT_DRAWTAG. */
 uint64_t nvn_front_mem_region(const void *p, size_t n, int ask); uint64_t nvn_front_mem_stamp(const void *p, size_t n); uint64_t nvn_front_mem_now(void);      /* nvn_gl.c */
 int nvn_front_draw_tag(void);
-typedef struct { uint64_t addr, size, stamp, busy; LONG64 seen, used; VkBuffer buf; VMem mem; uint32_t gen; uint8_t state; } VRes;
+typedef struct { uint64_t addr, size, stamp, busy; LONG64 seen, used; VkBuffer buf; VMem mem; uint32_t gen; uint8_t state;
+                 uint64_t roff; LONG64 rwrap; } VRes;      /* [lm3] roff: its copy in the ring, standing while rwrap == R.ring_wraps + 1 (vrc_ref) */
 enum { VR_FREE, VR_WATCH, VR_KEPT, VR_RING };       /* VR_WATCH: from the ring, its pages watched; VR_KEPT: from its own buffer; VR_RING: not write-watched */
 #define VRC_N 16384
 #define VRC_REG 4096
@@ -3444,8 +3451,10 @@ static int vrc_cb_touch(uint64_t addr, uint64_t size) {
     return 0;
 }
 /* The vertex stream [addr, addr + size) of a draw: its kept buffer, else the ring. Returns the kept entry (NULL: the ring). */
+static LONG64 g_vrc_again;                          /* [lm3] watched streams served by the ring copy an earlier batch made */
 static VRes *vrc_ref(uint64_t addr, uint64_t size, BufRef *b) {
     int first = 0;
+    VRes *we = NULL;                                /* [lm3] a watched stream on its way to the ring */
     if (g_vrc_frame != g_cur_frame) vrc_frame();
     VRes *e = size >= g_vrc_min ? vrc_find(addr, size) : NULL;
     if (!e) { if (size < g_vrc_min) { g_vs[4]++; g_vs[5] += (LONG64)size; } else g_vs[15]++; }
@@ -3456,6 +3465,7 @@ static VRes *vrc_ref(uint64_t addr, uint64_t size, BufRef *b) {
         if (first) {                               /* its first use in this batch, where the ring would copy it again */
             int w = vrc_written(e);
             e->gen = R.gen;
+            if (w) e->rwrap = 0;                    /* [lm3] written (or not watchable): its ring copy is old */
             if (w < 0) { if (e->state == VR_KEPT) vrc_drop(e); e->state = VR_RING; }
             else if (w) {
                 if (e->stamp) g_vs[10]++;
@@ -3464,10 +3474,18 @@ static VRes *vrc_ref(uint64_t addr, uint64_t size, BufRef *b) {
             } else if (e->state == VR_WATCH && g_cur_frame - e->seen >= 2) vrc_fill(e);
         }
         if (e->state == VR_RING) { e = NULL; g_vs[6]++; g_vs[7] += (LONG64)size; }
-        else if (e->state != VR_KEPT) { e = NULL; g_vs[2]++; g_vs[3] += (LONG64)size; }
+        else if (e->state != VR_KEPT) { we = e; e = NULL; g_vs[2]++; g_vs[3] += (LONG64)size; }
     }
     b->zero = 0; b->size = size;
-    if (!e) { b->off = ring_put(addr, size); b->buf = R.ring; return NULL; }
+    if (!e) {
+        /* [lm3] A stream the game writes every frame (Luigi's Mansion 3 skins on the CPU) is drawn in several batches of the
+         * frame (shadows, depth, the scene), and every batch copied it into the ring again: 30 MB a frame in the lobby, a
+         * quarter of the render thread. Its pages were not written since the copy (the question vrc_written just asked) and
+         * the ring has not wrapped: the same bytes are still there. Not while GPU copies are being patched in (gcp_patch). */
+        if (we && we->rwrap == R.ring_wraps + 1 && !g_ngcp) { b->off = we->roff; g_vrc_again++; }
+        else { b->off = ring_put(addr, size); if (we) { we->roff = b->off; we->rwrap = R.ring_wraps + 1; } }
+        b->buf = R.ring; return NULL;
+    }
     b->off = 0; b->buf = e->buf;
     g_vs[0]++; if (first) g_vs[1] += (LONG64)size;      /* bytes: what the ring would have copied (once per batch) */
     return e;
@@ -4846,7 +4864,20 @@ static void vk_submit_async(void *arg) { SubmitJob *j = arg; j->handles = (const
 static void vk_idle(void) { if (V.alive) { cb_poll(); nvn_front_take_dead(vk_drop); } }
 static void vk_housekeeping(void *arg) { (void)arg; if (V.alive) nvn_front_take_dead(vk_drop); }
 static void vk_flush(void *arg) { (void)arg; if (V.alive) cmd_submit(NULL, NULL); }
-static void vk_finish(void *arg) { (void)arg; if (V.alive) cmd_wait_all(); }
+/* [lm3] nvnQueueFinish. Luigi's Mansion 3 calls it once a frame, so the wait for the GPU (1 ms in its lobby) was part of
+ * every frame. By the time this job runs, the batches before it are replayed: what they read from the game's memory is
+ * in the ring or in kept buffers, and the game may write its buffers again. The wait itself is only owed when the GPU
+ * still has something to bring back into the game's memory (a read-back, a counter report, a GPU copy).
+ * WT_VK_FINISH_WAIT=1: always wait, as before. */
+static void vk_finish(void *arg) {
+    static int always = -1;
+    (void)arg;
+    if (!V.alive) return;
+    if (always < 0) always = getenv("WT_VK_FINISH_WAIT") && atoi(getenv("WT_VK_FINISH_WAIT"));
+    int owed = always || g_ngcp || g_cb_live;      /* not g_cb_nkept: a kept compute buffer lands when the game touches its range (cb_kept_land) */
+    for (int i = 0; i < NSLOT && !owed; i++) owed = g_oq_nev[i] || g_lr_nev[i];
+    if (owed) cmd_wait_all(); else cmd_submit(NULL, NULL);
+}
 static void sync_ran(SyncObj *o) { if (InterlockedIncrement(&o->ran) > o->posted) o->unsafe = 1; nvn_front_done_moved(); }      /* finding 138: after s (nvn_gl.c sync_fast_done reads ran, then s); a game thread waiting for it looks again */
 static void vk_fence(void *arg) { SyncJob *j = arg; if (j->o->dead || !V.alive) return; j->o->s = (void *)(uintptr_t)(cmd_submit(NULL, NULL) + 1); sync_ran(j->o); }
 static void vk_sync_wait(void *arg) {
@@ -5854,6 +5885,7 @@ swap: ;
             printf("nvn_vk_ring: frames %lld..%lld per frame: %.0f ranges asked, %.0f from the cache, %.0f KB copied, %.1f cache resets | polls for finished submissions during a replay %.1f (%.3f ms), %.2f submissions landed by them\n",
                    (long long)frame - 300, (long long)frame, (double)(g_rp_asked - la) / 300.0, (double)(g_rp_hits - lh) / 300.0, (double)(g_rp_bytes - lb) / 1024.0 / 300.0, (double)(uint32_t)(R.gen - lg) / 300.0,
                    (double)(g_sp_calls - lc) / 300.0, (double)(g_sp_tk - lt) * 1000.0 / (double)fq.QuadPart / 300.0, (double)(g_sp_landed - ll) / 300.0);
+            { static LONG64 lv; printf("nvn_vk_ring: watched streams served by an earlier batch's copy: %.0f per frame\n", (double)(g_vrc_again - lv) / 300.0); lv = g_vrc_again; }
             la = g_rp_asked; lh = g_rp_hits; lb = g_rp_bytes; lg = R.gen; lc = g_sp_calls; ll = g_sp_landed; lt = g_sp_tk;
         }
         if (g_vrc_on > 0) {   /* finding 140: the vertex buffers kept on the GPU */
