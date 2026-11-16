@@ -199,6 +199,14 @@ int main(int argc, char **argv) {
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr4_ultra_performance"));
     for (int k = 0; k < 15; k++) change(up, -1, 0);
     assert(!gfx_options()->upscaler);
+    int fgr = row_of("frame_generation"), fgk = row_of("frame_generator"); assert(fgr >= 0 && fgk >= 0);
+    assert(!gfx_options()->frame_gen && g_cur[fgr] == 0);      /* issue 119: not in the file: off */
+    change(fgr, 1, 0); assert(gfx_options()->frame_gen == 1 && !row_restart(fgr) && !strcmp(val_name(fgr), "On"));      /* on: the generator's row decides which (fsr when not in the file); applies while the game runs */
+    assert(gfx_ini_get("frame_generation", buf, sizeof buf) && !strcmp(buf, "on"));
+    change(fgk, 1, 0); assert(gfx_options()->frame_gen == 2 && !strcmp(val_name(fgk), "DLSS"));
+    change(fgr, -1, 0); assert(!gfx_options()->frame_gen && gfx_options()->frame_gen_kind == 2);      /* off keeps the choice */
+    change(fgr, 1, 0); assert(gfx_options()->frame_gen == 2);
+    change(fgr, -1, 0); change(fgk, -1, 0); assert(!gfx_options()->frame_gen);
     change(vsr, 1, 0); assert(gfx_options()->present == 4 && g_vsync_applied == 1 && (g_work & 2));      /* auto -> display */
     pcmenu_take_work(); change(rs, 1, 0); assert(row_restart(rs) && !(g_work & 4));      /* 1.6 -> 2.0: applies when the panel closes */
     change(rs, 1, 0); change(rs, 1, 0); change(rs, 1, 0); assert(g_cur[rs] == 10);      /* 3.0, the last: right stops there */
