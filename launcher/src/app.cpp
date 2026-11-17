@@ -61,7 +61,7 @@ const char* phase_of(const std::string& step)
 struct SettingDef {
 	const char *key, *name, *note;
 	std::vector<std::pair<const char*, const char*>> options;   // value in the file, what the screen shows
-	int tab = 0;                                                // the section of the settings screen: 0 Display, 1 Graphics, 2 Controls
+	int tab = 0;                                                // the section of the settings screen: 0 Display, 1 Graphics, 2 Upscaling, 3 Controls
 	const char *dflt = nullptr;                                 // the reader's value when the key is not in the file; else the first option
 	const char *file = "/graphics.ini", *section = "";
 };
@@ -86,11 +86,15 @@ const std::vector<SettingDef>& setting_defs()
 			1, "1.0"},
 		{"ray_tracing", "Ray tracing (Experimental)", "Experimental Vulkan hardware ray tracing (Path tracing or Hybrid); press F6 in-game to cycle live",
 			{{"off", "Off"}, {"path_tracing", "Path tracing"}, {"hybrid", "Hybrid"}}, 1, "off"},
-		{"upscaler", "FSR 3.1", "Smooths edges; Quality and below upscale (experimental)",
-			{{"off", "Off"}, {"fsr3", "Native AA"}, {"fsr3_quality", "Quality"}, {"fsr3_balanced", "Balanced"}, {"fsr3_performance", "Performance"}, {"fsr3_ultra_performance", "Ultra Performance"}}, 1},
-		{"frame_generation", "Frame generation", "A generated picture between frames; needs FSR on and your own DLLs (experimental)", {{"off", "Off"}, {"on", "On"}}, 1},
-		{"frame_generator", "Frame generation: type", "FSR (AMD's DLLs) or DLSS (NVIDIA's, RTX 40 or newer)", {{"fsr", "FSR"}, {"dlss", "DLSS"}}, 1},
-		{"frame_generation_hud", "Frame generation: HUD", "On keeps the HUD sharp on generated pictures", {{"on", "On"}, {"off", "Off"}}, 1},
+		{"upscaler", "Upscaling", "DLSS and FSR 4 need your own DLLs",
+			{{"off", "Off"}, {"fsr3", "FSR 3 Native AA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"}, {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_ultra_performance", "FSR 3 Ultra Performance"},
+			 {"dlaa", "DLAA"}, {"dlss_quality", "DLSS Quality"}, {"dlss_balanced", "DLSS Balanced"}, {"dlss_performance", "DLSS Performance"}, {"dlss_ultra_performance", "DLSS Ultra Performance"},
+			 {"fsr4", "FSR 4 Native AA"}, {"fsr4_quality", "FSR 4 Quality"}, {"fsr4_balanced", "FSR 4 Balanced"}, {"fsr4_performance", "FSR 4 Performance"}, {"fsr4_ultra_performance", "FSR 4 Ultra Performance"}}, 2},
+		{"sharpness", "Sharpness", "Sharpens the picture after the upscaler; needs Upscaling on",
+			{{"0", "Off"}, {"20", "20 %"}, {"40", "40 %"}, {"60", "60 %"}, {"80", "80 %"}, {"100", "100 %"}}, 2},
+		{"frame_generation", "Frame generation", "A generated picture between frames; needs Upscaling on and your own DLLs", {{"off", "Off"}, {"on", "On"}}, 2},
+		{"frame_generator", "Frame generation: type", "FSR (AMD's DLLs) or DLSS (NVIDIA's, RTX 40 or newer)", {{"fsr", "FSR"}, {"dlss", "DLSS"}}, 2},
+		{"frame_generation_hud", "Frame generation: HUD", "On keeps the HUD sharp on generated pictures", {{"on", "On"}, {"off", "Off"}}, 2},
 		{"hdr", "HDR", "Auto follows the desktop's HDR; lights go above white", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
 		{"hdr_format", "HDR format", "HDR10 (10-bit PQ) or scRGB (16-bit linear float)", {{"hdr10", "HDR10"}, {"scrgb", "scRGB"}}, 1},
 		{"hdr_paper_white", "HDR white", "The game's white with HDR on; Auto is the desktop's",
@@ -100,16 +104,16 @@ const std::vector<SettingDef>& setting_defs()
 		{"hdr_gamma", "HDR gamma", "Gamma 2.2 (deep blacks) or sRGB (lighter darks)", {{"2.2", "Gamma 2.2"}, {"srgb", "sRGB"}}, 1},
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
 		{"button_prompts", "Button prompts", "Auto follows what you use",
-			{{"auto", "Auto"}, {"playstation", "PlayStation"}, {"xbox", "Xbox"}, {"switch", "Switch"}, {"keyboard", "Keyboard"}}, 2, nullptr, "/controllers.ini", "general"},
-		{"swap_confirm", "Swap Confirm", "Menus only: B confirms, A goes back", {{"off", "Off"}, {"on", "On"}}, 2, nullptr, "/controllers.ini", "general"},
+			{{"auto", "Auto"}, {"playstation", "PlayStation"}, {"xbox", "Xbox"}, {"switch", "Switch"}, {"keyboard", "Keyboard"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"swap_confirm", "Swap Confirm", "Menus only: B confirms, A goes back", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"layout", "Face buttons", "Position (Switch) or printed letter on pads",
-			{{"auto", "Auto"}, {"positional", "Position"}, {"labels", "Printed letter"}}, 2, nullptr, "/controllers.ini", "general"},
+			{{"auto", "Auto"}, {"positional", "Position"}, {"labels", "Printed letter"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"input", "Input devices", "Pads, keyboard + mouse, or both together",
-			{{"both", "Both"}, {"keyboard", "Keyboard only"}, {"controller", "Controller only"}}, 2, nullptr, "/controllers.ini", "general"},
+			{{"both", "Both"}, {"keyboard", "Keyboard only"}, {"controller", "Controller only"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"mouse_camera", "Mouse right stick", "Move the right stick with the mouse in addition to keys",
-			{{"off", "Off"}, {"on", "On"}}, 2, nullptr, "/controllers.ini", "keyboard"},
+			{{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "keyboard"},
 		{"mouse_invert_y", "Mouse invert Y", "Flip vertical mouse right-stick direction",
-			{{"off", "Off"}, {"on", "On"}}, 2, nullptr, "/controllers.ini", "keyboard"},
+			{{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "keyboard"},
 	};
 	return d;
 }
@@ -237,7 +241,7 @@ bool App::init(int argc, char** argv)
 	refresh_build();
 	update::check(paths);
 	if (const char* t = std::getenv("LAUNCHER_TAB"))       // test aid: the settings' section
-		tab = std::atoi(t) % 3;
+		tab = std::atoi(t) % 4, model.DirtyVariable("tab");   // (the model was made with section 0)
 	if (const char* s = std::getenv("LAUNCHER_SCREEN"))    // test aid: start on another screen (setup, build, mods, settings)
 		go(s);
 	return true;
@@ -1179,7 +1183,7 @@ void App::refresh_settings(int bumped)
 
 void App::set_tab(int t)
 {
-	tab = (t + 3) % 3;
+	tab = (t + 4) % 4;
 	model.DirtyVariable("tab");
 	refresh_settings();
 	want_focus = true;

@@ -192,13 +192,18 @@ int main(int argc, char **argv) {
     assert(!gfx_options()->upscaler && g_cur[up] == 0);      /* issue 118: not in the file: off */
     pcmenu_take_work(); change(up, 1, 0); assert(gfx_options()->upscaler == 1 && row_restart(up) && !(g_work & 4));      /* applies when the panel closes */
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3"));
-    change(up, 1, 0); change(up, 1, 0); change(up, 1, 0); change(up, 1, 0); assert(gfx_options()->upscaler == 5 && !strcmp(val_name(up), "Ultra Performance"));
+    change(up, 1, 0); change(up, 1, 0); change(up, 1, 0); change(up, 1, 0); assert(gfx_options()->upscaler == 5 && !strcmp(val_name(up), "FSR 3 Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3_ultra_performance"));
     for (int i = 0; i < 10; i++) change(up, 1, 0);      /* DLSS (6 .. 10), then FSR 4 (11 .. 15): the last of the 16 values */
     assert(gfx_options()->upscaler == 15 && !strcmp(val_name(up), "FSR 4 Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr4_ultra_performance"));
     for (int k = 0; k < 15; k++) change(up, -1, 0);
     assert(!gfx_options()->upscaler);
+    int shr = row_of("sharpness"); assert(shr >= 0);
+    assert(gfx_options()->sharpness == 0.0f && g_cur[shr] == 0);      /* issue 119: not in the file: off */
+    change(shr, 1, 0); change(shr, 1, 0); assert(fabsf(gfx_options()->sharpness - 0.4f) < 1e-6f && !row_restart(shr) && !strcmp(val_name(shr), "40 %"));      /* applies while the game runs */
+    assert(gfx_ini_get("sharpness", buf, sizeof buf) && !strcmp(buf, "40"));
+    change(shr, -1, 0); change(shr, -1, 0); assert(gfx_options()->sharpness == 0.0f);
     int fgr = row_of("frame_generation"), fgk = row_of("frame_generator"); assert(fgr >= 0 && fgk >= 0);
     assert(!gfx_options()->frame_gen && g_cur[fgr] == 0);      /* issue 119: not in the file: off */
     change(fgr, 1, 0); assert(gfx_options()->frame_gen == 1 && !row_restart(fgr) && !strcmp(val_name(fgr), "On"));      /* on: the generator's row decides which (fsr when not in the file); applies while the game runs */

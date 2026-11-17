@@ -217,7 +217,8 @@
 			<p>The in-game PC Settings panel (F1, or Start + Select) provides these options live while playing.</p>
 			<p data-if="tab == 0">Window mode, resolution, vertical sync, and launcher shortcuts.</p>
 			<p data-if="tab == 1">Internal resolution, HDR output, and aspect handling.</p>
-			<p data-if="tab == 2">Prompts, input devices and mouse right stick. Full keyboard &amp; controller button remapping is in PC Settings (F1 / Start + Select) or config/controllers.ini.</p>
+			<p data-if="tab == 2">Upscalers, sharpening and frame generation. All experimental.</p>
+			<p data-if="tab == 3">Prompts, input devices and mouse right stick. Full keyboard &amp; controller button remapping is in PC Settings (F1 / Start + Select) or config/controllers.ini.</p>
 			<p class="small" data-if="tab == 1">{{ tex_note }}</p>
 		</div>
 	</div>
@@ -226,7 +227,8 @@
 			<img class="gl" data-attr-src="glyph_tab_l" data-event-click="tab(tab - 1)"/>
 			<div class="tab" data-class-on="tab == 0" data-event-click="tab(0)"><div>Display</div></div>
 			<div class="tab" data-class-on="tab == 1" data-event-click="tab(1)"><div>Graphics</div></div>
-			<div class="tab" data-class-on="tab == 2" data-event-click="tab(2)"><div>Controls</div></div>
+			<div class="tab" data-class-on="tab == 2" data-event-click="tab(2)"><div>Upscaling</div></div>
+			<div class="tab" data-class-on="tab == 3" data-event-click="tab(3)"><div>Controls</div></div>
 			<img class="gl" data-attr-src="glyph_tab_r" data-event-click="tab(tab + 1)"/>
 		</div>
 		<div class="card settings-card">
