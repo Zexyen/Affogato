@@ -55,6 +55,7 @@ int nvn_front_post_pcmenu(void);                           /* nvn_gl.c: 0 = not 
 int nvn_vk_hdr_on(void);                                   /* nvn_vk.c: the picture goes out as HDR now */
 void display_vsync_apply(void);                            /* display.c */
 int display_window_apply(void);
+void display_quit(void);                                   /* the window's close, asked from here */
 void display_mouse_want(int on);
 int nnpad_mouse_cfg(float *sens, int *invert);             /* nnpad_sdl.c */
 const char *nnpad_prompts_setting(void);
@@ -67,8 +68,8 @@ int nnpad_layout_set(const char *val);
 int nnpad_button_prompts(void);
 int nnpad_prompts_by_letter(void);
 
-/* A_PROMPTS, A_MENU_SWAP, A_LAYOUT: keys of controllers.ini. A game adds its own settings as rows of k_rows */
-enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_PROMPTS, A_MENU_SWAP, A_LAYOUT };
+/* A_PROMPTS, A_MENU_SWAP, A_LAYOUT: keys of controllers.ini. A_QUIT: ends the game. A game adds its own settings as rows of k_rows */
+enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_QUIT };
 #define ROW_VALUES 12
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
@@ -99,6 +100,8 @@ static const Row k_rows[] = {
      {"off", "on"}, {"Off", "On"}},
     {"layout", "Face buttons", "Position: the right button acts as A, as on a Switch. Printed letter: the button marked A, Cross as A on PlayStation pads. Prompts follow.", NULL, "auto", A_LAYOUT, 0,
      {"auto", "positional", "labels"}, {"Auto", "Position", "Printed letter"}},
+    {"quit", "Quit to desktop", "Ends the game, as closing its window does. Progress since the last save is lost. A asks once more first.", NULL, "quit", A_QUIT, 0,
+     {"quit"}, {"Quit"}},      /* issues 212, 277: a pad-only player in fullscreen had no way out */
 };
 #define NROW ((int)(sizeof k_rows / sizeof k_rows[0]))
 
@@ -113,6 +116,7 @@ static char g_raw[NROW][32];                               /* a value of the fil
 static unsigned g_ver;
 static int g_env_cut, g_env_set[NROW];
 static int g_swap;                                         /* swap_confirm as this opening of the panel began: a change must not turn the press that made it into "close" */
+static int g_quit_ask;                                     /* the Quit row was pressed once: the next press on it ends the game */
 static int g_fam, g_letter;                                /* the button names of the hints */
 /* the environment as the program started (gfx_options sets WT_CUTSCENE_FPS itself, later) */
 __attribute__((constructor)) static void pcmenu_env(void) {
@@ -129,6 +133,7 @@ static int find_val(int i, const char *v) {
     return -1;
 }
 static void page_go(void) {                                /* the first row shown */
+    g_quit_ask = 0;
     g_sel = 0;
     while (g_sel < NROW - 1 && !row_on(g_sel)) g_sel++;
 }
@@ -526,6 +531,7 @@ static const char *pad_name(int b) {                       /* the button on a pa
     return sw[b];
 }
 static const char *val_name(int i) {
+    if (k_rows[i].apply == A_QUIT && g_quit_ask) return "Press again to quit";
     return g_cur[i] >= 0 ? k_rows[i].name[g_cur[i]] : g_raw[i];
 }
 static int row_restart(int i) {                            /* a value that is not the running one yet */
@@ -948,6 +954,12 @@ static void change(int i, int dir, int wrap) {             /* wrap 0 (left / rig
     set_value(i, g_cur[i] < 0 ? nearest(i, dir, wrap) : wrap ? (g_cur[i] + dir + n) % n : g_cur[i] + dir);
 }
 static int activate(int i, int dir) {                      /* A or a click on a row; 1 = it took the press and the row's value is not what changes */
+    if (k_rows[i].apply == A_QUIT) {
+        if (!g_quit_ask) { g_quit_ask = 1; return 1; }
+        printf("pcmenu: Quit to desktop chosen\n");
+        display_quit();                                    /* the window thread sets g_display_close: this panel closes, and nn::oe decides as for the window */
+        return 1;
+    }
     change(i, dir, 1);
     return 0;
 }
@@ -1002,6 +1014,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
             if (click && px >= g_close_r[0] && px < g_close_r[0] + g_close_r[2] && py >= g_close_r[1] && py < g_close_r[1] + g_close_r[3]) back = 1, prev_back = 0;
         }
         mx0 = mx; my0 = my;
+        if (g_sel != was_sel) g_quit_ask = 0;              /* asked on another row since: from the start */
         if (g_sel != was_sel || memcmp(was_cur, g_cur, sizeof g_cur)) g_ver++;
         ReleaseSRWLockExclusive(&g_lock);
         if (g_log && (step || (ok && !prev_ok) || (back && !prev_back) || click)) printf("pcmenu: input: %s%s%s%s -> row %d (%s)\n", step ? (dir == 1 ? "up " : dir == 2 ? "down " : dir == 3 ? "left " : "right ") : "", ok && !prev_ok ? "A " : "", back && !prev_back ? "B " : "", click ? "click " : "", g_sel, k_rows[g_sel].key);
