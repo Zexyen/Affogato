@@ -20,7 +20,7 @@ use crate::util::{fmt_secs, py_repr, sha256_file};
 use crate::{lifter, link, nso, pchtxt, tables};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -654,6 +654,8 @@ fn exefs_source(dump: &Path, targets: &Path) -> PathBuf {
 /// dst = a real folder with the files of src, so the build folder holds the game on its own (portable): moved when
 /// `mv`, else hard-linked (same drive: no extra space, the dump stays whole) or copied. A file already in dst with
 /// the same size is kept, so an interrupted run resumes; a symbolic link or junction at dst (older setups) is replaced.
+/// When `!mv`, stale files left in `dst` that are no longer in `src` are removed so a corrected dump does not keep
+/// leftover archives from an earlier attempt (issue 261).
 fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
     let f = |e: std::io::Error| Fail(e.to_string());
     if fs::symlink_metadata(dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
@@ -664,7 +666,7 @@ fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
     }
     let mut files = Vec::new();
     walk_files(src, "", &mut files);
-    let (mut placed, mut linked) = (0, 0);
+    let (mut placed, mut linked, mut removed) = (0, 0, 0);
     for (rel, from) in &files {
         let to = dst.join(rel);
         let size = fs::metadata(from).map_err(f)?.len();
@@ -683,14 +685,42 @@ fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
     }
     if mv {
         remove_empty_dirs(src);
+    } else if dst.is_dir() {
+        let norm = |r: &str| {
+            #[cfg(windows)]
+            {
+                r.to_ascii_lowercase()
+            }
+            #[cfg(not(windows))]
+            {
+                r.to_string()
+            }
+        };
+        let keep: HashSet<String> = files.iter().map(|(r, _)| norm(r)).collect();
+        let mut existing = Vec::new();
+        walk_files(dst, "", &mut existing);
+        for (rel, path) in existing {
+            if !keep.contains(&norm(&rel)) {
+                fs::remove_file(&path).map_err(|e| Fail(format!("{}: {}", path.display(), e)))?;
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            if let Ok(rd) = fs::read_dir(dst) {
+                for e in rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)) {
+                    remove_empty_dirs(&e.path());
+                }
+            }
+        }
     }
     Ok(format!(
-        "{} files, {} {} from {}{}",
+        "{} files, {} {} from {}{}{}",
         files.len(),
         placed,
         if mv { "moved" } else { "copied" },
         src.display(),
-        if linked > 0 { format!(" ({} as hard links: no extra space)", linked) } else { String::new() }
+        if linked > 0 { format!(" ({} as hard links: no extra space)", linked) } else { String::new() },
+        if removed > 0 { format!(", {} stale removed", removed) } else { String::new() }
     ))
 }
 
@@ -1166,6 +1196,11 @@ mod tests {
         assert!(place_folder(&dst, &src, false).ok().unwrap().starts_with("2 files, 2 copied"));
         assert!(!fs::symlink_metadata(&dst).unwrap().file_type().is_symlink());
         assert!(place_folder(&dst, &src, false).ok().unwrap().starts_with("2 files, 0 copied"));
+        fs::create_dir_all(dst.join("extra")).unwrap();
+        fs::write(dst.join("extra").join("stale.pkz"), b"stale").unwrap();
+        let pruned = place_folder(&dst, &src, false).ok().unwrap();
+        assert!(pruned.contains("1 stale removed"), "{}", pruned);
+        assert!(!dst.join("extra").exists());
         fs::remove_file(dst.join("a.pkz")).unwrap();
         assert!(place_folder(&dst, &src, true).ok().unwrap().starts_with("2 files, 1 moved"));
         assert!(!src.exists());
