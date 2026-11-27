@@ -758,6 +758,9 @@ int audit_trivial(ImportFn fn, long long *x0, int *sets_x0) {
     long long rax = 0;
     *x0 = 0; *sets_x0 = 0;
     if (!p) return 0;
+#ifndef __x86_64__
+    return 0;   /* [witchtime] reads x86-64 code; elsewhere (AArch64) every handler counts as real code */
+#endif
     for (int hop = 0; hop < 4 && p[0] == 0xE9; hop++) p = p + 5 + *(const int *)(p + 1);      /* linker thunk / tail jump */
     for (int step = 0; step < 12; step++) {
         const unsigned char *q = p;

@@ -56,6 +56,8 @@ typedef struct {
      * gl_VertexIndex / gl_InstanceIndex - gl_BaseInstance; gl_PointCoord.y flipped (the viewport is flipped by the back end);
      * gl_PointSize is always the push constant's (the OpenGL path never enables program point size). */
     int target;
+    int no_int64;                    /* Vulkan: the GPU has no shaderInt64: 64-bit integer ops in 32-bit halves */
+    int no_fc;                       /* Vulkan: no SignedZeroInfNanPreserve execution mode (the driver does not offer it for 32-bit floats) */
     unsigned tex_base;
     /* vertex stage: generic outputs to declare (and leave at (0, 0, 0, 1)) although the code never writes them: the inputs
      * of the fragment stage it is paired with. Vulkan requires every fragment input to have a vertex output

@@ -1204,7 +1204,15 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         unsigned ms = MXB(i, 37, 2);
         if (MXB(i, 47, 1) || MXB(i, 48, 2) || ms == 1) { fail(e, "SHF", "SHF with CC/X or undefined max shift"); break; }
         b = (op == MXOP_SHF_l_reg || op == MXOP_SHF_r_reg) ? R20 : I20(e, i);
-        emit(e, "uint sh = %s; sh = %s; uint64_t v = packUint2x32(uvec2(%s, %s));", b, MXB(i, 50, 1) ? (ms == 0 ? "sh & 31u" : "sh & 63u") : (ms == 0 ? "min(sh, 32u)" : "min(sh, 63u)"), A8, R39);
+        const char *shc = MXB(i, 50, 1) ? (ms == 0 ? "sh & 31u" : "sh & 63u") : (ms == 0 ? "min(sh, 32u)" : "min(sh, 63u)");
+        if (e->in->no_int64) {                              /* hi:lo shifted by 0..64, one word of it (a shift by 32 is undefined in GLSL) */
+            emit(e, "uint sh = %s; sh = %s; uint lo = %s, hi = %s;", b, shc, A8, R39);
+            if (!right) emit(e, " %s = sh == 0u ? hi : sh < 32u ? (hi << sh) | (lo >> (32u - sh)) : sh < 64u ? lo << (sh - 32u) : 0u;", DST);
+            else if (ms == 3) emit(e, " %s = sh == 0u ? lo : sh < 32u ? (lo >> sh) | (hi << (32u - sh)) : uint(int(hi) >> int(sh - 32u));", DST);
+            else emit(e, " %s = sh == 0u ? lo : sh < 32u ? (lo >> sh) | (hi << (32u - sh)) : sh < 64u ? hi >> (sh - 32u) : 0u;", DST);
+            break;
+        }
+        emit(e, "uint sh = %s; sh = %s; uint64_t v = packUint2x32(uvec2(%s, %s));", b, shc, A8, R39);
         if (!right) emit(e, " v = sh >= 64u ? 0ul : v << sh; %s = unpackUint2x32(v).y;", DST);
         else if (ms == 3) emit(e, " v = uint64_t(int64_t(v) >> sh); %s = unpackUint2x32(v).x;", DST);
         else emit(e, " v = sh >= 64u ? 0ul : v >> sh; %s = unpackUint2x32(v).x;", DST);
@@ -1425,6 +1433,11 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         unsigned scale = cbuf ? MXB(i, 51, 5) : MXB(i, 28, 5), neg = cbuf ? MXB(i, 56, 1) : MXB(i, 37, 1), x = cbuf ? MXB(i, 57, 1) : MXB(i, 38, 1);
         if (x || MXB(i, 47, 1) || MXB(i, 48, 3) != 7) { fail(e, "LEA.HI X/CC/P", "LEA.HI with extend, condition code or predicate output"); break; }
         b = cbuf ? CB(e, i) : R20;
+        if (e->in->no_int64) {                              /* the 64-bit negate and shift in 32-bit halves */
+            emit(e, "uint lo = %s, hi = %s;%s %s = %s + %s;", A8, R39, neg ? " hi = ~hi + (lo == 0u ? 1u : 0u); lo = ~lo + 1u;" : "", DST, b,
+                 scale == 0 ? "hi" : S(e, "((lo >> %uu) | (hi << %uu))", 32 - scale, scale));
+            break;
+        }
         emit(e, "uint64_t lo = packUint2x32(uvec2(%s, %s));%s %s = %s + unpackUint2x32(lo >> %uu).x;", A8, R39, neg ? " lo = ~lo + 1ul;" : "", DST, b, 32 - scale);
         break;
     }
@@ -1972,8 +1985,8 @@ int mx_translate(const MxIn *in, MxOut *out) {
         const char *set0 = vk ? "set = 0, " : "", *set1 = vk ? "set = 1, " : "";
         /* [witchtime] SignedZeroInfNanPreserve: without it AMD's Windows driver may assume no NaN / Inf and fold away the isnan and
          * zero checks that model Maxwell (FMZ, saturate, NaN compares); an Inf / NaN pixel then reaches the bloom as a white blob */
-        if (vk) emit(&h, "#version 460\n#extension GL_ARB_gpu_shader_int64 : enable\n#extension GL_EXT_texture_shadow_lod : enable\n"
-                         "#extension GL_EXT_spirv_intrinsics : require\nspirv_execution_mode(extensions = [\"SPV_KHR_float_controls\"], capabilities = [4466], 4461, 32);\n");
+        if (vk) emit(&h, "#version 460\n#extension GL_ARB_gpu_shader_int64 : enable\n#extension GL_EXT_texture_shadow_lod : enable\n%s",
+                         in->no_fc ? "" : "#extension GL_EXT_spirv_intrinsics : require\nspirv_execution_mode(extensions = [\"SPV_KHR_float_controls\"], capabilities = [4466], 4461, 32);\n");
         else
         emit(&h, "#version 460 compatibility\n#extension GL_ARB_bindless_texture : require\n#extension GL_NV_gpu_shader5 : enable\n#extension GL_ARB_gpu_shader_int64 : enable\n"
                  "#extension GL_ARB_shader_ballot : enable\n#extension GL_ARB_shader_group_vote : enable\n#extension GL_EXT_texture_shadow_lod : enable\n");
