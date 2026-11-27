@@ -54,6 +54,7 @@ static struct {
     int has_gpl, ext_gpl, ext_so, has_budget;
     int sg_known; uint32_t sg_stages;              /* [witchtime] the stages with subgroup operations (nvn_vk_m4.c vk_lone_lane) */
     int dyn_a2c;                                   /* [issue 50] alpha to coverage is dynamic state (else part of the pipeline key) */
+    int no_fc;                                     /* [witchtime] MxIn.no_fc: the driver has no shaderSignedZeroInfNanPreserveFloat32 (WT_VK_NOFC=0/1 forces it) */
     VkPhysicalDeviceDriverProperties drv;
     VkPhysicalDeviceMemoryProperties mp;
 } D;
@@ -154,6 +155,14 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
         printf("nvn_vk: NO VK_EXT_vertex_input_dynamic_state%s: the vertex layout of a draw is part of its pipeline (numbered in ../cache/vk/vlayouts.bin); attribute divisors above 1: %s\n",
                getenv("WT_VK_VIDS") && !atoi(getenv("WT_VK_VIDS")) ? " (WT_VK_VIDS=0, a test)" : " on this GPU", D.has_vad && D.vad.vertexAttributeInstanceRateDivisor ? "yes" : "NO");
     if (!D.f2.features.textureCompressionBC) nvn_vk_missing("a GPU without BC texture compression");
+    {   /* [witchtime] check 32-bit SignedZeroInfNanPreserve before emitting it in shaders */
+        VkPhysicalDeviceFloatControlsProperties fc = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &fc};
+        vkGetPhysicalDeviceProperties2(V.gpu, &p2);
+        D.no_fc = !fc.shaderSignedZeroInfNanPreserveFloat32;
+        if (getenv("WT_VK_NOFC")) D.no_fc = atoi(getenv("WT_VK_NOFC")) != 0;
+        printf("nvn_vk: float controls: 32-bit SignedZeroInfNanPreserve offered %d, in the shaders %d\n", (int)fc.shaderSignedZeroInfNanPreserveFloat32, !D.no_fc);
+    }
     di->enabledExtensionCount = D.next; di->ppEnabledExtensionNames = D.exts; di->pNext = &D.f2;
     printf("nvn_vk: features: vertex input dynamic %d, custom border colour %d, provoking vertex last %d, 8-bit indices %d, list restart %d, ASTC %d, depth clamp %d, wide lines %d, robust buffers %d\n",
            D.has_vids, D.has_cbc, D.has_pv, D.has_iu8, D.has_plr, (int)D.f2.features.textureCompressionASTC_LDR, (int)D.f2.features.depthClamp, (int)D.f2.features.wideLines, (int)D.f2.features.robustBufferAccess);
@@ -1779,7 +1788,7 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
     memset(&in, 0, sizeof in); memset(&out, 0, sizeof out);
     in.stage = s; in.code = st->code; in.code_len = st->code_len; in.cdata = cdata; in.cdata_size = cdata ? st->ctl[3] : 0;
     in.int_attrs = key[0]; in.sint_attrs = key[1]; in.int_tex = key[2]; in.sint_tex = key[3]; in.force_out = fo;
-    in.target = 1; in.binding_base = 40u * (unsigned)s; in.ssbo_base = 40u * (unsigned)s + 20; in.tex_base = 40u * (unsigned)s; in.image_base = 40u * (unsigned)s + 32; in.wmask_binding = 40u * (unsigned)s + 38;
+    in.target = 1; in.no_int64 = !D.f2.features.shaderInt64; in.no_fc = D.no_fc; in.binding_base = 40u * (unsigned)s; in.ssbo_base = 40u * (unsigned)s + 20; in.tex_base = 40u * (unsigned)s; in.image_base = 40u * (unsigned)s + 32; in.wmask_binding = 40u * (unsigned)s + 38;
     if (s == 5) {                                  /* compute has a layout of its own (design, section 4): the bindings of stage 0 */
         in.binding_base = 0; in.ssbo_base = 20; in.tex_base = 0; in.image_base = 32; in.wmask_binding = 38; in.track_writes = 1;
         memcpy(in.local_size, st->local, sizeof in.local_size); in.smem_bytes = st->smem_bytes; in.lmem_bytes = st->lmem_bytes;
@@ -2309,6 +2318,14 @@ static void resolve_sampler(int s, VStage *v, int i) {
             for (q = 0; on && q < (uint64_t)nseen && seen[q] != key; q++) {}
             if (on && q == (uint64_t)nseen && nseen < 1024) { seen[nseen++] = key; printf("nvn_vk_rt: TEST: stage 5 program #%d samples a SCALED %dx%d format 0x%x (unit %u)\n", R.prog[s] ? R.prog[s]->serial : -1, t->b.width, t->b.height, t->b.format, u); }
         }
+        if ((r & 2) && sp.cmode != 1 && (sp.mag || sp.min & 1 || sp.min >= 4)) {          /* filters linearly (sampler_get: min 6+ is linear) */
+            /* [witchtime] a format the GPU cannot filter linearly is sampled NEAREST: linear filtering of it is undefined
+             * (validation: VUID-vkCmdDraw-magFilter-04553) and some drivers lose the device */
+            static signed char lin[256];
+            int ok = vt->fmt < 256 ? lin[vt->fmt] : 0;
+            if (!ok) { ok = fmt_supported(vt->fmt, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? 1 : -1; if (vt->fmt < 256) lin[vt->fmt] = (signed char)ok; }
+            if (ok < 0) { sp.mag = 0; sp.min = sp.min >= 2 && sp.min < 6 ? 2 : 0; }
+        }
         if (r & 2) {
             if (m && !rs_special && m->smp_gen == g_smp_gen) g_dtex[g_ndtex].smp = m->vk_smp;
             else {
@@ -2411,6 +2428,7 @@ static void set_dynamic_state(void) {
       if ((g_vk_test & 64) && (d & 1)) { static LONG64 nop[8]; if (nop[op & 7]++ == 0) printf("nvn_vk: TEST: depth compare op %d in use (0 never, 1 less, 2 equal, 3 less-or-equal, 4 greater, 5 not equal, 6 greater-or-equal, 7 always), depth write %d\n", (int)op, (int)((d >> 1) & 1)); }
       n.dop = (uint32_t)op; }
     n.ste = (uint32_t)((d >> 2) & 1);
+    if (!R.depth.tex) n.dte = n.dwe = n.ste = 0;   /* [witchtime] no depth/stencil attachment: the tests do nothing (Vulkan), and some drivers lose the device on them */
     {   static const uint8_t op[9] = {VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_ZERO, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_INCREMENT_AND_CLAMP, VK_STENCIL_OP_DECREMENT_AND_CLAMP, VK_STENCIL_OP_INVERT,
                                       VK_STENCIL_OP_INCREMENT_AND_WRAP, VK_STENCIL_OP_DECREMENT_AND_WRAP};
 #define SOP(sh) ((uint32_t)op[((d >> (sh)) & 15) < 9 ? ((d >> (sh)) & 15) : 1])
