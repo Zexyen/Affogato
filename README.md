@@ -1,5 +1,13 @@
 # Affogato
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/affogato-lockup-dark.svg">
+    <img src="docs/brand/affogato-lockup.svg" alt="Affogato" width="300">
+  </picture>
+</p>
+
+
 A template for static recompilations of Nintendo Switch games on PC: the game's AArch64 code is translated to C on the
 player's PC from their own dump and runs on a re-implemented system layer (threads, file system, input, audio, NVN on
 Vulkan). Create a repository from it for each game and fill in the one game folder.
