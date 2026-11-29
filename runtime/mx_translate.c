@@ -50,7 +50,7 @@ typedef struct {
     uint8_t qidx[256]; int nqsrc;             /* [issue 66] register -> 1 + its snapshot bit (0: none) */
     unsigned qcase_pc[256]; uint32_t qcase_mask[256]; int nqcase; unsigned cur_case;      /* [issue 66] the snapshot bits each shuffle case needs */
     int uses_guard;                           /* [issue 26] a graphics stage with a step back: counts them (loop_guard) */
-    int uses_kill, uses_spun;                 /* [issue 26] the dispatcher's KIL flag / WT_VK_LOOPDEBUG's "limit hit" flag */
+    int uses_kill, uses_spun;                 /* [issue 26] the dispatcher's KIL flag / AG_VK_LOOPDEBUG's "limit hit" flag */
     int has_kil, writes_depth, writes_mask;   /* fragment: a KIL anywhere; gl_FragDepth / gl_SampleMask written (early fragment tests) */
     uint64_t gatom;                           /* [witchtime] global atomics used: bit op + 11 * class (0 u32, 1 s32, 2 f32) */
     uint32_t images, images_read, images_written;
@@ -273,12 +273,12 @@ static const char *attr_in(Mx *e, unsigned a, const char *vx) {
 /* Round 17 (track V session 17): clip distances in the Vulkan text. OpenGL clips by gl_ClipDistance[i] only when
  * GL_CLIP_DISTANCEi is enabled, and nvn_gl.c never enables one; Vulkan clips by every element the vertex stage DECLARES,
  * and an element the code did not write on the path taken is undefined (the array is sized by the highest index written).
- * WT_VK_CLIP: 0 = as before (declared, not initialised); 1 = every element starts at 0.0 (on the plane = kept) and is
+ * AG_VK_CLIP: 0 = as before (declared, not initialised); 1 = every element starts at 0.0 (on the plane = kept) and is
  * clipped only by what the code writes; 2 = the writes go to a plain array and nothing is clipped, as in OpenGL. */
 #define MX_VK_CLIP_DEFAULT 0
 static int mx_vk_clip(const MxIn *in) {
     static int m = -1;
-    if (m < 0) { const char *s = getenv("WT_VK_CLIP"); m = s && s[0] ? atoi(s) : MX_VK_CLIP_DEFAULT; }
+    if (m < 0) { const char *s = getenv("AG_VK_CLIP"); m = s && s[0] ? atoi(s) : MX_VK_CLIP_DEFAULT; }
     return in->target == 1 ? m : 0;
 }
 static void attr_out(Mx *e, unsigned a, const char *v) {
@@ -1869,7 +1869,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
 
     /* the code that ends the shader (EXIT): fragment outputs from the registers, alpha test, depth */
     static int ez_mode = -1;
-    if (ez_mode < 0) { const char *e_ez = getenv("WT_VK_EARLYZ"); ez_mode = e_ez ? atoi(e_ez) : 2; }
+    if (ez_mode < 0) { const char *e_ez = getenv("AG_VK_EARLYZ"); ez_mode = e_ez ? atoi(e_ez) : 2; }
     if (in->stage == MX_FRAGMENT) {
         uint32_t omap, flags;
         unsigned reg = 0;
@@ -1921,11 +1921,11 @@ int mx_translate(const MxIn *in, MxOut *out) {
     /* [issue 257] Fragment stages WITH jumps back run in order too (each looped stretch is a for (;;)), including stages
      * with quad SHFLs as long as NO SHFL or VOTE lies inside any loop stretch: the quad snapshots run between top-level
      * blocks (where all four lanes of every quad reconverge, as in issue 107), while the loops themselves run per-lane
-     * without wave-uniform subgroupAny / subgroupOr / switch overhead. WT_MX_LOOPS=0: dispatcher, =1: non-shuffle only,
+     * without wave-uniform subgroupAny / subgroupOr / switch overhead. AG_MX_LOOPS=0: dispatcher, =1: non-shuffle only,
      * =2 (default): also shuffle stages whose shuffles are all outside loops. */
     {
         static int loops_on = -1;
-        if (loops_on < 0) { const char *e_lp = getenv("WT_MX_LOOPS"); loops_on = e_lp ? atoi(e_lp) : 2; }
+        if (loops_on < 0) { const char *e_lp = getenv("AG_MX_LOOPS"); loops_on = e_lp ? atoi(e_lp) : 2; }
         if (loops_on && in->stage == MX_FRAGMENT && in->target == 1 && e->has_back && !vote && !e->fail) {
             if (!shfl) { e->loops = e->seq = 1; loop_regions(e); }
             else if (loops_on >= 2) {
@@ -2040,11 +2040,11 @@ int mx_translate(const MxIn *in, MxOut *out) {
             if (nclip && mx_vk_clip(in) != 2) emit(&h, " float gl_ClipDistance[%d];", nclip);
             emit(&h, " };\n");
             if (nclip && mx_vk_clip(in) == 2) emit(&h, "float mx_clip[8];\n");      /* round 17: see mx_vk_clip */
-            {   /* The position is declared invariant (WT_VK_INVARIANT=0 off, =2 also precise): two programs that draw the same mesh,
+            {   /* The position is declared invariant (AG_VK_INVARIANT=0 off, =2 also precise): two programs that draw the same mesh,
                  * a depth pass and a colour pass with a depth test for equality, must give bit-equal depths. [issue 92] Without it,
                  * stages run as blocks in order (no dispatcher between the sums) lost a third of the goo's colour fragments on RADV. */
                 static int inv = -1;
-                if (inv < 0) inv = getenv("WT_VK_INVARIANT") ? atoi(getenv("WT_VK_INVARIANT")) : 1;
+                if (inv < 0) inv = getenv("AG_VK_INVARIANT") ? atoi(getenv("AG_VK_INVARIANT")) : 1;
                 if (vk && inv) emit(&h, "invariant gl_Position;\n");
                 if (vk && inv >= 2) emit(&h, "precise gl_Position;\n");
             }
@@ -2066,7 +2066,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
                 emit(&h, "bool mx_alpha_ok(float a) { uint f = mx_alpha.x; float r = F(mx_alpha.y);\n"
                          "  return f == 0u || f >= 8u ? true : f == 1u ? false : f == 2u ? a < r : f == 3u ? a == r : f == 4u ? a <= r : f == 5u ? a > r : f == 6u ? a != r : a >= r; }\n");
             }
-            {   /* Early fragment tests for a stage that stores to memory (WT_VK_EARLYZ=0 turns them off). Without them a fragment stage
+            {   /* Early fragment tests for a stage that stores to memory (AG_VK_EARLYZ=0 turns them off). Without them a fragment stage
                  * with a store runs before the depth test, so every hidden fragment is shaded and stores. The depth prepass marks each
                  * object visible this way ("The render thread and the GPU overlap" in docs/STATUS.md): its most drawn stage stores
                  * 0xffff at the object's slot and nothing else, so every object counted as visible, and its fragments all stored to

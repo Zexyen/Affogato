@@ -66,7 +66,7 @@ int  nnpad_pad_bind(int game_btn, int phys_btn, int swap_conflict); /* binds gam
 int  nnpad_pad_reset(void);                      /* resets all 16 controller buttons to identity and persists [controller] */
 unsigned nnpad_bindings_gen(void);               /* monotonic counter bumped whenever keyboard or controller bindings change */
 
-int  nnpad_tool(int argc, char **argv);          /* --pad-test / --pad-map <n> / WT_PAD_TEST: returns the exit code, or -1 if this is no tool request */
+int  nnpad_tool(int argc, char **argv);          /* --pad-test / --pad-map <n> / AG_PAD_TEST: returns the exit code, or -1 if this is no tool request */
 
 /* self-test hooks implemented by nnhid.c (they call the handlers the game calls) */
 typedef struct {

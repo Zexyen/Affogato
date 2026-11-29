@@ -8,7 +8,7 @@
  *     While the panel opens or closes, the canvas starts instead from the game's picture under it (when it can be read:
  *     the swapchain images with TRANSFER_SRC, or the HDR picture) and the whole panel is sprites over it (the ground and a
  *     flat pearl as textures too), so the wedge can slide in and the rows step in. pcmenu.c then never draws a frame for
- *     the turning wheel; WT_PCMENU_CPU=1 keeps the CPU path (the fallback when the pipeline cannot be made; it has no
+ *     the turning wheel; AG_PCMENU_CPU=1 keeps the CPU path (the fallback when the pipeline cannot be made; it has no
  *     opening or closing motion).
  *   - nvn_vk_pcmenu_job: a job of the render thread that pcmenu.c posts about 60 times a second while the menu holds the game:
  *     the work the menu asks for (a sampler flush for anisotropic filtering / texture detail, the present mode for vsync, the images and stages of a new resolution scale), the panel's pixels
@@ -16,7 +16,7 @@
  *     extra present, as the held loading screens do).
  *   - pcm_vk_draw: in every present while the menu is open (also the game's own presents before it is held); one flag read
  *     while it is closed.
- *   - WT_PCMENU_SHOT=<folder> (test aid): every panel change saves the next presented picture, panel included, as
+ *   - AG_PCMENU_SHOT=<folder> (test aid): every panel change saves the next presented picture, panel included, as
  *     pcmenu_<n>.bmp (needs swapchain images with TRANSFER_SRC; the log says when they have none). */
 int pcmenu_is_open(void), pcmenu_visible(void), pcmenu_kind(void), pcmenu_settled(void);      /* kind: 1 the menu, 2 the hint, 3 the first-start screen */
 int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen);      /* pcmenu.c: 0 = closed; r = x, y, w, h in the window's pixels */
@@ -28,8 +28,8 @@ typedef struct {                                   /* as pcmenu.c */
 } PcmSprite;
 void pcmenu_gpu(int on); int pcmenu_gpu_scene(int W, int H, PcmSprite *out, int max, int *over_game);
 void *pcmenu_art_pixels(int id, int *w, int *h); int pcmenu_layer_read(int which, void *dst, int w, int h);
-#define PCM_NART 17                                /* pcmenu_art_pixels' ids: 16 pieces of art and a flat pearl (16) */
-#define PCM_NTEX (PCM_NART + 3)                    /* then the hubs layer, the words layer and the ground, of the canvas's size */
+#define PCM_NART 1                                 /* optional art slots (generic UI draws procedurally, so 0 art textures are staged) */
+#define PCM_NTEX (PCM_NART + 3)                    /* then the auxiliary layer, the words layer and the ground, of the canvas's size */
 #define PCM_NSPR 64
 typedef struct { VkImage img; VMem mem; VkImageView view; VkDescriptorSet set; int w, h, ready; } PcmTex;      /* ready: it holds pixels the shaders may read */
 static struct {
@@ -74,8 +74,8 @@ static const char k_pcm_fs[] =
     "    if (pc.ann.y > 0.0) { float rr = dot(d, d); if (rr < pc.ann.x * pc.ann.x || rr > pc.ann.y * pc.ann.y) discard; }\n"
     "    float x = floor(gl_FragCoord.x), y = floor(gl_FragCoord.y);\n"
     "    if (pc.band.y > pc.band.x && (y < pc.band.x || y >= pc.band.y)) discard;\n"
-    "    if (pc.clip.y != 0.0) { float e = floor(pc.clip.x + y * 0.4040); if (pc.clip.y > 0.0 ? x >= e : x < e) discard; }\n"
-    "    if (pc.clip2.y != 0.0) { float e = floor(pc.clip2.x + y * 0.4040); if (pc.clip2.y > 0.0 ? x >= e : x < e) discard; }\n"
+    "    if (pc.clip.y != 0.0) { float e = floor(pc.clip.x); if (pc.clip.y > 0.0 ? x >= e : x < e) discard; }\n"
+    "    if (pc.clip2.y != 0.0) { float e = floor(pc.clip2.x); if (pc.clip2.y > 0.0 ? x >= e : x < e) discard; }\n"
     "    o_col = texture(u_pic, v_uv) * pc.alpha;\n"
     "}\n";
 typedef struct { float c[2], h[2], rot[2], view[2], ann[2], clip[2], clip2[2], band[2], alpha, pad; } PcmPush;
@@ -299,7 +299,7 @@ static void pcm_shot_write(void) {                 /* the picture copied by the 
     if (g_pcm_shot.pending != 1) return;           /* (-1: a picture asked for, not yet copied by a present) */
     g_pcm_shot.pending = 0;
     char path[300];
-    snprintf(path, sizeof path, "%s/pcmenu_%03d.bmp", getenv("WT_PCMENU_SHOT"), g_pcm_shot.n++);
+    snprintf(path, sizeof path, "%s/pcmenu_%03d.bmp", getenv("AG_PCMENU_SHOT"), g_pcm_shot.n++);
     BmpJob *j = malloc(sizeof *j);
     uint8_t *px = malloc((size_t)g_pcm_shot.w * g_pcm_shot.h * 4);
     if (!j || !px) { free(j); free(px); return; }
@@ -332,7 +332,7 @@ static void pcm_upload(int wait) {
     unsigned gen;
     if (!g_gpu.tried) {                            /* the GPU path, unless it cannot be made */
         g_gpu.tried = 1;
-        const char *e = getenv("WT_PCMENU_CPU");
+        const char *e = getenv("AG_PCMENU_CPU");
         g_gpu.on = !(e && atoi(e)) && pcm_gpu_pipeline() != NULL;
         pcmenu_gpu(g_gpu.on);
         printf("pcmenu: the panel is composed on the %s\n", g_gpu.on ? "GPU" : "CPU"); fflush(stdout);
@@ -356,7 +356,7 @@ static void pcm_upload(int wait) {
             pcm_gpu_canvas(r[2], r[3]);
         }
         memcpy(g_pcm.r, r, sizeof r); g_pcm.gen = gen; g_pcm.ready = 1; g_pcm.panel = pcmenu_kind();
-        if (getenv("WT_PCMENU_SHOT")) g_pcm_shot.pending = -1;       /* the next present */
+        if (getenv("AG_PCMENU_SHOT")) g_pcm_shot.pending = -1;       /* the next present */
     }
 }
 static void pcm_vk_draw(VkImage tgt) {
@@ -374,7 +374,7 @@ static void pcm_vk_draw(VkImage tgt) {
     }
     if (g_pcm_shot.pending == -1 && pcmenu_settled()) {      /* (the menu: once it has opened, not its slide's first frame) */
         g_pcm_shot.pending = 0;
-        if (V.hdr || !g_sc_src) { if (!g_pcm_shot.said++) printf("pcmenu: WT_PCMENU_SHOT: the swapchain images cannot be read (no TRANSFER_SRC, or HDR): no picture\n"); return; }
+        if (V.hdr || !g_sc_src) { if (!g_pcm_shot.said++) printf("pcmenu: AG_PCMENU_SHOT: the swapchain images cannot be read (no TRANSFER_SRC, or HDR): no picture\n"); return; }
         uint64_t need = (uint64_t)W * H * 4;
         if (need > g_pcm_shot.size) {
             if (g_pcm_shot.buf) { vkDestroyBuffer(V.device, g_pcm_shot.buf, NULL); vmem_free(g_pcm_shot.mem); }

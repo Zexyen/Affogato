@@ -20,8 +20,8 @@
 //   gen:grad?d=&c0=&a0=&c1=&a1=&c2=&a2=&c3=&a3=&p1=&p2=
 //                                          a gradient with up to four stops (c0 at 0, c3 at 1, c1 and c2 at p1 and p2),
 //                                          left to right (d=h, the default) or top to bottom (d=v): the panel, the bars
-// A file source ending in .bmp (ui/img, made by the design's scripts) is an 8-bit BMP whose palette carries alpha in its
-// fourth byte, colours premultiplied: the wheel, the hands, the runic stripe. ?a= scales its alpha.
+// A file source ending in .bmp is loaded as an 8-bit indexed BMP whose palette carries premultiplied alpha in its
+// fourth byte. ?a= scales its alpha.
 namespace {
 
 struct Params {
