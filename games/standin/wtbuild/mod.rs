@@ -16,7 +16,13 @@ pub const RUNTIME_SOURCES: &[&str] = &[];
 pub const EXPORTS: &[&str] = &["game_fsr_w", "game_fsr_h", "game_fsr_phases", "game_mv_pairs"];
 
 // ---- the one version this port handles
+pub const DISPLAY_NAME: &str = "Stand-in";
+pub const UPDATE_LABEL: &str = "";
 pub const VERSION: &str = "no game: games/standin/wtbuild/mod.rs names no dump yet";
+/// Nintendo Switch Title IDs (base: 0100..., update: base | 0x800). Filled in per game for NSP/XCI extraction.
+pub const TITLE_MASK: u64 = 0xFFFF_FFFF_FFFF_F000;
+pub const TITLE_BASE_ID: u64 = 0;
+pub const TITLE_UPDATE_ID: u64 = 0x800;
 /// the dump's exefs files: name, size, sha256, NSO build id. The first is main
 pub const EXEFS: &[(&str, u64, &str, Option<&str>)] = &[];
 /// the files of EXEFS a dump must have
