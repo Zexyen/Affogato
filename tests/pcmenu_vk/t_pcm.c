@@ -13,6 +13,7 @@ int gfx_option_set(const char *k, const char *v) { (void)k; (void)v; return 1; }
 void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int s) { *b = 0; *lx = *ly = 0; (void)s; }
 int nnhid_menu_key(int vk) { (void)vk; return 0; }
 uint32_t nnhid_menu_pad(void) { return 0; }
+int nnhid_menu_scan_vk(void) { return 0; }
 int nvn_front_post_pcmenu(void) { return 0; }
 int nvn_vk_hdr_on(void) { return 0; }
 void display_vsync_apply(void) {}
@@ -29,6 +30,23 @@ const char *nnpad_layout_setting(void) { return "auto"; }
 int nnpad_layout_set(const char *v) { (void)v; return 1; }
 int nnpad_button_prompts(void) { return 1; }
 int nnpad_prompts_by_letter(void) { return 0; }
+int nnpad_kb_vk(int idx) { (void)idx; return 0; }
+int nnpad_kb_bind_key(int idx, int vk, int clr) { (void)idx; (void)vk; (void)clr; return 1; }
+int nnpad_kb_reset(void) { return 1; }
+const char *nnpad_kb_key_name(int idx) { (void)idx; return ""; }
+const char *nnpad_pro_name(int btn) { (void)btn; return ""; }
+void nnpad_vk_label(int vk, char *o, size_t n) { (void)vk; snprintf(o, n, "Key"); }
+void nnpad_kb_format(int p, char *o, size_t n, int ini) { (void)p; (void)ini; snprintf(o, n, "Unbound"); }
+const char *nnpad_mouse_cam_setting(void) { return "on"; }
+int nnpad_mouse_cam_set(const char *v) { (void)v; return 1; }
+const char *nnpad_mouse_inv_setting(void) { return "off"; }
+int nnpad_mouse_inv_set(const char *v) { (void)v; return 1; }
+void nnpad_mouse_sens_setting(char *o, size_t n) { snprintf(o, n, "1.0"); }
+int nnpad_mouse_sens_set(const char *v) { (void)v; return 1; }
+uint16_t nnpad_pad_bind_mask(int b) { return b >= 0 && b < 16 ? (uint16_t)(1u << b) : 0; }
+int nnpad_pad_prompt_button(int b) { return b >= 0 && b < 16 ? b : -1; }
+int nnpad_pad_bind(int b, int p, int s) { (void)b; (void)p; (void)s; return 1; }
+int nnpad_pad_reset(void) { return 1; }
 int nnpad_bind_get(int ch, unsigned char *o) { (void)ch; (void)o; return 0; }
 int nnpad_bind_set(int ch, const unsigned char *b) { (void)ch; (void)b; return 1; }
 int options_control_type(int ch) { (void)ch; return 0; }
