@@ -20,6 +20,9 @@ __declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *
 /* Host versions of game functions go here: the lifter sends the direct calls of an address listed in HOST_OVERRIDES
  * (../wtbuild/mod.rs) to h_<name>(Ctx *c), defined in this file. The stand-in has none. */
 
+/* Cutscene frame rate override (30 or 60; runtime/pcmenu.c updates this live). */
+__declspec(dllexport) volatile int game_cutscene_fps;
+
 /* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
 __declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;
