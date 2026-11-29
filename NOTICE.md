@@ -21,8 +21,8 @@ AI helped in reverse engineering the game, with Ghidra and the open-source proje
 | Our path | Origin | Licence | Changes |
 |---|---|---|---|
 | `runtime/` | [ssbu-recomp](https://github.com/Denkishi/ssbu-recomp) `runtime/`, commit `3a96916` (2026-10-16), by Denkishi | GPL-3.0-or-later | Marked `[Recomps#1]` in the code; listed with dates in `runtime/UPSTREAM.md`; Smash-only files removed (same file) |
-| `tools/wtbuild/src/lifter/mod.rs`, `tools/wtbuild/src/lifter/eh.rs` | A Rust port of ssbu-recomp `tools/lifter/recomp.py` and `recomp_eh.py`, same commit (copied as `lifter/recomp.py`, `lifter/recomp_eh.py`, removed 2026-11-02) | GPL-3.0-or-later | Marked `[Recomps#1]` / `[witchtime]`; listed in `lifter/README.md` |
-| `tools/wtbuild/src/nso.rs` | A Rust port of ssbu-recomp `tools/extract/nso2elf.py`, same commit (NSO to ELF, LZ4 only, no keys; copied as `tools/extract/nso2elf.py`, removed 2026-11-02) | GPL-3.0-or-later | None (writes the same ELF) |
+| `tools/agbuild/src/lifter/mod.rs`, `tools/agbuild/src/lifter/eh.rs` | A Rust port of ssbu-recomp `tools/lifter/recomp.py` and `recomp_eh.py`, same commit (copied as `lifter/recomp.py`, `lifter/recomp_eh.py`, removed 2026-11-02) | GPL-3.0-or-later | Marked `[Recomps#1]` / `[witchtime]`; listed in `lifter/README.md` |
+| `tools/agbuild/src/nso.rs` | A Rust port of ssbu-recomp `tools/extract/nso2elf.py`, same commit (NSO to ELF, LZ4 only, no keys; copied as `tools/extract/nso2elf.py`, removed 2026-11-02) | GPL-3.0-or-later | None (writes the same ELF) |
 | `runtime/mx_ops.h` (via ssbu-recomp) | Generated from suyu `src/video_core/.../maxwell.inc` (Maxwell opcode table) | GPL-3.0-or-later (suyu) | None by us |
 | `runtime/mx_translate.c`, `runtime/nnnet_c4a.inc`, ... (via ssbu-recomp) | Behaviour described after suyu sources, cited in comments as `[suyu] <file>` | GPL-3.0-or-later (suyu) | — |
 | `runtime/tex_decode.c` (via ssbu-recomp) | Tables from the Khronos Data Format Specification (BCn / ASTC) | Specification | — |
@@ -32,8 +32,8 @@ AI helped in reverse engineering the game, with Ghidra and the open-source proje
 | `runtime/third_party/fsr3/` (issue 118) | [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) tag v1.1.4 (commit `c6efa6b`, 2025-05-08): the FSR 3.1.4 upscaler's GLSL passes and GPU headers, 27 files, copied; `runtime/nvn_vk_fsr.c` ports the host logic of the SDK's `ffx_fsr3upscaler.cpp` (constants, resources, clears, the order of the passes) to C | MIT (`runtime/third_party/fsr3/LICENSE.txt`) | One line: `rw_luma_history`'s format qualifier `rgba8` became `rgba16f`, the format AMD's host gives that image (marked `[witchtime]`) |
 
 Our own files (everything else: `scripts/`, `launcher/`, `tests/`, `tools/` apart from the ports above, among them
-`tools/wtbuild/src/sdklift.rs` and `tools/wtbuild/src/tables.rs`, new runtime files) are under the same licence.
-`tools/wtbuild/src/setup.rs` follows the structure of ssbu-recomp's `scripts/setup.py` (resumable steps, state file,
+`tools/agbuild/src/sdklift.rs` and `tools/agbuild/src/tables.rs`, new runtime files) are under the same licence.
+`tools/agbuild/src/setup.rs` follows the structure of ssbu-recomp's `scripts/setup.py` (resumable steps, state file,
 logs).
 
 ## Public sources cited for values in the runtime
@@ -43,7 +43,7 @@ No code is copied from these; they are named in comments as the source of number
 | Where | Values | Source |
 |---|---|---|
 | `runtime/nncxxlib.c` `classic_table` | `std::ctype<char>` masks of the "C" locale | LLVM libc++ (`src/locale.cpp` builtin table, `include/__locale` `ctype_base`; Apache-2.0 with LLVM exception) and the glibc `<ctype.h>` `_ISbit` layout (LGPL-2.1) |
-| `runtime/nvn_stub.c` `g_devinfo` (most answers come from the player's own SDK at build time, `wtbuild tables`, `tools/wtbuild/src/tables.rs`) | Tegra X1 / Maxwell limits (descriptor sizes, handle layout, alignments) | deko3d `include/deko3d.h` (devkitPro, zlib licence); the yuzu-lineage emulators (Citron `src/video_core/engines/maxwell_3d.cpp`, GPL-3.0); the Vulkan specification (Khronos) |
+| `runtime/nvn_stub.c` `g_devinfo` (most answers come from the player's own SDK at build time, `agbuild tables`, `tools/agbuild/src/tables.rs`) | Tegra X1 / Maxwell limits (descriptor sizes, handle layout, alignments) | deko3d `include/deko3d.h` (devkitPro, zlib licence); the yuzu-lineage emulators (Citron `src/video_core/engines/maxwell_3d.cpp`, GPL-3.0); the Vulkan specification (Khronos) |
 
 ## Tools used to reverse engineer the game (not included, not needed to build)
 
@@ -60,17 +60,17 @@ No code is copied from these; they are named in comments as the source of number
 | llvm-mingw (LLVM / clang 23.1.2, lld, mingw-w64 headers and runtime), the default toolchain | 20260922 | LLVM: Apache-2.0 with LLVM exception; mingw-w64: ZPL 2.1, public domain and others (`COPYING.MinGW-w64-runtime.txt`) |
 | SDL3 | 3.4.18 | zlib |
 | Vulkan-Headers | vulkan-sdk-1.4.341.0 | Apache-2.0 / MIT |
-| glslang (built into `wt_glslang.dll`) | 16.6.0 | BSD-3-Clause, Apache-2.0 and others (see its LICENSE.txt) |
+| glslang (built into `ag_glslang.dll`) | 16.6.0 | BSD-3-Clause, Apache-2.0 and others (see its LICENSE.txt) |
 | LLVM / clang (optional MSVC build, `--toolchain msvc`) | 9.0.0 | Apache-2.0 with LLVM exception |
 | unicorn-engine (Rust crate, only in `tools/lifter-check`, a developer's check never built for or shipped to players) | 2.1.5 | GPL-2.0 |
 
-The game is never distributed in any form: every player builds it locally with `wtbuild setup` (`tools/wtbuild`; the launcher runs it). The **builder
+The game is never distributed in any form: every player builds it locally with `agbuild setup` (`tools/agbuild`; the launcher runs it). The **builder
 package** (`scripts/make_package.py`) contains this source plus the tools above in `deps\` (llvm-mingw trimmed to x86_64,
-Python with lz4 and Pillow, SDL3, Vulkan-Headers, `wt_glslang.dll`, the Microsoft Visual C++ runtime files that DLL
-needs), with their licences in `licenses\` and `THIRD-PARTY-NOTICES.md`. `wt_glslang.dll` is the one program of ours
+Python with lz4 and Pillow, SDL3, Vulkan-Headers, `ag_glslang.dll`, the Microsoft Visual C++ runtime files that DLL
+needs), with their licences in `licenses\` and `THIRD-PARTY-NOTICES.md`. `ag_glslang.dll` is the one program of ours
 in it in compiled form (`runtime/vk_glslang_shim.c` linked with glslang and SPIRV-Tools); its corresponding source is
 in the package itself (GPL-3.0 section 6), plus glslang 16.6.0's public source. A build with
-llvm-mingw links parts of the MinGW-w64 runtime into `witch-time-game.exe` and `launcher.exe`; the build copies the
+llvm-mingw links parts of the MinGW-w64 runtime into `affogato-game.exe` and `affogato-launcher.exe`; the build copies the
 runtime's notices (`COPYING.MinGW-w64-runtime.txt`, from the toolchain's `x86_64-w64-mingw32/share/mingw32/`) beside
 them.
 
@@ -78,8 +78,5 @@ them.
 
 No code, data, assets, icons, fonts, firmware or keys of Nintendo, PlatinumGames or SEGA, and nothing generated from
 them. Names of SDK functions and addresses used for interoperability appear in comments and in
-`games/standin/lifter/sdklift_roots.txt`. `games/standin/wtbuild/mod.rs` holds SHA-256 hashes and sizes of the supported version's files, to
+`games/standin/lifter/sdklift_roots.txt`. `games/standin/agbuild/mod.rs` holds SHA-256 hashes and sizes of the supported version's files, to
 check a player's dump before building.
-<!-- OPEN before publishing (notes/release-audit.md section 5): confirm with the ssbu-recomp author how they want to be
-     credited (no per-file copyright lines upstream); confirm the suyu revision mx_ops.h came from (ssbu-recomp's
-     gen_mxops.py). -->

@@ -1,4 +1,4 @@
-/* Shim of the game DLL generated WITH landing-pad resume entries (tools/wtbuild/src/lifter/eh.rs).
+/* Shim of the game DLL generated WITH landing-pad resume entries (tools/agbuild/src/lifter/eh.rs).
  * Everything of game_shim.c, plus what the exception unwinder needs from main: the resume table, and the host's
  * nro_catch_call for the functions that have a catch handler. The host finds game_eh_bind with GetProcAddress
  * (nncxxrt.c), so an exe works with either kind of DLL. */
@@ -18,7 +18,7 @@ __declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *
 }
 
 /* Host versions of game functions go here: the lifter sends the direct calls of an address listed in HOST_OVERRIDES
- * (../wtbuild/mod.rs) to h_<name>(Ctx *c), defined in this file. The stand-in has none. */
+ * (../agbuild/mod.rs) to h_<name>(Ctx *c), defined in this file. The stand-in has none. */
 
 /* Cutscene frame rate override (30 or 60; runtime/pcmenu.c updates this live). */
 __declspec(dllexport) volatile int game_cutscene_fps;

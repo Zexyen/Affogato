@@ -24,11 +24,11 @@ struct Group { const char *num, *name, *note; std::vector<std::string> steps; };
 const std::vector<Group>& groups()
 {
 	static const std::vector<Group> g = {
-		{"I", "Check your dump", "Tools, version and every data file", {"deps", "verify"}},
-		{"II", "Unpack and apply mods", "Code files and your code mods", {"convert", "mods"}},
-		{"III", "Translate the code", "Switch code to portable C", {"tables", "lift"}},
-		{"IV", "Compile", "The longest step", {"compile"}},
-		{"V", "Link and finish", "The game library and its self-test", {"link", "check"}},
+		{"01", "Check your dump", "Tools, version and every data file", {"deps", "verify"}},
+		{"02", "Unpack and apply mods", "Code files and your code mods", {"convert", "mods"}},
+		{"03", "Translate the code", "Switch code to portable C", {"tables", "lift"}},
+		{"04", "Compile", "The longest step", {"compile"}},
+		{"05", "Link and finish", "The game library and its self-test", {"link", "check"}},
 	};
 	return g;
 }
@@ -187,7 +187,7 @@ double folder_bytes(const std::string& dir)
 	return used;
 }
 
-// why BuildRunner::start failed: a checkout where wtbuild was never built is told how to build it
+// why BuildRunner::start failed: a checkout where agbuild was never built is told how to build it
 const char* start_error(const std::string& repo)
 {
 	return build_command(repo, "setup").empty() ? NO_BUILD_TOOL : "The build tool cannot be started.";
@@ -284,7 +284,6 @@ bool App::create_ui()
 	// by file, with the family named here: the files of one family do not all carry the same family name
 	struct Font { const char *file, *family; Rml::Style::FontStyle style; int weight; };
 	const Font fonts[] = {
-		{"Marcellus-Regular.ttf", "Marcellus", Rml::Style::FontStyle::Normal, 400},
 		{"SourceSans3-Regular.ttf", "Source Sans 3", Rml::Style::FontStyle::Normal, 400},
 		{"SourceSans3-SemiBold.ttf", "Source Sans 3", Rml::Style::FontStyle::Normal, 600},
 	};
@@ -322,7 +321,7 @@ bool App::create_ui()
 void App::bind_model()
 {
 	prompts_read();
-	Rml::DataModelConstructor c = ctx->CreateDataModel("wt");
+	Rml::DataModelConstructor c = ctx->CreateDataModel("ag");
 	if (auto h = c.RegisterStruct<CheckRow>())
 	{
 		h.RegisterMember("text", &CheckRow::text);
@@ -370,8 +369,6 @@ void App::bind_model()
 	c.Bind("version", &version);
 	c.Bind("app_name", &app_name);
 	c.Bind("stale", &stale);
-	c.Bind("hour_deg", &hour_deg);
-	c.Bind("minute_deg", &minute_deg);
 	c.Bind("status_bad", &status_bad);
 	c.Bind("status_title", &status_title);
 	c.Bind("status_line", &status_line);
@@ -401,8 +398,6 @@ void App::bind_model()
 	c.Bind("mods_rebuild", &mods_rebuild);
 	c.Bind("settings", &settings);
 	c.Bind("tab", &tab);
-	c.Bind("row_step", &row_step);
-	c.Bind("row_pitch", &row_pitch);
 	c.Bind("row_count", &row_count);
 	c.Bind("leaving", &leaving);
 	c.Bind("tex_note", &tex_note);
@@ -411,12 +406,12 @@ void App::bind_model()
 	c.Bind("tex_remove", &tex_remove);
 	c.Bind("shortcut_note", &shortcut_note);
 	// footer hints: by the label on the button, as confirm and back in handle() go
-	c.BindFunc("glyph_ok", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=enter&c=26222f" : prompts == 2 ? "gen:glyph?n=cross&c=26222f" : "gen:glyph?n=a&c=26222f"); });
-	c.BindFunc("glyph_back", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=esc&c=26222f" : prompts == 2 ? "gen:glyph?n=circle&c=26222f" : "gen:glyph?n=b&c=26222f"); });
+	c.BindFunc("glyph_ok", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=enter&c=e8ecf4" : prompts == 2 ? "gen:glyph?n=cross&c=e8ecf4" : "gen:glyph?n=a&c=e8ecf4"); });
+	c.BindFunc("glyph_back", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=esc&c=e8ecf4" : prompts == 2 ? "gen:glyph?n=circle&c=e8ecf4" : "gen:glyph?n=b&c=e8ecf4"); });
 	// the settings' sections (Q / E, the shoulder buttons) and a row's value (the arrow keys, the d-pad)
-	c.BindFunc("glyph_tab_l", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=key&t=Q&c=26222f" : prompts == 1 ? "gen:glyph?n=bumper&t=L&c=26222f" : prompts == 2 ? "gen:glyph?n=bumper&t=L1&c=26222f" : "gen:glyph?n=bumper&t=LB&c=26222f"); });
-	c.BindFunc("glyph_tab_r", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=key&t=E&c=26222f" : prompts == 1 ? "gen:glyph?n=bumper&t=R&c=26222f" : prompts == 2 ? "gen:glyph?n=bumper&t=R1&c=26222f" : "gen:glyph?n=bumper&t=RB&c=26222f"); });
-	c.BindFunc("glyph_change", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=arrows&c=26222f" : "gen:glyph?n=dpad&c=26222f"); });
+	c.BindFunc("glyph_tab_l", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=key&t=Q&c=e8ecf4" : prompts == 1 ? "gen:glyph?n=bumper&t=L&c=e8ecf4" : prompts == 2 ? "gen:glyph?n=bumper&t=L1&c=e8ecf4" : "gen:glyph?n=bumper&t=LB&c=e8ecf4"); });
+	c.BindFunc("glyph_tab_r", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=key&t=E&c=e8ecf4" : prompts == 1 ? "gen:glyph?n=bumper&t=R&c=e8ecf4" : prompts == 2 ? "gen:glyph?n=bumper&t=R1&c=e8ecf4" : "gen:glyph?n=bumper&t=RB&c=e8ecf4"); });
+	c.BindFunc("glyph_change", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=arrows&c=e8ecf4" : "gen:glyph?n=dpad&c=e8ecf4"); });
 	auto arg_int = [](const Rml::VariantList& a, size_t i) { return i < a.size() ? a[i].Get<int>() : 0; };
 	c.BindEventCallback("go", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) {
 		if (!a.empty())
@@ -453,7 +448,7 @@ void App::bind_model()
 	c.BindEventCallback("remove_textures", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { remove_textures(); });
 	c.BindEventCallback("create_shortcut", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
 		// the release's own launcher at the top, which an update keeps in place; a checkout without one: this program
-		std::string top = paths.repo + "/" LAUNCHER_NAME WT_EXE, said;
+		std::string top = paths.repo + "/" LAUNCHER_NAME AG_EXE, said;
 		const char* desktop = SDL_GetUserFolder(SDL_FOLDER_DESKTOP);
 		create_shortcut(desktop ? desktop : "", is_program(top) ? top : paths.self, paths.ui + "/img/icon.png", &said);
 		shortcut_note = said;
@@ -864,7 +859,7 @@ void App::refresh_title()
 	std::getline(std::ifstream(paths.build + "/" BUILT_VERSION), built_version);
 	// the game is built on the player's PC, so new launcher files (auto-update or unpacked by hand) leave an old game in build/ [issue 22]
 	// CI test builds ("dev-<sha>") are packaged like releases too; only a local source build ("dev build") skips the check [issue 182]
-	stale = built && std::strcmp(WT_VERSION, "dev build") != 0 && built_version != WT_VERSION;
+	stale = built && std::strcmp(AG_VERSION, "dev build") != 0 && built_version != AG_VERSION;
 	status_bad = false;
 	std::string tag, message;
 	const update::State us = update::state(tag, message);
@@ -899,7 +894,7 @@ void App::refresh_title()
 	else if (stale)
 	{
 		status_title = "UPDATED";
-		status_line = "Now " WT_VERSION ". Rebuild before you play.";
+		status_line = "Now " AG_VERSION ". Rebuild before you play.";
 	}
 	else if (returned_code > 0)
 	{
@@ -928,7 +923,7 @@ void App::refresh_title()
 	std::string mods_err;
 	for (const ModEntry& m : list_mods(paths, st.mods_dir.empty() ? paths.mods : st.mods_dir, mods_err))
 		mods_on += m.on;
-	footer_info = std::string(WT_VERSION " · ") + (driver && !std::strcmp(driver, "vulkan") ? "Vulkan" : driver ? driver : "") +
+	footer_info = std::string(AG_VERSION " · ") + (driver && !std::strcmp(driver, "vulkan") ? "Vulkan" : driver ? driver : "") +
 		(pads.empty() ? " · Keyboard and mouse" : " · Controller connected");
 	if (built)
 	{
@@ -938,7 +933,7 @@ void App::refresh_title()
 	}
 	if (!update_tag.empty() && us == update::State::available)
 		footer_info += " · Update " + update_tag + " available";
-	version = WT_VERSION;
+	version = AG_VERSION;
 	// the staircase of bars
 	menu.clear();
 	if (built)
@@ -1134,20 +1129,12 @@ void App::refresh_settings(int bumped)
 		settings.push_back({d.name, d.note, shown, int(n),
 			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b")});
 	}
-	// the staircase (rows 500 dp wide from 620 dp) ends 20 dp inside the 1280 dp stage, however many rows a section has.
-	// Rows that step less than the diagonal (22.6 dp a 56 dp row) close in on its rule, 40 dp from the first row's corner:
-	// they come closer together too, so the last stays 12 dp clear (Graphics' nine, the converted textures' row too)
-	const float rows = float(settings.size() + (tab == 0 || (tab == 1 && TEXTURES) ? 1 : 0)), tan22 = 0.4040f;   // Display: the desktop shortcut's row
-	row_step = rows > 1 ? std::min(26.f, 140.f / (rows - 1)) : 26.f;
-	row_pitch = rows > 1 ? std::clamp((row_step + 28.f / (rows - 1)) / tan22, 50.f, 56.f) : 56.f;
 	model.DirtyVariable("settings");
 	if (row_count != int(settings.size()))
 	{
 		row_count = int(settings.size());
 		model.DirtyVariable("row_count");
 	}
-	model.DirtyVariable("row_step");
-	model.DirtyVariable("row_pitch");
 
 	// #54: what the converted textures would cost, before they cost it
 	namespace fs = std::filesystem;
@@ -1338,24 +1325,8 @@ void App::start_build()
 	go("build");
 }
 
-void App::tick_clock()
-{
-	std::time_t now = std::time(nullptr);
-	std::tm* t = std::localtime(&now);
-	if (!t)
-		return;
-	const float m = t->tm_min * 6 + t->tm_sec * 0.1f, h = (t->tm_hour % 12) * 30 + t->tm_min * 0.5f;
-	if (m == minute_deg && h == hour_deg)
-		return;
-	minute_deg = m;
-	hour_deg = h;
-	model.DirtyVariable("minute_deg");
-	model.DirtyVariable("hour_deg");
-}
-
 void App::tick()
 {
-	tick_clock();
 	if (leaving && system->GetElapsedTime() - leave_at >= 0.22)
 		go_now(next_screen);
 	{
@@ -1395,7 +1366,7 @@ void App::tick()
 			modified |= t.find("--accept-modified") != std::string::npos || t.rfind("warning:", 0) == 0;
 			if (t.find("--accept-modified") != std::string::npos)    // the command-line advice; the switch above is the launcher's way
 				t = "The dump differs from the supported version. Turn on \"Use a modified dump\" to build it anyway.";
-			if (!t.empty() && t.rfind("setup:", 0) != 0 && t.rfind("Start the game:", 0) != 0)    // wtbuild's closing lines are not checks
+			if (!t.empty() && t.rfind("setup:", 0) != 0 && t.rfind("Start the game:", 0) != 0)    // agbuild's closing lines are not checks
 				checks.push_back({t, "", "done"});
 		}
 		if (modified && !dump_modified)
@@ -1433,16 +1404,16 @@ void App::tick()
 					build_error += (build_error.empty() ? "" : " ") + l.substr(std::min(l.size(), l.find_first_not_of(' ')));
 				after |= l.find("FAILED") != std::string::npos;
 			}
-			for (const std::string& l : runner.lines)       // else wtbuild's own reason (its die(): "wtbuild: ..."), as the textures fail
-				if (const size_t at = l.find("wtbuild: "); build_error.empty() && at != std::string::npos)
+			for (const std::string& l : runner.lines)       // else agbuild's own reason (its die(): "agbuild: ..."), as the textures fail
+				if (const size_t at = l.find("agbuild: "); build_error.empty() && at != std::string::npos)
 					build_error = l.substr(at + 9);
 			if (build_error.empty())
 				build_error = !built_game ? "The texture conversion was stopped. Settings goes on with it."
 					: runner.failed.empty() ? "The build was stopped." : "The " + runner.failed + " step failed; see build/logs.";
 		}
 		else if (built_game)
-			std::ofstream(paths.build + "/" BUILT_VERSION, std::ios::binary) << WT_VERSION;
-		else                                         // #158: made, but without the files that do not decode: wtbuild's warning
+			std::ofstream(paths.build + "/" BUILT_VERSION, std::ios::binary) << AG_VERSION;
+		else                                         // #158: made, but without the files that do not decode: agbuild's warning
 			for (const std::string& l : runner.lines)
 				if (const size_t at = l.find("warning: "); at != std::string::npos)
 					build_error = l.substr(at + 9);

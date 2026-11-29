@@ -8,20 +8,20 @@
 // The project as the player sees it: the name in the window title, the screens, the shortcut and messages; the id of
 // its windows and desktop entry; the GitHub repository whose releases the launcher updates itself from ("owner/name";
 // empty: it never looks). A project made from the template sets these three.
-#define APP_NAME "Recomp"
-#define APP_ID "recomp"
+#define APP_NAME "Affogato"
+#define APP_ID "affogato"
 #define UPDATE_REPO ""
 // this program's file name, in build/ and (a release) at the top of the folder
-#define LAUNCHER_NAME "recomp-launcher"
+#define LAUNCHER_NAME "affogato-launcher"
 
 #ifdef _WIN32
-#define WT_EXE ".exe"
+#define AG_EXE ".exe"
 #else
-#define WT_EXE ""
+#define AG_EXE ""
 #endif
-// the files the build makes in build/ (tools/wtbuild/src/target.rs)
+// the files the build makes in build/ (tools/agbuild/src/target.rs)
 #define BUILT_VERSION "built_version"    // in build/: the launcher release that last finished a build
-inline const char* const GAME_EXE = "witch-time-game" WT_EXE;
+inline const char* const GAME_EXE = "affogato-game" AG_EXE;
 #ifdef _WIN32
 inline const char* const GAME_LIB = "game.dll";
 #elif defined(__APPLE__)

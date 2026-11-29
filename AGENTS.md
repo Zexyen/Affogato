@@ -2,7 +2,7 @@
 
 Affogato is a template repository for static recompilations of Nintendo Switch games on PC.
 
-Whenever a new project is created from this template (or whenever working in a derived repository that still contains `standin`, `Witch Time`, or `WT` artifacts), agents and contributors **must** apply the requirements below automatically as part of project setup and feature delivery.
+Whenever a new project is created from this template (or whenever working in a derived repository that still contains `standin`, `Affogato`, or `AG` template identifiers), agents and contributors **must** apply the requirements below automatically as part of project setup and feature delivery.
 
 ---
 
@@ -10,69 +10,71 @@ Whenever a new project is created from this template (or whenever working in a d
 
 Every project created from Affogato must complete all five of the following requirements:
 
-1. **Rename all Witch Time & `WT` references** to the target project's name and prefix.
-2. **Mark the Launcher & Settings UI as Temporary** and schedule/perform a full UI redesign matching the target game.
+1. **Rename all Affogato & `AG` template references** to the target project's name and prefix.
+2. **Mark the Generic Launcher & Settings UI as Temporary** and schedule/perform a full UI redesign matching the target game.
 3. **Add Ultrawide (UW) & Arbitrary FPS support** end-to-end (game hooks, renderer, pacing, and settings).
 4. **Add Keyboard & Controller Button Remapping support**, including dynamic **in-game button prompts** for KBM, PlayStation, Xbox (and Switch).
 5. **Add HDR support** tuned to the target game's tonemap/post-processing pipeline.
+
+For games shipping with an `nnSdk` version other than 13.3.2, also follow [`docs/SDK_VERSIONING.md`](docs/SDK_VERSIONING.md) during initial bring-up.
 
 Do not leave these as optional follow-ups unless the user explicitly opts out of one. When starting a new game repo from this template, execute **Requirement 1** and **Requirement 2 (Temporary status)** immediately during initial setup, and track **Requirements 2 (UI redesign), 3, 4, and 5** as required project milestones.
 
 ---
 
-## 1. Rename All Witch Time & `WT` References
+## 1. Rename All Affogato & `AG` Template References
 
-Before building out game-specific features, pick consistent project identifiers and replace every Witch Time / `WT` name across the codebase:
+Before building out game-specific features, pick consistent project identifiers and replace every Affogato / `AG` template name across the codebase:
 
-- **Display name**: e.g. `Storybook` (replaces `Witch Time` / `Recomp`)
-- **Slug / app id**: e.g. `storybook` (replaces `witch-time` / `witchtime` / `recomp`)
-- **Shared runtime library**: e.g. `libStorybook.so` / `libStorybook.dylib` (replaces `libwitchtime.so` / `libwitchtime.dylib`)
-- **Game executable**: e.g. `storybook-game` / `storybook-game.exe` (replaces `witch-time-game` / `witch-time-game.exe`)
-- **Shader compiler shim**: e.g. `libstorybook_glslang.so` / `storybook_glslang.dll` / `libstorybook_glslang.dylib` and exports `<prefix>_glsl_to_spirv` / `<prefix>_spirv_free` (replaces `libwt_glslang.*` / `wt_glslang.dll` / `wt_glsl_to_spirv` / `wt_spirv_free`)
-- **Build tool**: e.g. `tools/<slug>build` / `<slug>build` (replaces `tools/wtbuild` / `wtbuild`)
-- **Symbol & environment prefixes**: e.g. `<PREFIX>_*` and `<prefix>_*` (replaces `WT_*`, `WTBUILD_*`, `wt_host_main`, `WTPS`)
+- **Display name**: e.g. `Storybook` (replaces `Affogato`)
+- **Slug / app id**: e.g. `storybook` (replaces `affogato`)
+- **Launcher executable & macOS bundle**: e.g. `storybook-launcher`, `Storybook.app` (replaces `affogato-launcher`, `Affogato.app`)
+- **Shared runtime library**: e.g. `libstorybook.so` / `libstorybook.dylib` (replaces `libaffogato.so` / `libaffogato.dylib`)
+- **Game executable**: e.g. `storybook-game` / `storybook-game.exe` (replaces `affogato-game` / `affogato-game.exe`)
+- **Shader compiler shim**: e.g. `libstorybook_glslang.so` / `storybook_glslang.dll` / `libstorybook_glslang.dylib` and exports `<prefix>_glsl_to_spirv` / `<prefix>_spirv_free` (replaces `libag_glslang.*` / `ag_glslang.dll` / `ag_glsl_to_spirv` / `ag_spirv_free`)
+- **Build tool**: e.g. `tools/<slug>build` / `<slug>build` (replaces `tools/agbuild` / `agbuild`)
+- **Symbol & environment prefixes**: e.g. `<PREFIX>_*` and `<prefix>_*` (replaces `AG_*`, `AGBUILD_*`, `ag_host_main`, `AGPS`)
 
 ### Required Rename Inventory
 
 1. **Game folder & build wiring**
    - Rename `games/standin/` to `games/<slug>/`.
-   - Update `#[path = ...]` in `tools/<slug>build/src/main.rs` and `NAME` in `games/<slug>/<slug>build/mod.rs` (or `wtbuild/mod.rs` renamed consistently).
+   - Update `#[path = ...]` in `tools/<slug>build/src/main.rs` and `NAME` in `games/<slug>/<slug>build/mod.rs`.
 2. **Build tool & CI**
-   - Rename `tools/wtbuild/` (`Cargo.toml`, `Cargo.lock`, `README.md`) and update all emitted filenames, env vars, and error/log messages in `src/target.rs`, `src/link.rs`, `src/setup.rs`, `src/smoke.rs`, `src/compile.rs`, `src/lprof.rs`, `src/golden.rs`, etc.
+   - Rename `tools/agbuild/` (`Cargo.toml`, `Cargo.lock`, `README.md`) and update all emitted filenames, env vars, and error/log messages in `src/target.rs`, `src/link.rs`, `src/setup.rs`, `src/smoke.rs`, `src/compile.rs`, `src/lprof.rs`, `src/golden.rs`, etc.
    - Update `tools/lifter-check/src/main.rs` and `.gitattributes`.
-   - Rename `.github/workflows/wtbuild.yml` and update both workflows (`.github/workflows/release.yml`, build/test workflow) for the new tool, library, executable, and archive names.
+   - Rename `.github/workflows/agbuild.yml` and update both workflows (`.github/workflows/release.yml`, build/test workflow) for the new tool, library, executable, and archive names.
    - Re-run tests and re-bless golden outputs (`<BUILDTOOL>_BLESS=1 cargo test --release`) once output strings change.
 3. **Runtime binaries, libraries, symbols, and metadata**
-   - `runtime/wt_main.c` -> `runtime/<prefix>_main.c` and `runtime/wt_tables.c` -> `runtime/<prefix>_tables.c` (and update `TABLE_SOURCES` / link rules).
-   - `runtime/win32/witch-time-game.rc` -> `runtime/win32/<slug>-game.rc`.
-   - Rename `wt_host_main` in `runtime/boot.c`, `runtime/<prefix>_main.c`, and `launcher/src/game_host.cpp`.
+   - `runtime/ag_main.c` -> `runtime/<prefix>_main.c` and `runtime/ag_tables.c` -> `runtime/<prefix>_tables.c` (and update `TABLE_SOURCES` / link rules).
+   - `runtime/win32/affogato-game.rc` -> `runtime/win32/<slug>-game.rc`.
+   - Rename `ag_host_main` in `runtime/boot.c`, `runtime/<prefix>_main.c`, and `launcher/src/game_host.cpp`.
    - Update `prctl(PR_SET_NAME, ...)` and `SDL_SetAppMetadata(...)` in `runtime/boot.c`.
-   - Update Win32 window class (`witchtime_window`), default window title (`"Witch Time"`), executable visibility check (`witch-time-game.exe`), and SDL global window property (`"witchtime.window"`) in `runtime/display.c` and `launcher/src/game_host.cpp`.
+   - Update Win32 window class (`affogato_window`), default window title (`"Affogato"`), executable visibility check (`affogato-game.exe`), and SDL global window property (`"affogato.window"`) in `runtime/display.c` and `launcher/src/game_host.cpp`.
    - Update Vulkan `app.pApplicationName` in `runtime/nvn_vk.c`.
-   - Update `wt_glslang.dll` / `libwt_glslang.*` and `wt_glsl_to_spirv` / `wt_spirv_free` in `runtime/vk_glslang_shim.c`, `runtime/nvn_vk_m4.c`, `runtime/plat_posix.c`, and the build tool's `link.rs`.
-   - Update the program-switch file magic (`"WTPS"`) and env vars (`WT_PROGRAM_SWITCH`, `WT_USERDATA`, `WT_PROGRAM`) in `runtime/b3_imports.c` and `launcher/src/game_host.cpp`.
-   - Rename all `WT_*` environment variables across `runtime/`, `launcher/`, `tools/`, `config/`, and `tests/`.
+   - Update `ag_glslang.dll` / `libag_glslang.*` and `ag_glsl_to_spirv` / `ag_spirv_free` in `runtime/vk_glslang_shim.c`, `runtime/nvn_vk_m4.c`, `runtime/plat_posix.c`, and the build tool's `link.rs`.
+   - Update the program-switch file magic (`"AGPS"`) and env vars (`AG_PROGRAM_SWITCH`, `AG_USERDATA`, `AG_PROGRAM`) in `runtime/b3_imports.c` and `launcher/src/game_host.cpp`.
+   - Rename all `AG_*` environment variables across `runtime/`, `launcher/`, `tools/`, `config/`, and `tests/`.
 4. **Launcher identity & host integration**
-   - Set `APP_NAME`, `APP_ID`, `UPDATE_REPO`, `LAUNCHER_NAME`, `GAME_EXE`, and the executable suffix macro (`WT_EXE`) in `launcher/src/platform.h`.
-   - Update `launcher/CMakeLists.txt` (`WT_VERSION`, `WT_ORIGIN`, `Recomp.app`, executable target name) and `launcher/macos/Info.plist.in`.
-   - Update `launcher/src/game_host.cpp` & `launcher/src/game_host.h` (runtime `.so` name, executable name, log file `build/run/<slug>-game.log`, SDL property name, `wt_host_main`).
-   - Update `launcher/src/config.cpp`, `launcher/src/config.h`, `launcher/src/update.cpp`, `launcher/src/app.cpp`, and `launcher/ui/launcher.rml` (`data-model="wt"` -> project model name).
+   - Set `APP_NAME`, `APP_ID`, `UPDATE_REPO`, `LAUNCHER_NAME`, `GAME_EXE`, and the executable suffix macro (`AG_EXE`) in `launcher/src/platform.h`.
+   - Update `launcher/CMakeLists.txt` (`AG_VERSION`, `AG_ORIGIN`, `Affogato.app`, executable target name) and `launcher/macos/Info.plist.in`.
+   - Update `launcher/src/game_host.cpp` & `launcher/src/game_host.h` (runtime `.so` name, executable name, log file `build/run/<slug>-game.log`, SDL property name, `ag_host_main`).
+   - Update `launcher/src/config.cpp`, `launcher/src/config.h`, `launcher/src/update.cpp`, `launcher/src/app.cpp`, and `launcher/ui/launcher.rml` (`data-model="ag"` -> project model name).
 5. **Config files, docs, and final audit**
    - Update `config/graphics.ini`, `config/controllers.ini`, `README.md`, `launcher/README.md`, and `tools/<slug>build/README.md`.
-   - Run a case-insensitive repo-wide search (`git grep -i "witch\|wtbuild\|wt_\|WT_"`) to confirm no stale Witch Time / `WT` references remain in code, build scripts, or user-facing strings (keep historical attribution in `NOTICE.md`, `LICENSE`, and `runtime/UPSTREAM.md` intact).
+   - Run a case-insensitive repo-wide search (`git grep -i "affogato\|agbuild\|ag_\|AG_"`) to confirm no stale template references remain in code, build scripts, or user-facing strings (keep historical attribution in `NOTICE.md`, `LICENSE`, and `runtime/UPSTREAM.md` intact).
 
 ---
 
-## 2. Launcher & Settings Module: Temporary — UI Redesign Required
+## 2. Launcher & Settings Module: Generic Template — Game-Matched UI Redesign Required
 
-The inherited Launcher (`launcher/`) and in-game PC Settings overlay (`runtime/pcmenu.c`, `runtime/nvn_vk_pcmenu.c`) carry Witch Time's clockwork/runic styling, fonts, artwork, and build estimates.
+Affogato ships a clean generic dark-slate Launcher (`launcher/`) and matching in-game PC Settings drawer (`runtime/pcmenu.c`, `runtime/nvn_vk_pcmenu.c`).
 
-- **Mark as Temporary immediately**:
-  - Label both the Launcher and the PC Settings module as **Temporary (UI redesign required)** in the project's `README.md`, `launcher/README.md`, and tracking/status docs until redesigned.
+- **Mark as Temporary in derived projects**:
+  - Label both the Launcher and the PC Settings module as **Temporary (UI redesign required)** in the derived project's `README.md`, `launcher/README.md`, and tracking/status docs until themed for the target game.
 - **Redesign to match the target game**:
-  - Replace all Witch Time visual assets (`launcher/ui/img/wheel-*.bmp`, `hand-*.bmp`, `stripe.bmp`, `icon.png`, `launcher/win32/launcher.ico`, `runtime/art/*.bmp`) and adjust typography (`launcher/ui/fonts/`, `runtime/third_party/*-pcmenu.ttf`) to fit the target game's art direction.
-  - Redesign `launcher/ui/launcher.rml`, `launcher/ui/launcher.rcss`, `launcher/src/ui_render.cpp`, and the matching in-game overlay in `runtime/pcmenu.c` so the color palette, layout, animations, sound cues, build-time/disk-space estimates, and iconography feel native to the target game.
-  - Use the vendored `.claude/skills/better-design` skill when planning or executing the UI redesign.
+  - Replace the generic icons (`launcher/ui/img/icon.png`, `launcher/win32/launcher.ico`) and adjust typography (`launcher/ui/fonts/`, `runtime/third_party/*-pcmenu.ttf`) to fit the target game's art direction.
+  - Customize `launcher/ui/launcher.rml`, `launcher/ui/launcher.rcss`, `launcher/src/ui_render.cpp`, and the matching in-game overlay in `runtime/pcmenu.c` so the color palette, layout, animations, sound cues, build-time/disk-space estimates, and iconography feel native to the target game.
   - Keep the Launcher Settings screen (`launcher/src/app.cpp`) and in-game PC Settings panel (`runtime/pcmenu.c`) synchronized so both expose the project's full feature set (UW, arbitrary FPS, HDR, and controls/remapping).
 
 ---
@@ -100,7 +102,7 @@ Every project built on Affogato must implement full Ultrawide and Arbitrary FPS 
 Every project must ship full input remapping and dynamic in-game button prompt switching.
 
 ### Keyboard, Mouse & Controller Remapping
-- Replace the default Bayonetta 3 keyboard/mouse bindings and comments in `config/controllers.ini` and `runtime/nnpad_sdl.c` (`g_kb_default`) with sensible PC defaults for the target game's actual actions.
+- Replace the template keyboard/mouse bindings and comments in `config/controllers.ini` and `runtime/nnpad_sdl.c` (`g_kb_default`) with sensible PC defaults for the target game's actual actions.
 - Support remapping every game action for **keyboard & mouse** (`[keyboard]`, dual bindings, mouse buttons, mouse camera sensitivity/inversion) and **controllers** (`[device <GUID>]` mappings, `layout = auto | positional | labels`, `swap_confirm`, `deadzone`, `outer_zone`, `trigger_threshold`, `rumble`).
 - Provide **UI-based remapping** in the Launcher Controls settings tab (`launcher/src/app.cpp`, `launcher/ui/launcher.rml`) and/or the in-game PC Settings panel (`runtime/pcmenu.c`) that writes back to `config/controllers.ini` and reloads live (in addition to `--pad-map` and manual INI editing).
 
@@ -118,7 +120,7 @@ Every project must ship full input remapping and dynamic in-game button prompt s
 Every project must ship working end-to-end HDR output on Vulkan (Windows HDR and Linux Wayland HDR):
 
 - Keep and wire the full HDR configuration pipeline (`config/graphics.ini`: `hdr`, `hdr_format` [`hdr10` | `scrgb`], `hdr_paper_white`, `hdr_peak`, `hdr_gamma` [`2.2` | `srgb`]) in `runtime/gfx_options.c`, `runtime/nvn_vk.c`, and `runtime/nvn_vk_draw.c`.
-- Identify the target game's tonemap / post-process fragment shader(s) and replace the template's Witch Time shader hashes in `runtime/nvn_vk_m4.c` (`stage_fx`, `stage_hdr`, `hdr_stage_text`) and target format checks in `runtime/nvn_vk_draw.c` (`g_hdr`, `hdr_var`) so that:
+- Identify the target game's tonemap / post-process fragment shader(s) and replace the template's shader hashes in `runtime/nvn_vk_m4.c` (`stage_fx`, `stage_hdr`, `hdr_stage_text`) and target format checks in `runtime/nvn_vk_draw.c` (`g_hdr`, `hdr_var`) so that:
   - Scene highlights extend above paper white up to `hdr_peak` (preserving the game's tone curve in the SDR range).
   - Menus, HUD, movies, and the PC Settings overlay stay cleanly at `hdr_paper_white`.
 - Verify HDR controls (`hdr`, `hdr_paper_white`, `hdr_peak`, and `hdr_format` / `hdr_gamma` as needed) are exposed and live-updating in both `runtime/pcmenu.c` and `launcher/src/app.cpp`.

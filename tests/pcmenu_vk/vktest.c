@@ -88,7 +88,7 @@ static void cmd_begin(void) { VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_C
 static void cmd_run(void) { VKC(vkEndCommandBuffer(R.cmd)); VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1; si.pCommandBuffers = &R.cmd; VKC(vkQueueSubmit(V.queue, 1, &si, NULL)); VKC(vkQueueWaitIdle(V.queue)); }
 int main(int argc, char **argv) {
     int W = argc > 1 ? atoi(argv[1]) : 1280, H = argc > 2 ? atoi(argv[2]) : 720, which = argc > 3 ? atoi(argv[3]) : 1, anim = argc > 4 ? atoi(argv[4]) : 0;
-    D.use_rp = getenv("WT_VK_RENDERPASS") && atoi(getenv("WT_VK_RENDERPASS"));
+    D.use_rp = getenv("AG_VK_RENDERPASS") && atoi(getenv("AG_VK_RENDERPASS"));
     g_sc_src = 1;                                  /* the target can be read: the opening and the closing play over it */
     VkApplicationInfo ap = {VK_STRUCTURE_TYPE_APPLICATION_INFO}; ap.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ii = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ii.pApplicationInfo = &ap;
@@ -145,8 +145,10 @@ int main(int argc, char **argv) {
     /* compare */
     long bad = 0, worst = 0; double sum = 0; uint8_t *diff = calloc((size_t)W * H, 4);
     float sc = (float)W / 1280 < (float)H / 720 ? (float)W / 1280 : (float)H / 720; if (sc < 0.45f) sc = 0.45f;      /* (scale_of) */
+    float dw = 640 * sc; if (dw > W - 40 * sc) dw = W - 40 * sc; if (dw < W * 0.48f) dw = W * 0.48f;
+    float edge = (float)W - dw; if (edge < 0) edge = 0;
     for (long i = 0; i < (long)W * H; i++) {
-        if (which == 1 && (i % W) < 360 * sc + (i / W) * 0.4040f + 1) continue;      /* left of the panel's edge the game shows: the CPU fallback's flat indigo is not compared */
+        if (which == 1 && (i % W) < edge + 1) continue;      /* left of the drawer's edge the game shows: the CPU fallback's matte is not compared */
         int d = 0; for (int k = 0; k < 3; k++) { int e = abs(cpu[i * 4 + k] - gpu[i * 4 + k]); if (e > d) d = e; } sum += d; if (d > worst) worst = d; if (d > 16) bad++; diff[i * 4] = diff[i * 4 + 1] = diff[i * 4 + 2] = d > 255 ? 255 : d * 4 > 255 ? 255 : d * 4;
     }
     printf("%dx%d screen %d: %d sprites; worst channel difference %ld, mean %.3f, pixels over 16: %ld of %ld (%.3f%%)\n", W, H, which, nspr, worst, sum / ((double)W * H), bad, (long)W * H, 100.0 * bad / ((double)W * H));
