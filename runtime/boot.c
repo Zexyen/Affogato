@@ -195,9 +195,16 @@ static size_t main_stack_size_from_npdm(void) {
     char *cut = sl > bs ? sl : bs;
     snprintf(cut ? cut + 1 : path, sizeof path - (size_t)((cut ? cut + 1 : path) - path), "main.npdm");
     FILE *f = fopen(path, "rb");
-    unsigned char h[0x20];
+    unsigned char h[0x80];
     if (!f || fread(h, 1, sizeof h, f) != sizeof h || memcmp(h, "META", 4)) {
         fprintf(stderr, "missing input: %s (the program's meta data: main thread stack size)\n", path); exit(7);
+    }
+    uint32_t aci0_off; memcpy(&aci0_off, h + 0x70, 4);
+    unsigned char aci0[0x20];
+    if (aci0_off >= 0x80 && !fseek(f, (long)aci0_off, SEEK_SET) && fread(aci0, 1, sizeof aci0, f) == sizeof aci0 && !memcmp(aci0, "ACI0", 4)) {
+        uint64_t pid; memcpy(&pid, aci0 + 0x10, 8);
+        void fs_set_program_id(uint64_t id);
+        fs_set_program_id(pid);
     }
     fclose(f);
     uint32_t size; memcpy(&size, h + 0x1c, 4);
