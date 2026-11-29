@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Affogato
+Comment=A Nintendo Switch game, recompiled for PC from your own dump
+Exec=affogato-launcher
+Icon=affogato-launcher
+Categories=Game;
+Terminal=false
