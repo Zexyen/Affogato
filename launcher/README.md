@@ -1,5 +1,7 @@
 # The launcher
 
+> **Temporary UI — Redesign Required:** The launcher UI (`launcher/ui/`, `launcher/win32/launcher.ico`) and matching in-game PC Settings panel (`runtime/pcmenu.c`, `runtime/art/`) are **temporary** placeholders inherited from Witch Time (including its clockwork/runic art, fonts, and build estimates). Any project created from Affogato must keep them marked as Temporary until redesigned to match the target game's visual identity and feature set (see [`AGENTS.md`](../AGENTS.md)).
+
 One window for setting up, building and playing: it checks your dump, runs the build with live progress, lists mods,
 edits `config/graphics.ini`, and then starts the game in the same window. C++17, SDL3 and
 [RmlUi](https://github.com/mikke89/RmlUi) on SDL's GPU API. Linux and Windows; on macOS it builds (Homebrew's `sdl3`
