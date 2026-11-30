@@ -230,7 +230,7 @@
 			<img class="gl" data-attr-src="glyph_tab_r" data-event-click="tab(tab + 1)"/>
 		</div>
 		<div class="card settings-card">
-			<div data-for="s, i : settings" class="srow setting autofocus" data-attr-index="s.index" data-style-nav-up="i == 0 ? 'none' : 'vertical'">
+			<div data-for="s, i : settings" class="srow setting autofocus" data-class-off="s.off" data-attr-index="s.index" data-style-nav-up="i == 0 ? 'none' : 'vertical'">
 				<div class="k">
 					<div class="s-name">{{ s.name }}</div>
 					<div class="note">{{ s.note }}</div>
@@ -263,7 +263,7 @@
 			</div>
 		</div>
 	</div>
-	<div class="band">Changes are saved automatically.</div>
+	<div class="band"></div>
 	<div class="foot">
 		<div class="grow"></div>
 		<div class="hint" key="e"><img class="gl" key="q" data-attr-src="glyph_tab_l"/><img class="gl" data-attr-src="glyph_tab_r"/><span>Section</span></div>
