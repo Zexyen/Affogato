@@ -277,7 +277,7 @@ static void menu_init(void) {                              /* the first opening:
             else snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         }
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale")) ? 2 : 0;
+        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
     controls_sync();
     if (!row_on(g_sel)) page_go();
@@ -644,6 +644,7 @@ static void draw_panel_words(int W, int H, float s) {
     if (g_cap >= 0) { snprintf(st_txt, sizeof st_txt, "Waiting for input... (Esc cancels)"); sc = C_ACCENT_HI; }
     else if (g_status[0]) { snprintf(st_txt, sizeof st_txt, "%s", g_status); sc = C_ACCENT_HI; }
     else if (g_lock_why[g_sel] == 1) { snprintf(st_txt, sizeof st_txt, "Set by environment variable %s", k_rows[g_sel].env); }
+    else if (g_lock_why[g_sel] == 3) { snprintf(st_txt, sizeof st_txt, "Borderless and fullscreen use the monitor's size"); }
     else if (g_lock_why[g_sel] == 2) { snprintf(st_txt, sizeof st_txt, "Set by profile = low in graphics.ini"); }
     else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "Saved; applies %s", k_rows[g_sel].apply == A_SCALE ? "when this panel closes" : "at the next start"); sc = C_TEXT; dot = 1; }
     else if (g_cur[g_sel] != g_start[g_sel]) { snprintf(st_txt, sizeof st_txt, "Applied and saved"); sc = C_ACCENT_HI; }
@@ -848,7 +849,9 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     switch (r->apply) {
     case A_CUT: game_cutscene_fps = atoi(r->val[k]) == 60 ? 60 : 30; break;
     case A_VSYNC: display_vsync_apply(); add_work(2); break;
-    case A_WINDOW: case A_SIZE: if (!display_window_apply()) g_nowin = 1; break;
+    case A_WINDOW: if (g_lock_why[i + 1] != 1) g_lock_why[i + 1] = k ? 3 : 0;      /* the size row below: borderless and fullscreen take the monitor's */
+        /* fallthrough */
+    case A_SIZE: if (!display_window_apply()) g_nowin = 1; break;
     case A_SCALE: if (!g_open) add_work(4); break;         /* (the panel: when it closes) */
     default: break;
     }

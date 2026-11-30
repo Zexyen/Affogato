@@ -33,7 +33,7 @@ struct SlowSystem : SystemInterface_SDL
 struct CheckRow { Rml::String text, right, state; };
 struct StepRow { Rml::String num, name, note, right, state; };
 struct ModRow { Rml::String name, note, kind; bool on = true; };
-struct SettingRow { Rml::String name, note, value; int index = 0; Rml::String bump = "none"; };   // index: the row in setting_defs(); bump: the value's nudge animation after a change
+struct SettingRow { Rml::String name, note, value; int index = 0; Rml::String bump = "none"; bool off = false; };   // index: the row in setting_defs(); bump: the value's nudge animation after a change
 struct MenuRow { Rml::String label, tag; std::string action; bool dim = false; };   // a bar of the title's staircase
 
 class App {

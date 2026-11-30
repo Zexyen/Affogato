@@ -520,6 +520,7 @@ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; h
 	background-color: #252b3a;
 	border-bottom-color: #d99a4e;
 }
+.srow.off { opacity: 0.45; }   /* a row that does nothing now: the window's size when it is not windowed */
 .srow .k { flex: 1; display: flex; flex-direction: column; gap: 2dp; }
 .srow .s-name { font-size: 17dp; font-weight: 600; color: #f0f3f8; }
 .srow .k .note { font-size: 13dp; color: #8c96a9; line-height: 16dp; }
