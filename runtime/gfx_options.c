@@ -85,6 +85,13 @@ static const char *const k_default_ini =
 ";   for about two minutes once, while the shaders are translated for it.\r\n"
 "resolution_scale = 1.0\r\n"
 "\r\n"
+"; ray_tracing = off | path_tracing | hybrid      (Vulkan; experimental; applies at the next start)\r\n"
+";   Hardware ray tracing (requires a Vulkan ray-query GPU and per-game hooks in games/<game>/runtime/nvn_vk_game_rt.h).\r\n"
+";   path_tracing: ray-traced direct light, bounce global illumination and reflections.\r\n"
+";   hybrid: ray-traced ambient occlusion, shadows, bounce global illumination and reflections over the game's lighting.\r\n"
+";   Press F6 while running to cycle modes live. The environment variable AG_RAY_TRACING overrides this key.\r\n"
+"ray_tracing = off\r\n"
+"\r\n"
 "; shader_wait = hold | skip      (Vulkan)\r\n"
 ";   What happens when a draw needs a shader or pipeline that is not ready yet (mostly the first time something is shown\r\n"
 ";   on this PC). hold: the frame waits for it (a late frame, a correct picture). skip: in and around a fight the draw is\r\n"
@@ -226,6 +233,7 @@ static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOption
     for (int i = 1; i < 6; i++) if (!_stricmp(v, k[i])) return i;
     return 0;
 }
+static int ray_tracing_of(const char *v) { return !_stricmp(v, "path_tracing") || !_stricmp(v, "pt") || !_stricmp(v, "on") || !strcmp(v, "1") ? 1 : !_stricmp(v, "hybrid") || !strcmp(v, "2") ? 2 : 0; }      /* [affogato] GfxOptions.ray_tracing */
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     (void)once; (void)ctx;
     GfxOptions *o = arg ? (GfxOptions *)arg : &g_opt;      /* [witchtime] arg: gfx_option_set reads the file again into a copy */
@@ -259,6 +267,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "gpu")) { if (_stricmp(val, "auto")) snprintf(o->gpu, sizeof o->gpu, "%s", val); }
         else if (!_stricmp(key, "console_mode")) o->handheld = !_stricmp(val, "handheld");
         else if (!_stricmp(key, "resolution_scale")) { float v = (float)atof(val); if (v > 0) o->scale = v; }
+        else if (!_stricmp(key, "ray_tracing")) o->ray_tracing = ray_tracing_of(val);      /* [affogato] experimental hardware ray tracing */
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias")) { }      /* [witchtime] keys of older files: not used any more */
         else if (!_stricmp(key, "frame_time_overlay")) o->overlay = !_stricmp(val, "on") || !strcmp(val, "1");
         else if (!_stricmp(key, "profile")) o->profile = !_stricmp(val, "low");
@@ -288,6 +297,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         if (e && e[0]) { int v = atoi(e); o->frame_rate = v < 60 ? 60 : v > 960 ? 960 : v; }
     }
     if (getenv("AG_UPSCALER")) o->upscaler = upscaler_of(getenv("AG_UPSCALER"));      /* [witchtime] issue 118 */
+    if (getenv("AG_RAY_TRACING")) o->ray_tracing = ray_tracing_of(getenv("AG_RAY_TRACING"));      /* [affogato] env overrides graphics.ini */
     {   /* [witchtime] the mip bias: -1, or AG_TEXTURE_LOD_BIAS (-3 .. 3) */
         const char *e = getenv("AG_TEXTURE_LOD_BIAS");
         if (e) o->texture_lod_bias = (float)atof(e);
@@ -330,13 +340,14 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     }
     if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */
         o->scale = GFX_LOW_SCALE; o->aniso = 0; o->texture_lod_bias = 0.0f; o->present = 0;
+        if (!getenv("AG_RAY_TRACING")) o->ray_tracing = 0;
     }
     printf("graphics profile: %s\n", o->profile == 1 ? "low (weak or integrated GPU): resolution_scale=" GFX_LOW_SCALE_TEXT ", the game's own texture filtering, vsync=clock; these keys of the file are not used"
                                                      : "custom (every key of graphics.ini as written; 'profile = low' is the set for a weak or integrated GPU)");
-    static const char *const k_win[3] = {"windowed", "borderless", "fullscreen"}, *const k_vs[6] = {"clock", "on", "off", "mailbox", "display", "auto"};
-    printf("graphics options: %s (%s): renderer=%s window=%s %dx%d vsync=%s gpu=%s console_mode=%s resolution_scale=%.2f anisotropic_filtering=%d frame_time_overlay=%s aspect=%s%s\n", o->path,
+    static const char *const k_win[3] = {"windowed", "borderless", "fullscreen"}, *const k_vs[6] = {"clock", "on", "off", "mailbox", "display", "auto"}, *const k_rt[3] = {"off", "path_tracing", "hybrid"};
+    printf("graphics options: %s (%s): renderer=%s window=%s %dx%d vsync=%s gpu=%s console_mode=%s resolution_scale=%.2f ray_tracing=%s anisotropic_filtering=%d frame_time_overlay=%s aspect=%s%s\n", o->path,
            written ? "written with the defaults" : f ? "read" : "NOT readable, defaults used", o->renderer ? "opengl" : "vulkan", k_win[o->window_mode], o->width, o->height, k_vs[o->present],
-           o->gpu[0] ? o->gpu : "auto", o->handheld ? "handheld" : "docked", o->scale, o->aniso, o->overlay ? "on" : "off", o->aspect_stretch ? "stretch" : "keep", unknown ? " (lines with an unknown key were ignored)" : "");
+           o->gpu[0] ? o->gpu : "auto", o->handheld ? "handheld" : "docked", o->scale, k_rt[o->ray_tracing], o->aniso, o->overlay ? "on" : "off", o->aspect_stretch ? "stretch" : "keep", unknown ? " (lines with an unknown key were ignored)" : "");
     {   char pw[16]; static const char *const k_hdr[3] = {"auto", "off", "on"};      /* [Recomps#1] finding 147 */
         if (o->hdr_paper_white > 0) snprintf(pw, sizeof pw, "%.0f", o->hdr_paper_white); else snprintf(pw, sizeof pw, "auto");
         printf("graphics options: hdr=%s hdr_format=%s hdr_paper_white=%s hdr_gamma=%s hdr_peak=%.0f (0 = auto)\n", k_hdr[o->hdr], o->hdr_scrgb ? "scrgb" : "hdr10", pw, o->hdr_srgb ? "srgb" : "2.2", o->hdr_peak); }

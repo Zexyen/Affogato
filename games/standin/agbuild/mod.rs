@@ -13,7 +13,15 @@ pub const NAME: &str = "standin";
 pub const RUNTIME_SOURCES: &[&str] = &["prompts.c"];
 
 /// data the game library exports to the runtime besides the tables every game has (../runtime/game_shim_eh.c)
-pub const EXPORTS: &[&str] = &["game_fsr_w", "game_fsr_h", "game_fsr_phases", "game_mv_pairs", "game_cutscene_fps"];
+pub const EXPORTS: &[&str] = &[
+    "game_fsr_w",
+    "game_fsr_h",
+    "game_fsr_phases",
+    "game_mv_pairs",
+    "game_cam_ring",
+    "game_cam_seq",
+    "game_cutscene_fps",
+];
 
 // ---- the one version this port handles
 pub const DISPLAY_NAME: &str = "Stand-in";

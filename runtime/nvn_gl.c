@@ -5015,8 +5015,9 @@ void nvn_front_racechk(const uint64_t *handles, int count, int phase) {      /* 
 
 /* ---- queue and window */
 static void l1_pipe_after_submit(void); static int l1_pipe_wait(void);
+__declspec(dllimport) extern volatile uint64_t game_cam_seq;
 static void queue_submit(Ctx *c) {                      /* (queue, count, handles) */
-    SubmitJob j = {(int)A1, P(A2)};
+    SubmitJob j = {(int)A1, P(A2), game_cam_seq};
     L1T("SUBMIT %d lists: %llx %llx %llx %llx", (int)A1, A2 && A1 > 0 ? (unsigned long long)rd64(A2) : 0ull, A2 && A1 > 1 ? (unsigned long long)rd64(A2 + 8) : 0ull, A2 && A1 > 2 ? (unsigned long long)rd64(A2 + 16) : 0ull, A2 && A1 > 3 ? (unsigned long long)rd64(A2 + 24) : 0ull);
     { void display_l1_submit(void); display_l1_submit(); }      /* L1: submits between the game's wait for the window texture and its present */
     if (j.count > 0 && A2 && racechk_env()) racechk_submit(j.handles, j.count);

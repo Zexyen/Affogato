@@ -197,6 +197,25 @@ int main(int argc, char **argv) {
     panel(dir, "pcmenu_3840x2160", 3840, 2160);
     g_sel = vsr; g_ver++;
     panel(dir, "pcmenu_1920x1080", 1920, 1080);
+    {   /* ray_tracing: Off / Path tracing / Hybrid, labeled Experimental, glyphs in embedded font subsets, requires restart */
+        int rtr = row_of("ray_tracing");
+        assert(rtr >= 0 && row_count(rtr) == 3 && k_rows[rtr].apply == A_RESTART && k_rows[rtr].page == 0);
+        assert(strstr(k_rows[rtr].label, "Experimental") != NULL);
+        for (const char *c = k_rows[rtr].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
+        for (int k = 0; k < row_count(rtr); k++)
+            for (const char *c = k_rows[rtr].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
+        for (const char *c = k_rows[rtr].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        assert(g_cur[rtr] == 0 && !gfx_options()->ray_tracing && !row_restart(rtr));
+        change(rtr, 1, 0);
+        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "path_tracing") && row_restart(rtr));
+        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "path_tracing"));
+        change(rtr, 1, 0);
+        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "hybrid") && row_restart(rtr));
+        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "hybrid"));
+        set_value(rtr, 0);
+        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "off") && !row_restart(rtr));
+        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "off"));
+    }
     /* Quit to desktop (issues 212, 277): the first press asks, a move away forgets it, the second press quits; left / right do nothing */
     int quit = row_of("quit");
     assert(quit >= 0 && row_on(quit) && !strcmp(val_name(quit), "Quit"));
@@ -249,6 +268,14 @@ int main(int argc, char **argv) {
     assert(pcmenu_gate(1, 1u << 10) == 1);                 /* player 1's release does not free player 2 */
     assert(pcmenu_gate(1, 0) == 0 && pcmenu_gate(1, 1u << 10) == 0);      /* let go, then a new press reaches the game */
     assert(pcmenu_gate(0, 1u << 0) == 0);
+    {   /* debug list overlay (kind 2, used by nvn_vk_rt.c F7 light editor) */
+        static const char *const rows[] = {"1 point  0.0 1.0 2.0   colour 2.00 1.70 1.30   reach 10"};
+        int r[4]; unsigned gen = 0;
+        pcmenu_debug_list("Light editor: room1", rows, 1, 0, "F7 save");
+        assert(pcmenu_kind() == 2 && pcmenu_visible() && pcmenu_panel_size(1280, 720, r, &gen) && r[2] > 0 && r[3] > 0);
+        pcmenu_debug_list("", NULL, -1, 0, NULL);
+        assert(pcmenu_kind() == 0 && !pcmenu_visible());
+    }
     /* a new version over a player's file: its comments and keys, the player's values and keys, the old file kept */
     char old[320], bak[330];
     snprintf(old, sizeof old, "%s/graphics_old.ini", dir); snprintf(bak, sizeof bak, "%s.bak", old);

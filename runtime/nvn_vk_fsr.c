@@ -15,6 +15,8 @@
 
 #include "mv_match.h"                              /* motion vectors, step 2: last frame's object constants */
 __declspec(dllimport) extern volatile int game_fsr_w, game_fsr_h, game_fsr_phases;      /* game_shim_eh.c h_cam_upload: the jitter's pixel size (0 = none) and its phase count */
+typedef struct { float m[64]; } GameCam;
+__declspec(dllimport) extern GameCam game_cam_ring[16];      /* game_shim_eh.c: per-submission main 3D camera matrices (column-vector row-major) */
 
 /* AMD's Fsr3UpscalerConstants (ffx_fsr3upscaler_private.h), the std140 block cbFSR3Upscaler */
 typedef struct {
@@ -223,6 +225,7 @@ static struct {
 static int fsr_want(void) { rs_scale(); return g_rs_mode >= 1 && F.ok >= 0; }      /* the mode as latched with the scales (rs_scale) */
 /* the scene's scale is the picture's / this (AMD's ratios); 1 where FSR cannot run, so the scene is never left small without it */
 static const char *fsr_unable(void);
+static void rt_present(void); static void rt_shutdown(void);      /* nvn_vk_rt.c (AG_RAY_TRACING=1) */
 static float fsr_ratio(int mode) {
     static const float k[6] = {1.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
     if (mode < 2 || mode > 5 || F.ok < 0) return 1.0f;      /* (FSR failing after this was latched: fsr_run applies the scales again) */
@@ -678,21 +681,39 @@ static int fsr_reads(VStage *fs, Tex *want) {      /* the fragment stage samples
     }
     return 0;
 }
+static int fsr_reads_vt(VStage *fs, Tex *want_t, VTex *want_vt) {      /* the fragment stage samples this texture (or an alias sharing its VTex) at some unit */
+    for (int i = 0; fs && i < fs->nsmp; i++) {
+        Tex *t = NULL; View view; SamplerParams sp;
+        if (fs->smp[i].unit < 32 && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) && t && !t->dead)
+            if (t == want_t || (want_vt && t->vk == want_vt)) return 1;
+    }
+    return 0;
+}
 
 /* nvn_vk_draw.c draw_prepare, before its textures: notes the scene's draws (depth and camera), runs FSR at the first draw that
  * reads the finished scene (the first bloom downsample, or the tonemap) */
 static void fsr_draw(VStage *fs) {
     if (!fsr_want()) return;
+    if (R.cam_seq && F.cam_frame != F.frame) {      /* [affogato] camera latched per submission from game_cam_ring */
+        GameCam cam = game_cam_ring[R.cam_seq & 15u];
+        if (cam.m[28] == 0.0f && cam.m[29] == 0.0f && cam.m[30] < -0.5f && cam.m[31] == 0.0f) {
+            memcpy(F.c3, cam.m, sizeof F.c3);
+            F.cam_frame = F.frame;
+            F.cam_jit = cam.m[22] != 0.0f;
+        }
+    }
     Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex;
     if (c && d && !c->dead && !d->dead && c->vk && d->vk && c->b.width == d->b.width && c->b.height == d->b.height && c->b.width >= 640 && !wintex_is(c)) {
         VTex *vc = c->vk, *vd = d->vk;
         if (fsr_hdr(vc) && (vd->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && vc->samples == 1 && vd->samples == 1) {      /* a draw of the scene (opaque or transparent) */
-            const Range *u = &R.ubo[0][0];
             F.depth = d; F.depth_frame = F.frame;
-            if (u->addr && u->size >= 64 * 4) {
-                const float *q = (const float *)P(u->addr);
-                int jit = q[22] != 0.0f;      /* a perspective camera (projection row 3 = 0, 0, -1, 0); a jittered one wins over another in the frame */
-                if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f && (F.cam_frame != F.frame || jit || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jit; }
+            if (!R.cam_seq) {
+                const Range *u = &R.ubo[0][0];
+                if (u->addr && u->size >= 64 * 4) {
+                    const float *q = (const float *)P(u->addr);
+                    int jit = q[22] != 0.0f;      /* a perspective camera (projection row 3 = 0, 0, -1, 0); a jittered one wins over another in the frame */
+                    if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f && (F.cam_frame != F.frame || jit || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jit; }
+                }
             }
             return;
         }
@@ -1017,6 +1038,7 @@ static void fsr_mv_dump(Tex *depth, VTex *vd, int w, int h) {
 static void fsr_mv_streams(int from_cb, VStage *vs) { if (g_mvlog.on > 0 && !R.ncol && fsr_scene_depth()) { g_mvlog.cb_draws += from_cb != 0; g_mvlog.ssbo_draws += vs->ssbos != 0; } }
 /* nvn_vk_draw.c, at shutdown (the GPU is idle; the images went with the others) */
 static void fsr_shutdown(void) {
+    rt_shutdown();
     for (int i = 0; i < 2; i++) { free(g_mv.s[i].b); free(g_mv.s[i].d); }
     memset(&g_mv, 0, sizeof g_mv);
     if (g_mvj_thread) {                            /* the pipeline thread first: it uses the device */
@@ -1050,6 +1072,7 @@ static void fsr_present(void) {
                                        (long long)F.frame, g_mvlog.draws, g_mvlog.blocks, g_mvlog.paired, g_mvlog.moved, g_mvlog.unnamed, g_mvlog.gone, g_mvlog.cb_draws, g_mvlog.ssbo_draws, g_mvlog.replayed, g_mvd.pipes, g_mvd.pipe_ms, g_mvd.bad);
         g_mvlog.draws = g_mvlog.blocks = g_mvlog.paired = g_mvlog.unnamed = g_mvlog.gone = g_mvlog.moved = g_mvlog.cb_draws = g_mvlog.ssbo_draws = g_mvlog.replayed = 0;
     }
+    rt_present();
     mv_flip(&g_mv);
     F.frame++;
 }
