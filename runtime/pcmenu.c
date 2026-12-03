@@ -49,6 +49,8 @@ extern volatile LONG g_display_close;                      /* display.c: the win
 __declspec(dllimport) extern volatile int game_cutscene_fps; /* game_shim_eh.c (the game library) */
 void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly, int swap_ab);       /* nnhid.c */
 int nnhid_menu_key(int vk);
+volatile LONG pcmenu_rt_key;                       /* [affogato] F6 presses not yet taken by nvn_vk_rt.c (rt_present) */
+volatile LONG pcmenu_rt_edit;                      /* [affogato] the light editor's keys held (nvn_vk_rt.c rt_edit: RTE_*, in pcmenu_gate's order) */
 uint32_t nnhid_menu_pad(void);
 int nnhid_menu_scan_vk(void);
 int nvn_front_post_pcmenu(void);                           /* nvn_gl.c: 0 = not the Vulkan renderer */
@@ -89,6 +91,8 @@ static const Row k_rows[] = {
     {"resolution_scale", "Internal resolution", "The size the game renders at, times its own. Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "AG_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
      {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, 0, 0},
+    {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces direct lighting with ray-traced light, bounce GI and reflections; Hybrid adds RT occlusion, shadows, GI and reflections. Press F6 to cycle live. Applies at the next start.", "AG_RAY_TRACING", "off", A_RESTART, 0,
+     {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}, 0, 0},
     {"hdr", "HDR", "Auto: HDR output while the desktop's HDR is on for this monitor. The scene's lights go above white, up to HDR peak; menus and the HUD stay at white.", NULL, "auto", A_LIVE, 0,
      {"auto", "off", "on"}, {"Auto", "Off", "On"}, 0, 0},
     {"hdr_format", "HDR format", "HDR10: 10-bit PQ BT.2020. scRGB: 16-bit linear float (where supported by the display driver).", NULL, "hdr10", A_LIVE, 0,
@@ -277,7 +281,7 @@ static void menu_init(void) {                              /* the first opening:
             else snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         }
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
+        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "ray_tracing")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
     controls_sync();
     if (!row_on(g_sel)) page_go();
@@ -762,8 +766,51 @@ void pcmenu_prep_hide(void) {
     ReleaseSRWLockExclusive(&g_lock);
 }
 
+/* [affogato] A list shown over the running game (kind 2), for a game's debug menu or the RT light editor (nvn_vk_rt.c):
+ * a title, the rows around the chosen one, and a hint line. Opaque, at the top left; the game is not held and takes its
+ * own input. n < 0 hides it. Drawn again only when what it shows changed. */
+#define DBG_ROWS 18
+static struct { int on, n, sel; char title[64], foot[128], row[DBG_ROWS][72]; } g_dbg;
+void pcmenu_debug_list(const char *title, const char *const *rows, int n, int sel, const char *foot) {
+    static typeof(g_dbg) d;                                /* static (under the lock): every byte compared */
+    AcquireSRWLockExclusive(&g_lock);
+    memset(&d, 0, sizeof d);
+    if (n >= 0) {
+        int first = sel - DBG_ROWS / 2 < 0 || n <= DBG_ROWS ? 0 : sel - DBG_ROWS / 2 > n - DBG_ROWS ? n - DBG_ROWS : sel - DBG_ROWS / 2;
+        d.on = 1; d.n = n < DBG_ROWS ? n : DBG_ROWS; d.sel = sel - first;
+        snprintf(d.title, sizeof d.title, "%s", title ? title : ""); snprintf(d.foot, sizeof d.foot, "%s", foot ? foot : "");
+        for (int i = 0; i < d.n; i++) snprintf(d.row[i], sizeof d.row[i], "%s", rows[first + i]);
+    }
+    if (d.on && !g_f_ui.data && !fonts_init()) d.on = 0;
+    if (memcmp(&d, &g_dbg, sizeof d)) { g_dbg = d; g_ver++; }
+    ReleaseSRWLockExclusive(&g_lock);
+}
+static void draw_debug(int W, int H) {
+    float s = scale_of(W, H), px = 17 * s;
+    int rh = (int)(26 * s), pad = (int)(12 * s), w = (int)(470 * s), h = rh * (g_dbg.n + 2) + 2 * pad, bt = (int)(s + 0.5f);
+    if (bt < 1) bt = 1;
+    for (int i = -2; i < g_dbg.n; i++) {                   /* as wide as its widest line */
+        int tw = (int)text_w(i == -2 ? &g_f_uib : &g_f_ui, i == -2 ? g_dbg.title : i == -1 ? g_dbg.foot : g_dbg.row[i], i == -1 ? 14 * s : px, 0) + 2 * pad;
+        if (tw > w) w = tw < W - 2 * pad ? tw : W - 2 * pad;
+    }
+    if (h > H - 2 * pad) h = H - 2 * pad;
+    alloc_panel(w, h);
+    if (!g_px) return;
+    g_rect[0] = pad; g_rect[1] = pad; g_rect[2] = w; g_rect[3] = h;
+    rect(0, 0, w, h, C_PANEL, 1);
+    rect(0, 0, w, bt, C_BORDER, 1); rect(0, h - bt, w, bt, C_BORDER, 1);
+    rect(0, 0, bt, h, C_BORDER, 1); rect(w - bt, 0, bt, h, C_BORDER, 1);
+    text(&g_f_uib, (float)pad, pad + (int)(rh * 0.72f), g_dbg.title, px, C_ACCENT, 0);
+    for (int i = 0; i < g_dbg.n; i++) {
+        int y = pad + rh * (i + 1);
+        if (i == g_dbg.sel) rect(bt, y, w - 2 * bt, rh, C_ROW_SEL, 1);
+        text(&g_f_ui, (float)pad, y + (int)(rh * 0.72f), g_dbg.row[i], px, C_WHITE, 0);
+    }
+    text(&g_f_ui, (float)pad, pad + rh * (g_dbg.n + 1) + (int)(rh * 0.72f), g_dbg.foot, 14 * s, C_MUTED, 0);
+}
+
 int pcmenu_is_open(void) { return g_open != 0; }
-int pcmenu_kind(void) { return g_open ? 1 : g_prep.on ? 3 : 0; }
+int pcmenu_kind(void) { return g_open ? 1 : g_prep.on ? 3 : g_dbg.on ? 2 : 0; }
 int pcmenu_settled(void) { return pcmenu_kind() != 1 || (!g_close_at && GetTickCount64() - g_open_at >= 500); }
 int pcmenu_visible(void) { return pcmenu_kind() != 0; }
 int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen) {
@@ -772,7 +819,7 @@ int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen) {
     if (!kind) return 0;
     AcquireSRWLockExclusive(&g_lock);
     if (g_drawn_ver != g_ver || g_for_w != W || g_for_h != H || drawn_kind != kind) {
-        if (kind == 1) draw_panel(W, H); else draw_prep(W, H);
+        if (kind == 1) draw_panel(W, H); else if (kind == 2) draw_debug(W, H); else draw_prep(W, H);
         g_drawn_ver = g_ver; g_for_w = W; g_for_h = H; drawn_kind = kind; g_gen++;
     }
     memcpy(r, g_rect, sizeof g_rect); *gen = g_gen;
@@ -1111,6 +1158,13 @@ int pcmenu_gate(uint32_t id, uint64_t buttons) {
     if (g_open) return 1;
     if (id == 0) {
         int f1 = nnhid_menu_key(VK_F1), combo = (buttons & 0xc00) == 0xc00;      /* Start + Select (the game uses L3 and R3) */
+        {   static int p6 = 1; int f6 = nnhid_menu_key(VK_F1 + 5);      /* [affogato] F6: nvn_vk_rt.c's switch (read on pad thread) */
+            if (f6 && !p6) InterlockedIncrement(&pcmenu_rt_key);
+            p6 = f6; }
+        {   static const int ek[] = {VK_F1 + 6, 0x68, 0x62, 0x64, 0x66, 0x69, 0x63, 0x6B, 0x6D, 0x6A, 0x6F, 0x60, 0x6E, 0x65, 0x67, 0x61, 0x21, 0x22};      /* [affogato] F7, numpad 8 2 4 6 9 3 + - * / 0 . 5 7 1, PgUp, PgDn */
+            LONG held = 0;
+            for (int i = 0; i < (int)(sizeof ek / sizeof ek[0]); i++) if (nnhid_menu_key(ek[i])) held |= 1L << i;
+            pcmenu_rt_edit = held; }
         if (test < 0) { const char *e = getenv("AG_PCMENU_OPEN"); test = e ? atoi(e) : 0; t0 = GetTickCount64(); }
         if (test > 0 && GetTickCount64() - t0 >= (ULONGLONG)test * 1000) { test = 0; menu_open("AG_PCMENU_OPEN"); return 1; }
         if ((f1 || combo) && !prev && !(g_release & 1)) { prev = 1; menu_open(f1 ? "F1" : "Start + Select"); return 1; }

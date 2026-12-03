@@ -341,23 +341,30 @@ static void pcm_upload(int wait) {
         if (wait) cmd_wait_all();
         vkDestroyBuffer(V.device, g_gpu.art_buf, NULL); vmem_free(g_gpu.art_mem); g_gpu.art_buf = VK_NULL_HANDLE;
     }
+    if (!V.extent.width || !V.extent.height) return;
     if (pcmenu_panel_size((int)V.extent.width, (int)V.extent.height, r, &gen) && (gen != g_pcm.gen || !g_pcm.ready)) {
-        uint64_t one = (uint64_t)r[2] * (uint64_t)r[3] * 4, need = g_gpu.on ? 3 * one : one;
+        int kind = pcmenu_kind(), use_gpu = g_gpu.on && kind != 2;      /* kind 2 (debug list / light editor) copies straight to tgt; never touch g_gpu.canvas */
+        uint64_t one = (uint64_t)r[2] * (uint64_t)r[3] * 4, need = use_gpu ? 3 * one : one;
         if (wait) cmd_wait_all();                          /* the staging buffer may be read by a present in flight */
         if (need > g_pcm.size) {
             if (g_pcm.buf) { vkDestroyBuffer(V.device, g_pcm.buf, NULL); vmem_free(g_pcm.mem); }
             g_pcm.buf = vbuf_new(need, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &g_pcm.mem); g_pcm.size = need;
         }
         pcmenu_panel_read(g_pcm.mem.map, r[2], r[3]);
-        if (g_gpu.on) {                            /* the layers after the ground; the canvas and the layer textures at the panel's size */
+        if (use_gpu) {                             /* the layers after the ground; the canvas and the layer textures at the panel's size */
             g_gpu.have[0] = pcmenu_layer_read(1, (uint8_t *)g_pcm.mem.map + one, r[2], r[3]);
             g_gpu.have[1] = pcmenu_layer_read(2, (uint8_t *)g_pcm.mem.map + 2 * one, r[2], r[3]);
             if (!g_gpu.art_staged) pcm_gpu_art_stage();
             pcm_gpu_canvas(r[2], r[3]);
         }
-        memcpy(g_pcm.r, r, sizeof r); g_pcm.gen = gen; g_pcm.ready = 1; g_pcm.panel = pcmenu_kind();
+        memcpy(g_pcm.r, r, sizeof r); g_pcm.gen = gen; g_pcm.ready = 1; g_pcm.panel = kind;
         if (getenv("AG_PCMENU_SHOT")) g_pcm_shot.pending = -1;       /* the next present */
     }
+}
+/* a debug list / light editor (pcmenu_kind 2) has no job of its own: it rides on the game's presents (vk_present2, before its commands) */
+static void pcm_debug_present(void) {
+    if (g_pcm_shot.pending == 1) { cmd_wait_all(); pcm_shot_write(); }
+    pcm_upload(1);
 }
 static void pcm_vk_draw(VkImage tgt) {
     if (!g_pcm.ready || g_pcm.panel != pcmenu_kind()) return;      /* (not another screen's pixels before the next job) */

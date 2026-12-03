@@ -382,6 +382,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 static char g_title[96];
+const char *display_title_note = "";               /* [affogato] shown after the title's frame rate (nvn_vk_rt.c: what the F6 key switched) */
 
 #ifdef _WIN32
 static DWORD WINAPI window_thread(LPVOID arg) {
@@ -1002,9 +1003,9 @@ static void frame_queued(void) {
         if (gfx_options()->overlay && second_frames) {       /* track O: frame_time_overlay = on */
             double ms = (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames;
             printf("frame-time: %.2f ms per frame over the last second (%lld frames)\n", ms, (long long)second_frames);
-            snprintf(title, sizeof title, "%s - frame %lld - %lld fps - %.2f ms per frame", g_title, (long long)n, (long long)second_frames, ms);
+            snprintf(title, sizeof title, "%s - frame %lld - %lld fps - %.2f ms per frame%s", g_title, (long long)n, (long long)second_frames, ms, display_title_note);
         } else
-        snprintf(title, sizeof title, "%s - frame %lld - %lld fps", g_title, (long long)n, (long long)second_frames);
+        snprintf(title, sizeof title, "%s - frame %lld - %lld fps%s", g_title, (long long)n, (long long)second_frames, display_title_note);
         SetWindowTextA(g_hwnd, title);
         second_frames = 0;
         second_start = now;

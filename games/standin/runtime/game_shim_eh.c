@@ -32,3 +32,11 @@ __declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;
  * the camera's vector. */
 typedef struct { volatile uint64_t dst, prev; } GameMvPair;
 __declspec(dllexport) GameMvPair game_mv_pairs[1 << 16];
+
+/* Per-submission main 3D scene camera matrices in column-vector row-major order:
+ * [0..15] view, [16..31] jittered projection, [32..47] view-projection, [48..63] inverse view.
+ * A game's camera hook writes game_cam_ring[(game_cam_seq + 1) & 15] then increments game_cam_seq so FSR and
+ * hardware ray tracing (runtime/nvn_vk_rt.c) always read the exact camera that drew each submission. */
+typedef struct { float m[64]; } GameCam;
+__declspec(dllexport) GameCam game_cam_ring[16];
+__declspec(dllexport) volatile uint64_t game_cam_seq;

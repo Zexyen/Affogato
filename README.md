@@ -36,6 +36,7 @@ The game folder holds everything that is true of one game only:
 | `runtime/game_shim_eh.c` | The game library's own code: the `h_<name>` host versions of game functions, and what it exports to the runtime |
 | `runtime/language_pick.h` | The languages the game takes |
 | `runtime/nvn_vk_game_fx.h` | Fragment stage hashes for the game's tonemap (`FX_GRAIN`) and bloom downsample (`FX_DOWN`) stages |
+| `runtime/nvn_vk_game_rt.h` | Optional Vulkan hardware ray tracing / path tracing hooks (pre-pass, G-buffer normal decode, shadow maps, deferred lights, materials) |
 | `runtime/nvn_vk_store.c` | How the game's shader containers get into the store that is prepared before play |
 | `runtime/prompts.c` | Dynamic button prompt atlas identification and in-place RGBA8 patching |
 
