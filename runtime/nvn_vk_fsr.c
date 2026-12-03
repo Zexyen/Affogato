@@ -905,9 +905,10 @@ static int fsr_mv_prepare(VStage *vs, int tess, MvPrep *o) {
         if (!all && !memcmp(last, P(u->addr), u->size)) return 0; }      /* it did not move: the camera's vector is exact */
     MvPipe *mp = fsr_mv_pipe(vs, ((VTex *)R.depth.tex->vk)->fmt);
     if (!mp) return 0;
-    o->pipe = mp->p; o->prev = mp->prev;
+    o->pipe = mp->p; o->prev = mp->prev; o->rgen = R.ring_gen;
     o->p14 = ring_raw(last, u->size); o->n14 = (uint32_t)u->size;
-    if (pcam->ring_frame != F.frame || pcam->ring_gen != R.gen) { pcam->ring_off = ring_raw(pcam->b, pcam->n); pcam->ring_gen = R.gen; pcam->ring_frame = F.frame; }
+    if (pcam->ring_frame != F.frame || pcam->ring_gen != R.ring_gen) { pcam->ring_off = ring_raw(pcam->b, pcam->n); pcam->ring_gen = R.ring_gen; pcam->ring_frame = F.frame; }
+    else ring_mark();
     o->p3 = pcam->ring_off; o->n3 = pcam->n;
     return 1;
 }
@@ -919,7 +920,7 @@ static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint3
     if (g_mvd.depth != R.depth.tex) return;        /* another depth image of the scene's size: not the one FSR reads (shortcut: the first one of the frame is taken) */
     if (g_mvd.n == g_mvd.cap) { g_mvd.cap = g_mvd.cap ? g_mvd.cap * 2 : 256; g_mvd.d = realloc(g_mvd.d, (size_t)g_mvd.cap * sizeof *g_mvd.d); }
     MvDraw *e = &g_mvd.d[g_mvd.n];
-    e->gen = R.gen; e->p = (VkPipeline)q->pipe; e->nb = 0;
+    e->gen = q->rgen; e->p = (VkPipeline)q->pipe; e->nb = 0;
     for (unsigned n = 1, ib = 0; n < 18; n++) {    /* the vertex stage's buffers lead draw_prepare's list, in this order */
         if (!(vs->cbufs >> n & 1)) continue;
         const BufRef *b = &bufs[ib++];
@@ -976,10 +977,11 @@ static int fsr_mv_pass(Tex *depth, VTex *vd, int w, int h) {
         rbi.renderPass = rp; rbi.framebuffer = fb; rbi.renderArea.extent.width = (uint32_t)w; rbi.renderArea.extent.height = (uint32_t)h;
         vkCmdBeginRenderPass(R.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     } else vkCmdBeginRendering(R.cmd, &ri);
+    R.slot[R.cur].ring_halves |= 3;                /* recorded draws may read ring offsets from either half */
     VkPipeline bound = NULL;
     for (int i = 0; i < n; i++) {
         const MvDraw *e = &g_mvd.d[i];
-        if (e->gen != R.gen) continue;             /* the ring wrapped since: its bytes may be gone */
+        if (ring_half_on() ? (uint32_t)(R.ring_gen - e->gen) > 1u : e->gen != R.ring_gen) continue;             /* the ring overwrote its half since */
         VkWriteDescriptorSet wr[20]; VkDescriptorBufferInfo bi[20];
         for (int k = 0; k < e->nb; k++) {
             bi[k].buffer = e->b[k].buf; bi[k].offset = e->b[k].off; bi[k].range = e->b[k].range;

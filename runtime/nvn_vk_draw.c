@@ -344,12 +344,13 @@ static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
 }
 
 /* ---------------------------------------------------------------- command buffers in flight */
-#define NSLOT 8
+#define NSLOT 16
 #define BUFSET_PAGE 128
 #define BUFSET_PAGES 16
 typedef struct {
     VkCommandBuffer cmd, up; VkFence fence;         /* up: finding 140, copies submitted before cmd */
     VkDescriptorPool pool[16]; int npool, ipool, pending, up_rec, up_ovl; uint64_t serial; LONG64 ts_frame;
+    uint8_t ring_halves;                            /* stream-ring halves (bit 0 = [0, half), bit 1 = [half, size)) referenced by this slot */
     VkDescriptorPool buf_pool[BUFSET_PAGES]; VkDescriptorSet buf_set[BUFSET_PAGES * BUFSET_PAGE];
     unsigned buf_used, buf_count; int buf_full;
 } Slot;
@@ -359,6 +360,7 @@ static struct {
     VkCommandBuffer cmd;
     /* stream ring */
     VkBuffer ring; VMem ring_mem; uint64_t ring_pos, ring_size; uint32_t gen, ring_gen, tex_mem_gen, vrc_gen;
+    int ring_half; uint8_t ring_pending_halves;     /* active half (0 or 1); halves touched before cmd_begin() */
     struct { uint64_t addr, size, off; uint32_t gen; } acache[8192];
     uint16_t acache_used[8192]; int acache_n; uint64_t acache_lo, acache_hi;
     VkBuffer zero; VMem zero_mem;
@@ -407,7 +409,8 @@ static struct {
 enum { OQ_EV_RESET = -1, OQ_EV_REPORT = -2 };
 typedef struct { int q; uint64_t addr; } OqEv;
 static VkQueryPool g_oq_pool;
-static int g_oq_on, g_oq_open = -1;               /* the counter runs; the query open in the current pass (-1 none) */
+static int g_oq_on, g_oq_open = -1, g_oq_had_reset; /* the counter runs; the query open in the current pass (-1 none); whether ResetCounter(type=1) was ever seen */
+static LONG64 g_oq_last_frame;                    /* frame of the last ReportCounter/ResetCounter(type=1) */
 static int g_oq_used[NSLOT];                      /* queries of each slot used since its reset */
 static OqEv g_oq_ev[NSLOT][OQ_EV_MAX];
 static int g_oq_nev[NSLOT];
@@ -494,7 +497,7 @@ static void lr_forget(Tex *t) {                    /* vk_drop: the texture is fi
     for (int si = 0; si < NSLOT; si++) for (int i = 0; i < g_lr_nev[si]; i++) if (g_lr_ev[si][i].t == t) g_lr_ev[si][i].t = NULL;
 }
 static void oq_slot_reset(int si) {               /* cmd_begin, after the slot's fence: the slot's queries are reset in its new command buffer */
-    if (g_oq_pool && g_oq_used[si]) vkCmdResetQueryPool(R.slot[si].cmd, g_oq_pool, (uint32_t)(si * OQ_MAX), OQ_MAX);
+    if (g_oq_pool && g_oq_used[si]) vkCmdResetQueryPool(R.slot[si].cmd, g_oq_pool, (uint32_t)(si * OQ_MAX), (uint32_t)g_oq_used[si]);
     g_oq_used[si] = 0; g_oq_nev[si] = 0;
 }
 static int framelog_on(void);                      /* [witchtime] TEST ONLY: AG_VK_FRAMELOG (below) */
@@ -662,6 +665,7 @@ static void cmd_begin(void) {
     R.cur = (R.cur + 1) % NSLOT;
     Slot *s = &R.slot[R.cur];
     slot_wait(s);
+    s->ring_halves = R.ring_pending_halves; R.ring_pending_halves = 0;
     s->buf_used = 0;                               /* only now may the next recording overwrite these descriptors */
     for (int i = 0; i < s->npool; i++) VKC(vkResetDescriptorPool(V.device, s->pool[i], 0));
     s->ipool = 0;
@@ -748,7 +752,18 @@ static void cmd_wait_all(void) { cmd_submit(NULL, NULL); for (int i = 0; i < NSL
 /* ---------------------------------------------------------------- stream ring */
 #define RING_ALIGN 256
 static void cb_ring_wrap(void);
+static int cb_masks_in_range(uint64_t lo, uint64_t hi);
 static uint64_t g_vrc_lo = ~0ull, g_vrc_hi;
+static inline void ring_mark(void) {
+    uint8_t bit = (uint8_t)(1u << R.ring_half);
+    if (R.recording) R.slot[R.cur].ring_halves |= bit;
+    else R.ring_pending_halves |= bit;
+}
+static int ring_half_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("AG_VK_RING_HALF"); on = e ? atoi(e) : 1; }
+    return on;
+}
 static void ring_inval_all(void) {
     R.gen++; R.tex_mem_gen++; R.vrc_gen++;
     R.acache_n = 0; R.acache_lo = ~0ull; R.acache_hi = 0;
@@ -775,10 +790,33 @@ static void ring_inval_range(uint64_t addr, uint64_t size) {
 static uint64_t ring_raw(const void *p, uint64_t n) {
     R.ring_pos = (R.ring_pos + RING_ALIGN - 1) & ~(uint64_t)(RING_ALIGN - 1);
     if (n > R.ring_size / 4) vkd_fail("a range of %llu bytes does not fit the stream ring (%llu MB)", (unsigned long long)n, (unsigned long long)(R.ring_size >> 20));
-    if (R.ring_pos + n > R.ring_size) { cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.ring_gen++; ring_inval_all(); R.ring_wraps++; }     /* everything that reads the ring has finished */
+    if (ring_half_on()) {
+        uint64_t half_size = R.ring_size >> 1;
+        uint64_t half_end = (uint64_t)(R.ring_half + 1) * half_size;
+        if (R.ring_pos + n > half_end) {
+            int next = R.ring_half ^ 1;
+            uint8_t nbit = (uint8_t)(1u << next);
+            uint64_t next_lo = (uint64_t)next * half_size, next_hi = next_lo + half_size;
+            if ((R.recording && (R.slot[R.cur].ring_halves & nbit)) || (R.ring_pending_halves & nbit)) {
+                cmd_wait_all(); cb_ring_wrap();
+            } else {
+                for (int i = 0; i < NSLOT; i++)
+                    if (R.slot[i].pending && (R.slot[i].ring_halves & nbit)) slot_wait(&R.slot[i]);
+                if (cb_masks_in_range(next_lo, next_hi)) { cmd_wait_all(); cb_ring_wrap(); }
+            }
+            R.ring_half = next; R.ring_pos = next_lo;
+            R.ring_gen++; R.ring_wraps++;
+            /* Drop cached offsets pointing into the previous half without bumping R.gen/tex_mem_gen/vrc_gen. */
+            for (int k = 0; k < R.acache_n; k++) { unsigned idx = R.acache_used[k]; R.acache[idx].gen = 0; R.acache[idx].addr = 0; R.acache[idx].size = 0; }
+            R.acache_n = 0; R.acache_lo = ~0ull; R.acache_hi = 0;
+        }
+    } else if (R.ring_pos + n > R.ring_size) {
+        cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.ring_gen++; ring_inval_all(); R.ring_wraps++;     /* everything that reads the ring has finished */
+    }
     uint64_t off = R.ring_pos;
     if (p) memcpy((uint8_t *)R.ring_mem.map + off, p, (size_t)n);
     R.ring_pos += n;
+    ring_mark();
     return off;
 }
 static LONG64 g_rp_asked, g_rp_hits, g_rp_bytes;     /* finding 138: the range cache of ring_put ("nvn_vk_ring:" line) */
@@ -791,7 +829,7 @@ static uint64_t ring_put(uint64_t addr, uint64_t size) {
     for (int probe = 0; probe < 8; probe++) {
         unsigned i = (h + (unsigned)probe) & 8191;
         if (R.acache[i].gen == R.gen) {
-            if (R.acache[i].addr == addr && R.acache[i].size == size) { g_rp_hits++; return R.acache[i].off; }
+            if (R.acache[i].addr == addr && R.acache[i].size == size) { g_rp_hits++; ring_mark(); return R.acache[i].off; }
             if (!R.acache[i].size && tomb < 0) tomb = (int)i;
             continue;
         }
@@ -1074,8 +1112,29 @@ static VkFlags layout_access(VkImageLayout l) {
     case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: return VK_ACCESS_TRANSFER_WRITE_BIT; case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: return VK_ACCESS_TRANSFER_READ_BIT;
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: return VK_ACCESS_SHADER_READ_BIT; case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL: return VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL: return VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL: return VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
     case VK_IMAGE_LAYOUT_GENERAL: return VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     default: return 0;
+    }
+}
+static VkPipelineStageFlags layout_stage(VkImageLayout l, int is_dst) {
+    switch (l) {
+    case VK_IMAGE_LAYOUT_UNDEFINED: return VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+    case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: return VK_PIPELINE_STAGE_TRANSFER_BIT;
+    case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL: return VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL: return VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
+        return VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+               VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+               (D.f2.features.geometryShader ? VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT : 0) |
+               (D.f2.features.tessellationShader ? VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT | VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT : 0);
+    case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+        return VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+               (D.f2.features.geometryShader ? VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT : 0) |
+               (D.f2.features.tessellationShader ? VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT | VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT : 0);
+    case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR: return is_dst ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    default: return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     }
 }
 static void image_barrier(VkImage img, VkFlags aspect, VkImageLayout from, VkImageLayout to) {
@@ -1084,7 +1143,7 @@ static void image_barrier(VkImage img, VkFlags aspect, VkImageLayout from, VkIma
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.image = img;
     b.subresourceRange.aspectMask = aspect; b.subresourceRange.levelCount = VK_REMAINING_MIP_LEVELS; b.subresourceRange.layerCount = VK_REMAINING_ARRAY_LAYERS;
     b.srcAccessMask = layout_access(from); b.dstAccessMask = layout_access(to); b.oldLayout = from; b.newLayout = to;
-    vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+    vkCmdPipelineBarrier(R.cmd, layout_stage(from, 0), layout_stage(to, 1), 0, 0, NULL, 0, NULL, 1, &b);
 }
 static void vt_layout(VTex *vt, VkImageLayout to) {
     if (vt->layout == to) return;
@@ -1636,7 +1695,8 @@ static void tex_ahead(LONG64 frame) {
              * a dispatch): 15-22 ms after one present and a frame of 34-35 ms. The others wait for a frame far from a fight,
              * or are made at their use as before. */
             if (probe.decode && !prep) { pending++; continue; }
-            if ((!prep && t->data_size > (512u << 10)) || R.ring_pos + 2 * (uint64_t)(prep ? prep : t->data_size) + (1u << 20) > R.ring_size) { pending++; continue; }
+            uint64_t ring_end = ring_half_on() ? (uint64_t)(R.ring_half + 1) * (R.ring_size >> 1) : R.ring_size;
+            if ((!prep && t->data_size > (512u << 10)) || R.ring_pos + 2 * (uint64_t)(prep ? prep : t->data_size) + (1u << 20) > ring_end) { pending++; continue; }
         }
         LONG64 b0 = R.upload_bytes;
         vt_get(t);
@@ -3047,6 +3107,10 @@ static void cb_land(int midbatch) {                /* the GPU has finished every
     g_tm[1] += tk() - t0;
     ring_inval_all();                              /* guest memory changed: ranges are streamed again */
 }
+static int cb_masks_in_range(uint64_t lo, uint64_t hi) {
+    for (int i = 0; i < g_ncdisp; i++) if (g_cdisp[i].wm_off >= lo && g_cdisp[i].wm_off < hi) return 1;
+    return 0;
+}
 static void cb_ring_wrap(void) { if (g_cb_pending) cb_land(0); else cb_masks(); }      /* after cmd_wait_all: the mask words in the ring are about to be reused */
 /* [witchtime] issues 132, 133: at a batch start the last batch's buffers become kept WITHOUT waiting for the GPU. cb_sync
  * waited there for the whole last frame (a third of the render thread in a GPU-heavy frame), while in keep mode nothing is
@@ -4340,7 +4404,7 @@ static VRes *vrc_ref(uint64_t addr, uint64_t size, BufRef *b) {
          * frame (shadows, depth, the scene), and every batch copied it into the ring again: 30 MB a frame in the lobby, a
          * quarter of the render thread. Its pages were not written since the copy (the question vrc_written just asked) and
          * the ring has not wrapped: the same bytes are still there. Not while GPU copies are being patched in (gcp_patch). */
-        if (we && we->rwrap == R.ring_wraps + 1 && !g_ngcp) { b->off = we->roff; g_vrc_again++; }
+        if (we && we->rwrap == R.ring_wraps + 1 && !g_ngcp) { b->off = we->roff; ring_mark(); g_vrc_again++; }
         else { b->off = ring_put(addr, size); if (we) { we->roff = b->off; we->rwrap = R.ring_wraps + 1; } }
         b->buf = R.ring; return NULL;
     }
@@ -4561,14 +4625,14 @@ static int g_c2k_on = -1;
 static LONG64 g_c2k_n[2];                          /* AG_VK_PREPTIME: copies, copies left out */
 static uint64_t c2_ref(int s) {
     if (g_c2k_on < 0) g_c2k_on = !(getenv("AG_VK_C2KEEP") && !atoi(getenv("AG_VK_C2KEEP")));
-    if (g_c2k_on && g_c2k[s].ok && g_c2k[s].gen == R.ring_gen && g_c2k[s].ver == g_c2_ver[s] && nvn_vk_cutc_live()) { g_c2k_n[1]++; return g_c2k[s].off; }
+    if (g_c2k_on && g_c2k[s].ok && g_c2k[s].gen == R.ring_gen && g_c2k[s].ver == g_c2_ver[s] && nvn_vk_cutc_live()) { ring_mark(); g_c2k_n[1]++; return g_c2k[s].off; }
     uint64_t off = ring_raw(R.c2[s], sizeof R.c2[s]);      /* a ring wrap moves R.ring_gen on: read after */
     g_c2k[s].off = off; g_c2k[s].gen = R.ring_gen; g_c2k[s].ver = g_c2_ver[s]; g_c2k[s].ok = 1; g_c2k_n[0]++;
     return off;
 }
 static LONG64 g_tess_draws, g_tess_pipes;          /* [witchtime] */
 /* [witchtime] motion vectors (nvn_vk_fsr.c, the velocity pass): a pre-pass draw noted for a second draw into FSR's motion vectors */
-typedef struct { void *pipe; uint32_t prev, n14, n3; uint64_t p14, p3; } MvPrep;
+typedef struct { void *pipe; uint32_t prev, n14, n3, rgen; uint64_t p14, p3; } MvPrep;
 static int fsr_mv_prepare(VStage *vs, int tess, MvPrep *o);
 static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint32_t vnb, const VkVertexInputBindingDescription2EXT *vbd, uint32_t vna, const VkVertexInputAttributeDescription2EXT *vad,
                           const VkBuffer *vb, const VkDeviceSize *vo, VRes **vkept, int from_cb);
@@ -5508,8 +5572,9 @@ static void exec(const Cmd *m, int depth) {
             if (!R.recording) cmd_begin();
             int in_pass = R.in_pass;
             oq_end();
-            if (m->op == OP_COUNTER_RESET) { oq_event(OQ_EV_RESET, 0); g_oq_on = 1; }
+            if (m->op == OP_COUNTER_RESET) { oq_event(OQ_EV_RESET, 0); g_oq_had_reset = 1; }
             else { oq_event(OQ_EV_REPORT, a[1]); g_oq_reports++; }
+            g_oq_on = 1; g_oq_last_frame = g_cur_frame;
             if (in_pass) oq_begin();                                            /* counting goes on in this pass */
             break;
         }
@@ -6096,7 +6161,7 @@ static void save_bmp_vk(const char *path, VTex *vt) {
     HANDLE th = CreateThread(NULL, 0, bmp_write_thread, j, 0, NULL);
     if (th) CloseHandle(th); else bmp_write_thread(j);
 }
-static VkSemaphore g_sem[8][2];
+static VkSemaphore g_sem[NSLOT][2];
 static VkSemaphore g_sem_img[16];                  /* session 11: the "rendering finished" semaphore, one per swapchain image */
 static int g_isem;
 /* Session 11, the PROGRESS BAR: our own overlay, drawn over the swapchain image after the blit of the game's picture (never
@@ -6729,7 +6794,7 @@ swap: ;
     VkResult r = VK_SUCCESS;
     /* one pair of semaphores per present, 8 in turn: a semaphore handed to vkAcquireNextImageKHR must not still be waited
      * for by an earlier submission (validation layer: VUID-vkAcquireNextImageKHR-semaphore-01779) */
-    g_isem = (g_isem + 1) % 8;
+    g_isem = (g_isem + 1) % NSLOT;
     if (!g_sem[g_isem][0]) { VkSemaphoreCreateInfo smi = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; VKC(vkCreateSemaphore(V.device, &smi, NULL, &g_sem[g_isem][0])); VKC(vkCreateSemaphore(V.device, &smi, NULL, &g_sem[g_isem][1])); }
     VkSemaphore acq = g_sem[g_isem][0], rend = g_sem[g_isem][1];
     int ok = V.swapchain || swapchain_create();
@@ -6860,6 +6925,7 @@ swap: ;
         }
         t_prev = t_now;
         g_cur_frame = frame + 1;
+        if (g_oq_on && !g_oq_had_reset && g_cur_frame - g_oq_last_frame > 2) g_oq_on = 0;
     }
     {   /* session 8: what this frame paid for textures made or read at their use (hold log), then the textures made ahead */
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
@@ -7282,7 +7348,7 @@ static void vkd_shutdown(void) {
     for (int i = 0; i < 1024; i++) for (Pipe *p = g_pipes[i], *n; p; p = n) { n = p->next; vkDestroyPipeline(V.device, p->p, NULL); if (p->p_fast) vkDestroyPipeline(V.device, p->p_fast, NULL); if (!p->libbed) { vkDestroyPipelineLayout(V.device, p->layout, NULL); vkDestroyDescriptorSetLayout(V.device, p->dl[0], NULL); vkDestroyDescriptorSetLayout(V.device, p->dl[1], NULL); } free(p); }
     for (int i = 0; i < 64; i++) for (Pipe *p = g_tpipes[i], *n; p; p = n) { n = p->next; vkDestroyPipeline(V.device, p->p, NULL); vkDestroyPipelineLayout(V.device, p->layout, NULL); vkDestroyDescriptorSetLayout(V.device, p->dl[0], NULL); vkDestroyDescriptorSetLayout(V.device, p->dl[1], NULL); free(p); }      /* [witchtime] tessellated pipelines */
     gpl_destroy();
-    for (int i = 0; i < 8; i++) for (int k = 0; k < 2; k++) if (g_sem[i][k]) { vkDestroySemaphore(V.device, g_sem[i][k], NULL); g_sem[i][k] = NULL; }
+    for (int i = 0; i < NSLOT; i++) for (int k = 0; k < 2; k++) if (g_sem[i][k]) { vkDestroySemaphore(V.device, g_sem[i][k], NULL); g_sem[i][k] = NULL; }
     for (int i = 0; i < 16; i++) if (g_sem_img[i]) { vkDestroySemaphore(V.device, g_sem_img[i], NULL); g_sem_img[i] = NULL; }
     fl_shutdown();
     fsr_shutdown();                                /* [witchtime] issue 118 (its images went with g_vtex_all) */
@@ -7299,7 +7365,11 @@ static void vkd_shutdown(void) {
     g_lr_nfree = 0;
     for (int i = 0; g_vrc && i < VRC_N; i++) if (g_vrc[i].state == VR_KEPT) vrc_drop(&g_vrc[i]);      /* (no table before the first stream: a stop while loading) */
     vrc_collect();
+    if (g_oq_queries || g_oq_reports || g_oq_lost)
+        printf("nvn_vk: SAMPLES_PASSED: %lld queries, %lld reports, %lld lost, running total %llu\n",
+               (long long)g_oq_queries, (long long)g_oq_reports, (long long)g_oq_lost, (unsigned long long)g_oq_run);
     if (g_oq_pool) { vkDestroyQueryPool(V.device, g_oq_pool, NULL); g_oq_pool = NULL; }
+    g_oq_on = 0; g_oq_open = -1; g_oq_had_reset = 0; g_oq_last_frame = 0;
     g_cb_live = g_cb_pending = g_ncdisp = 0;
     for (int i = 0; i < g_warm_nvs; i++) { vkDestroyShaderModule(V.device, g_warm_vs[i]->mod, NULL); free(g_warm_vs[i]); }      /* [witchtime] warm_main's vertex stages */
     g_warm_nvs = 0;
