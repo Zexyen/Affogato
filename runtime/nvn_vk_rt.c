@@ -708,6 +708,7 @@ static VkPipeline rt_pipe(VStage *vs, int now) {
     while (loc < 32 && (out.out_attr >> loc & 1)) loc++;
     char *m = strstr(out.glsl, "void main() {\n");
     VkShaderModule vm = NULL;
+    uint64_t vh = 0;
     if (m && loc < 31 && !out.nsmp && !out.ssbos && !out.images) {
         FsrStr s = {0};
         char tail[900], uv_expr[32] = "0.0, 0.0";
@@ -722,7 +723,7 @@ static VkPipeline rt_pipe(VStage *vs, int now) {
                  " if (!(dot(rt_pos.xyz, rt_pos.xyz) < 1e12)) rt_pos.xyz = vec3(uintBitsToFloat(0x7fc00000u));\n}\n", loc, loc2, uv_expr);
         else tail[0] = 0;
         fsr_put(&s, tail, strlen(tail));
-        vm = module_from_glsl(0, s.p, "ray tracing, a vertex stage", &g_spv_unused);
+        vm = module_from_glsl(0, s.p, "ray tracing, a vertex stage", &vh);
         free(s.p);
     }
     free(out.glsl);
@@ -739,7 +740,7 @@ static VkPipeline rt_pipe(VStage *vs, int now) {
     VkPipelineRenderingCreateInfo ren = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &ren; gi.stageCount = 1; gi.pStages = &st; gi.pInputAssemblyState = &ia; gi.pRasterizationState = &rs; gi.pDynamicState = &ds; gi.layout = H.cap_pl;
-    VkResult r = vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &rp->p);
+    VkResult r = cpf_make(1, fnv(vh, "rt", 2), &gi, &rp->p);      /* [issue 368] the game's vertex stage: the driver-fault guard */
     vkDestroyShaderModule(V.device, vm, NULL);
     if (r != VK_SUCCESS) { rp->p = NULL; return NULL; }
     rp->state = 1; H.bad--; H.pipes++;
