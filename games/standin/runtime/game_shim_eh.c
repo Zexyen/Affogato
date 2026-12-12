@@ -40,3 +40,29 @@ __declspec(dllexport) GameMvPair game_mv_pairs[1 << 16];
 typedef struct { float m[64]; } GameCam;
 __declspec(dllexport) GameCam game_cam_ring[16];
 __declspec(dllexport) volatile uint64_t game_cam_seq;
+
+/* [affogato] The mouse turns the game's camera itself (from Witch Time #405): as a right stick it has the camera's dead zone
+ * and top speed. nnhid.c adds the mouse's movement to game_mouse_cam as an angle (microradians: right, up) while
+ * game_mouse_cam_live says a camera took it in the frame before; elsewhere the mouse stays the right stick. A game calls
+ * mouse_cam from two places in its camera's stick function: site 0, the stick just loaded (here a moving mouse puts a
+ * resting stick just past the dead zone, so the camera knows it is being steered), and site 1, the frame's pitch and yaw
+ * from the stick ready (the mouse's angle is added before the camera's own rules: lock-on, inverts, pitch limits); and
+ * mouse_cam_tick once a frame from its per-frame host override. The registers below are Witch Time's (0x710063c148: s1 x,
+ * s0 y, +-1000, dead zone 200; pitch s9, yaw s0): a game changes them to its own. This lifter has no per-instruction call
+ * sites yet (Witch Time: tools/wtbuild/src/lifter/eh.rs FPS_EASE_SITES), only HOST_OVERRIDES. The stand-in calls
+ * neither, so game_mouse_cam_live stays 0 and the mouse is the right stick. */
+__declspec(dllexport) volatile int game_mouse_cam[2], game_mouse_cam_live;
+static int g_mouse_cam_ran;
+void mouse_cam(Ctx *c, int site) {
+    if (site == 0) {
+        if ((game_mouse_cam[0] | game_mouse_cam[1]) && __builtin_fabsf(c->v[1].f[0]) <= 200.0f && __builtin_fabsf(c->v[0].f[0]) <= 200.0f) c->v[1].f[0] = 200.0001f;
+        return;
+    }
+    g_mouse_cam_ran = 1;
+    c->v[0].f[0] += (float)__atomic_exchange_n(&game_mouse_cam[0], 0, __ATOMIC_RELAXED) * 1e-6f;
+    c->v[9].f[0] -= (float)__atomic_exchange_n(&game_mouse_cam[1], 0, __ATOMIC_RELAXED) * 1e-6f;     /* the stick's up is a negative pitch here */
+}
+void mouse_cam_tick(void) {                                  /* once a frame: an angle no camera took is dropped, not kept for later */
+    if (!(game_mouse_cam_live = g_mouse_cam_ran)) game_mouse_cam[0] = game_mouse_cam[1] = 0;
+    g_mouse_cam_ran = 0;
+}

@@ -104,6 +104,7 @@ Every project must ship full input remapping and dynamic in-game button prompt s
 ### Keyboard, Mouse & Controller Remapping
 - Replace the template keyboard/mouse bindings and comments in `config/controllers.ini` and `runtime/nnpad_sdl.c` (`g_kb_default`) with sensible PC defaults for the target game's actual actions.
 - Support remapping every game action for **keyboard & mouse** (`[keyboard]`, dual bindings, mouse buttons, mouse camera sensitivity/inversion) and **controllers** (`[device <GUID>]` mappings, `layout = auto | positional | labels`, `swap_confirm`, `deadzone`, `outer_zone`, `trigger_threshold`, `rumble`).
+- Let the mouse turn the gameplay camera directly (`mouse_camera = on`), not through the right stick's dead zone and top speed: call `mouse_cam` (`games/<slug>/runtime/game_shim_eh.c`) at the two sites of the game's camera stick function and `mouse_cam_tick` once a frame. Until then `on` is the right stick, as `stick` is.
 - Provide **UI-based remapping** in the Launcher Controls settings tab (`launcher/src/app.cpp`, `launcher/ui/launcher.rml`) and/or the in-game PC Settings panel (`runtime/pcmenu.c`) that writes back to `config/controllers.ini` and reloads live (in addition to `--pad-map` and manual INI editing).
 
 ### In-Game Dynamic Button Prompts (KBM / PlayStation / Xbox / Switch)

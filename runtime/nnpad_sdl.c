@@ -221,7 +221,10 @@ static const char *const g_default_ini =
 "RSTICK_LEFT = J\r\nRSTICK_UP = I\r\nRSTICK_RIGHT = L\r\nRSTICK_DOWN = K\r\n"
 "; The mouse moves the camera (the right stick) once you click into the game (borderless / fullscreen: at once): the cursor\r\n"
 "; is hidden and kept in the window (the capturing click is not passed to the game); Esc (pause) or Alt+Tab lets it go.\r\n"
-"; mouse_sensitivity: 1.0 = full stick at 1200 counts a second (a brisk move); mouse_invert_y = on: mouse up = camera down.\r\n"
+"; mouse_camera: on = the mouse turns the camera itself, as far as it moves; stick = the mouse is the right stick (the camera's\r\n"
+"; dead zone and top speed apply); off. Where the game has no free camera, on is the right stick too.\r\n"
+"; mouse_sensitivity: 1.0 = about 0.06 degrees a count (as the stick: full stick at 1200 counts a second); mouse_invert_y = on:\r\n"
+"; mouse up = camera down.\r\n"
 "mouse_camera = on\r\nmouse_sensitivity = 1.0\r\nmouse_invert_y = off\r\n"
 "\r\n"
 "[controller]\r\n"
@@ -502,7 +505,7 @@ static void cfg_parse(Cfg *c, char *text) {
             if (!_stricmp(val, "none")) c->pnone[p] = 1; else if (_stricmp(val, "auto")) snprintf(c->pguid[p], sizeof c->pguid[0], "%s", val);
         } else if (sect == 3) {
             if (!_stricmp(key, "player")) c->kb_player = !_stricmp(val, "auto") ? -2 : !_stricmp(val, "none") ? -1 : atoi(val) >= 1 && atoi(val) <= 8 ? atoi(val) - 1 : -2;
-            else if (!_stricmp(key, "mouse_camera")) c->mouse_cam = parse_bool(val);            /* [Recomps#1] */
+            else if (!_stricmp(key, "mouse_camera")) c->mouse_cam = !_stricmp(val, "stick") ? 2 : parse_bool(val);    /* [Recomps#1]; [witchtime] #404: stick */
             else if (!_stricmp(key, "mouse_sensitivity")) { float v = (float)atof(val); if (v > 0.01f && v <= 20.0f) c->mouse_sens = v; }
             else if (!_stricmp(key, "mouse_invert_y")) c->mouse_inv = parse_bool(val);
             else for (int i = 0; i < KB_N; i++) if (!_stricmp(key, g_kbn[i])) c->kb_vk[i] = parse_vk(val);
@@ -1062,13 +1065,13 @@ int nnpad_layout_set(const char *val) {
     return ok;
 }
 const char *nnpad_mouse_cam_setting(void) {
-    lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_cfg.mouse_cam ? "on" : "off"; unlock();
+    lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_cfg.mouse_cam == 2 ? "stick" : g_cfg.mouse_cam ? "on" : "off"; unlock();
     return s;
 }
 int nnpad_mouse_cam_set(const char *val) {
     lock();
-    int on = parse_bool(val);
-    int ok = cfg_section_key_set("keyboard", "mouse_camera", on ? "on" : "off");
+    int on = !_stricmp(val, "stick") ? 2 : parse_bool(val);
+    int ok = cfg_section_key_set("keyboard", "mouse_camera", on == 2 ? "stick" : on ? "on" : "off");
     if (ok) { g_cfg.mouse_cam = on; g_bind_gen++; }
     unlock();
     return ok;
@@ -1633,6 +1636,7 @@ int nnpad_selftest(const NnHidHooks *h) {
         /* mouse_camera defaults to on; toggling off and back on persists */
         check(nnpad_mouse_cfg(NULL, NULL) && !strcmp(nnpad_mouse_cam_setting(), "on"), "mouse_camera defaults to on");
         check(nnpad_mouse_cam_set("off") && !nnpad_mouse_cfg(NULL, NULL) && !strcmp(nnpad_mouse_cam_setting(), "off"), "nnpad_mouse_cam_set(\"off\") persists and deactivates immediately");
+        check(nnpad_mouse_cam_set("stick") && nnpad_mouse_cfg(NULL, NULL) == 2 && !strcmp(nnpad_mouse_cam_setting(), "stick"), "nnpad_mouse_cam_set(\"stick\") persists: the mouse is the right stick only (#404)");
         check(nnpad_mouse_cam_set("on") && nnpad_mouse_cfg(NULL, NULL) && !strcmp(nnpad_mouse_cam_setting(), "on"), "nnpad_mouse_cam_set(\"on\") persists and activates immediately");
         h->state(0, &btn, st, &attr); Sleep(20); h->mouse(6, 0); h->state(0, &btn, st, &attr);
         int rx1 = st[2];
@@ -1685,6 +1689,15 @@ int nnpad_selftest(const NnHidHooks *h) {
         check(ok, "rebound in the file while running: X = U, ZR = MOUSE5 or O, WALK = none");
         h->state(0, &btn, st, &attr); Sleep(20); h->mouse(6, 6); h->state(0, &btn, st, &attr);
         check(st[3] > 0 && st[2] > rx1 * 3 / 2, "mouse_invert_y = on: mouse down = stick up; mouse_sensitivity = 2: about twice the deflection");
+        {   /* #404: while the game's camera takes the mouse it gets the angle, and the stick stays centred */
+            __declspec(dllimport) extern volatile int game_mouse_cam[2], game_mouse_cam_live;
+            game_mouse_cam_live = 1; game_mouse_cam[0] = game_mouse_cam[1] = 0;
+            Sleep(20); h->mouse(10, -5); h->state(0, &btn, st, &attr);
+            check(st[2] == 0 && st[3] == 0 && game_mouse_cam[0] == 20000 && game_mouse_cam[1] == -10000, "mouse_camera = on with a camera that takes it: 10 counts right, 5 up = 20000, -10000 microradians (sensitivity 2, inverted), no stick");
+            game_mouse_cam_live = 0; game_mouse_cam[0] = game_mouse_cam[1] = 0;
+            Sleep(20); h->mouse(10, -5); h->state(0, &btn, st, &attr);
+            check(st[2] > 0 && game_mouse_cam[0] == 0, "no such camera: the mouse is the right stick again");
+        }
         h->kb(0);
         h->state(0, &btn, st, &attr);
         check(btn == 0 && st[0] == 0 && st[1] == 0, "keyboard off again: player 1 is the pad alone");
