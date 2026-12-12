@@ -132,11 +132,11 @@ static const Row k_rows[] = {
      {"quit"}, {"Quit"}, 0, 0},      /* issues 212, 277: a pad-only player in fullscreen had no way out */
 
     /* ---- Page 1: Keyboard & Mouse remapping ---- */
-    {"mouse_camera", "Mouse right stick", "Move the right stick with the mouse in addition to keys. Captures the cursor when clicking the game window.", NULL, "on", A_MCAM, 0,
-     {"off", "on"}, {"Off", "On"}, 1, 0},
-    {"mouse_sensitivity", "Mouse sensitivity", "How fast mouse movement deflects the right stick when Mouse right stick is on.", NULL, "1.0", A_MSENS, 0,
+    {"mouse_camera", "Mouse camera", "The mouse turns the camera once you click the game window. Right stick: as a stick, with its dead zone and top speed.", NULL, "on", A_MCAM, 0,
+     {"off", "stick", "on"}, {"Off", "Right stick", "On"}, 1, 0},
+    {"mouse_sensitivity", "Mouse sensitivity", "How far the mouse turns the camera. 1.0 \xC3\x97: about 0.06 degrees a count.", NULL, "1.0", A_MSENS, 0,
      {"0.4", "0.6", "0.8", "1.0", "1.25", "1.5", "2.0", "3.0"}, {"0.4 \xC3\x97", "0.6 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.25 \xC3\x97", "1.5 \xC3\x97", "2.0 \xC3\x97", "3.0 \xC3\x97"}, 1, 0},
-    {"mouse_invert_y", "Mouse invert Y", "Flip vertical mouse movement for the right stick.", NULL, "off", A_MINV, 0,
+    {"mouse_invert_y", "Mouse invert Y", "On: the mouse up turns the camera down.", NULL, "off", A_MINV, 0,
      {"off", "on"}, {"Off", "On"}, 1, 0},
     KB_ROW("kb_ls_up",    "Left Stick Up",       17),
     KB_ROW("kb_ls_down",  "Left Stick Down",     19),

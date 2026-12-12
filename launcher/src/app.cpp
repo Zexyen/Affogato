@@ -120,9 +120,9 @@ const std::vector<SettingDef>& setting_defs()
 			{{"auto", "Auto"}, {"positional", "Position"}, {"labels", "Printed letter"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"input", "Input devices", "Pads, keyboard + mouse, or both together",
 			{{"both", "Both"}, {"keyboard", "Keyboard only"}, {"controller", "Controller only"}}, 3, nullptr, "/controllers.ini", "general"},
-		{"mouse_camera", "Mouse right stick", "Move the right stick with the mouse in addition to keys",
-			{{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "keyboard"},
-		{"mouse_invert_y", "Mouse invert Y", "Flip vertical mouse right-stick direction",
+		{"mouse_camera", "Mouse camera", "The mouse turns the camera; Right stick: with the stick's dead zone and top speed",
+			{{"off", "Off"}, {"stick", "Right stick"}, {"on", "On"}}, 3, "on", "/controllers.ini", "keyboard"},
+		{"mouse_invert_y", "Mouse invert Y", "On: the mouse up turns the camera down",
 			{{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "keyboard"},
 	};
 	return d;

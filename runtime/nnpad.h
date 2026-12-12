@@ -49,7 +49,7 @@ void nnpad_vk_name(int vk, char *out, size_t n); /* virtual key -> canonical con
 void nnpad_vk_label(int vk, char *out, size_t n);/* virtual key -> short UI / prompt display label ("LMB", "L-Shift", "W", "None") */
 void nnpad_kb_format(int packed_vk, char *out, size_t n, int for_ini); /* formats packed 1-2 keys for INI ("MOUSE1, O") or UI ("LMB / O") */
 
-int  nnpad_mouse_cfg(float *sens, int *invert);  /* [keyboard] mouse_camera on? (+ sensitivity, invert-y) */
+int  nnpad_mouse_cfg(float *sens, int *invert);  /* [keyboard] mouse_camera: 0 off, 1 on, 2 stick (+ sensitivity, invert-y) */
 const char *nnpad_mouse_cam_setting(void);
 int  nnpad_mouse_cam_set(const char *val);
 const char *nnpad_mouse_inv_setting(void);

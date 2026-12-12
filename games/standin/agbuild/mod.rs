@@ -21,6 +21,8 @@ pub const EXPORTS: &[&str] = &[
     "game_cam_ring",
     "game_cam_seq",
     "game_cutscene_fps",
+    "game_mouse_cam",
+    "game_mouse_cam_live",
 ];
 
 // ---- the one version this port handles

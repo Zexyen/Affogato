@@ -257,6 +257,7 @@ int main(int argc, char **argv) {
         assert(activate(kb_page, 1) && g_page == 1);
         int kb_l = row_of("kb_l"), kb_zl = row_of("kb_zl"), kb_rst = row_of("kb_reset"), mcam = row_of("mouse_camera");
         assert(kb_l >= 0 && kb_zl >= 0 && kb_rst >= 0 && mcam >= 0);
+        assert(g_cur[mcam] == 2); change(mcam, -1, 0); assert(!strcmp(g_mcam, "stick") && g_cur[mcam] == 1);      /* off, right stick, on (Witch Time #405) */
         change(mcam, -1, 0); assert(!strcmp(g_mcam, "off"));
         /* capture mode on L, unbind, reset */
         assert(activate(kb_l, 1) && g_cap == kb_l && !strcmp(val_name(kb_l), "Press a key..."));
