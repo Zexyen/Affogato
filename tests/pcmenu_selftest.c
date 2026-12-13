@@ -240,6 +240,19 @@ int main(int argc, char **argv) {
         assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "off") && !row_restart(rtr));
         assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "off"));
     }
+    {   /* hud_upscale: off / 2x / 4x, applies live, glyphs in embedded font subsets */
+        int hur = row_of("hud_upscale");
+        assert(hur >= 0 && row_count(hur) == 3 && k_rows[hur].apply == A_LIVE && k_rows[hur].page == 0);
+        for (const char *c = k_rows[hur].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
+        for (int k = 0; k < row_count(hur); k++)
+            for (const char *c = k_rows[hur].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
+        for (const char *c = k_rows[hur].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        assert(gfx_options()->hud_upscale == 0 && !strcmp(k_rows[hur].val[g_cur[hur]], "off") && !row_restart(hur));
+        change(hur, 1, 0); assert(gfx_options()->hud_upscale == 2 && !row_restart(hur) && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "2x"));
+        change(hur, 1, 0); assert(gfx_options()->hud_upscale == 4 && !row_restart(hur) && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "4x"));
+        assert(gfx_option_set("hud_upscale", "bogus") && gfx_options()->hud_upscale == 0);
+        set_value(hur, 0); assert(gfx_options()->hud_upscale == 0 && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "off"));
+    }
     /* Quit to desktop (issues 212, 277): the first press asks, a move away forgets it, the second press quits; left / right do nothing */
     int quit = row_of("quit");
     assert(quit >= 0 && row_on(quit) && !strcmp(val_name(quit), "Quit"));

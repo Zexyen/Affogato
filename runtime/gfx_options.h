@@ -42,6 +42,7 @@ typedef struct {
     int frame_gen;          /* [witchtime] what runs: 0 off | 1 fsr | 2 dlss (frame_generation on: the frame_generator): a generated picture between two frames, with the player's own DLLs (nvn_vk_fg.c); env AG_FRAMEGEN = off | on | fsr | dlss | test (3) wins */
     float hdr_peak;         /* [witchtime] hdr_peak: the scene's brightest parts in nits with HDR on (80 .. 10000); 0 = auto (nvn_vk_draw.c hdr_var) */
     int ray_tracing;        /* [affogato] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env AG_RAY_TRACING wins */
+    int hud_upscale;        /* [affogato] hud_upscale = off (0, default) | 2x (2) | 4x (4); nvn_vk_hudup.c (env AG_HUD_UPSCALE wins) */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: 60, or frame_rate above 60 (AG_PACE_120=0: 60 and the lifted limiter) */

@@ -401,13 +401,16 @@ jobs:
         run: |
           rustup target add x86_64-pc-windows-gnullvm
           cargo build --release --locked --manifest-path tools/agbuild/Cargo.toml
-          # intel_tex_2 packs its encoder for MSVC only: the same archives under the names it asks for on this target, the
-          # C++ half of its ASTC encoder and MSVC's libraries empty (only BC7 is called; msvc_shim in src/texpack.rs)
-          # (-MT or -MD by whether the Rust on the runner reports crt-static to build scripts: it stopped on 2026-11-18)
-          ispc="$(ls -d ~/.cargo/registry/src/*/intel_tex_2-*/src/ispc)"; libs="$RUNNER_TEMP/ispc-gnullvm"; mkdir -p "$libs"
-          for k in kernel kernel_astc; do cp "$ispc/${k}x86_64-pc-windows-msvc.lib" "$libs/lib${k}x86_64-pc-windows-gnullvm.a"; done
-          for e in ispc_texcomp_astcx86_64-pc-windows-gnullvm-MT ispc_texcomp_astcx86_64-pc-windows-gnullvm-MD LIBCMT OLDNAMES libcpmt; do llvm-ar rcs "$libs/lib$e.a"; done
-          export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-feature=+crt-static -L native=$libs"
+          # intel_tex_2 (when present) packs its encoder for MSVC only: alias its archives for gnullvm
+          rustflags="-C target-feature=+crt-static"
+          ispc="$(ls -d ~/.cargo/registry/src/*/intel_tex_2-*/src/ispc 2>/dev/null || true)"
+          if [ -n "$ispc" ]; then
+            libs="$RUNNER_TEMP/ispc-gnullvm"; mkdir -p "$libs"
+            for k in kernel kernel_astc; do cp "$ispc/${k}x86_64-pc-windows-msvc.lib" "$libs/lib${k}x86_64-pc-windows-gnullvm.a"; done
+            for e in ispc_texcomp_astcx86_64-pc-windows-gnullvm-MT ispc_texcomp_astcx86_64-pc-windows-gnullvm-MD LIBCMT OLDNAMES libcpmt; do llvm-ar rcs "$libs/lib$e.a"; done
+            rustflags="$rustflags -L native=$libs"
+          fi
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="$rustflags"
           cargo build --release --locked --manifest-path tools/agbuild/Cargo.toml --target x86_64-pc-windows-gnullvm
 
       # FFmpeg for the movies, as in the Linux job: shared and LGPL, nothing found on the runner (--disable-autodetect), so
@@ -506,7 +509,7 @@ jobs:
         shell: bash
         run: |
           name="${{ steps.version.outputs.name }}"
-          (cd dist && sha256sum -c "$name.zip.sha256" && unzip -q "$name.zip")
+          (cd dist && sha256sum -c "$name.zip.sha256" && "$SYSTEMROOT/System32/tar.exe" -xf "$name.zip")
           p="$PWD/dist/$name"
           mkdir -p "$p/tools/agbuild" && cp -r tools/agbuild/testdata "$p/tools/agbuild/"  # the smoke test's stand-in modules, not shipped
           "$p/build/agbuild.exe" smoke --repo "$p" --prebuilt "$p/prebuilt" --lib "$p/build/SDL3.dll"
