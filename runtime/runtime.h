@@ -127,6 +127,10 @@ static inline void fcmp##S(T *c, double a, double b) { \
     else set_nzcv##S(c, 2); \
 }
 DEF_FLAGS(Ctx, ) DEF_FLAGS(RcFlags, _f)
+/* [agbuild] a lifted function keeps NZCV in its local RcFlags fl (lifter/mod.rs Fn::fl): back to the context before
+ * control leaves the function (calls, svc, returns, branches out), and read again after a call */
+static inline void fl_out(Ctx *c, const RcFlags *f) { c->N = f->N; c->Z = f->Z; c->C = f->C; c->V = f->V; }
+static inline void fl_in(const Ctx *c, RcFlags *f) { f->N = c->N; f->Z = c->Z; f->C = c->C; f->V = c->V; }
 
 static inline uint32_t ror32(uint32_t v, unsigned n) { n &= 31; return n ? (v >> n) | (v << (32 - n)) : v; }
 static inline uint64_t ror64(uint64_t v, unsigned n) { n &= 63; return n ? (v >> n) | (v << (64 - n)) : v; }
@@ -139,8 +143,17 @@ static inline uint32_t clz32(uint32_t v) { return v ? (uint32_t)__builtin_clz(v)
 static inline uint64_t clz64(uint64_t v) { return v ? (uint64_t)__builtin_clzll(v) : 64; }
 static inline uint32_t cls32(uint32_t v) { return clz32(((v >> 1) ^ v) & 0x7fffffffu) - 1; }
 static inline uint64_t cls64(uint64_t v) { return clz64(((v >> 1) ^ v) & 0x7fffffffffffffffull) - 1; }
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_bitreverse32)
+static inline uint32_t rbit32(uint32_t v) { return __builtin_bitreverse32(v); }
+static inline uint64_t rbit64(uint64_t v) { return __builtin_bitreverse64(v); }
+#define RECOMP_HAVE_RBIT 1
+#endif
+#endif
+#ifndef RECOMP_HAVE_RBIT
 static inline uint32_t rbit32(uint32_t v) { uint32_t r = 0; for (int i = 0; i < 32; i++) r |= ((v >> i) & 1u) << (31 - i); return r; }
 static inline uint64_t rbit64(uint64_t v) { uint64_t r = 0; for (int i = 0; i < 64; i++) r |= ((v >> i) & 1ull) << (63 - i); return r; }
+#endif
 static inline uint64_t umulh(uint64_t a, uint64_t b) { return (uint64_t)(((unsigned __int128)a * b) >> 64); }
 static inline uint64_t smulh(uint64_t a, uint64_t b) { return (uint64_t)(((__int128)(int64_t)a * (int64_t)b) >> 64); }
 static inline uint32_t sdiv32(uint32_t a, uint32_t b) {
