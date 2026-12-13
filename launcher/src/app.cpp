@@ -113,6 +113,7 @@ const std::vector<SettingDef>& setting_defs()
 			{{"auto", "Auto"}, {"400", "400 nits"}, {"600", "600 nits"}, {"800", "800 nits"}, {"1000", "1000 nits"}, {"1500", "1500 nits"}, {"2000", "2000 nits"}, {"4000", "4000 nits"}}, 1},
 		{"hdr_gamma", "HDR gamma", "Gamma 2.2 (deep blacks) or sRGB (lighter darks)", {{"2.2", "Gamma 2.2"}, {"srgb", "sRGB"}}, 1},
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
+		{"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU. 2x uses less VRAM; 4x is sharpest for 4K.", {{"off", "Off"}, {"2x", "2x"}, {"4x", "4x"}}, 1, "off"},
 		{"button_prompts", "Button prompts", "Auto follows what you use",
 			{{"auto", "Auto"}, {"playstation", "PlayStation"}, {"xbox", "Xbox"}, {"switch", "Switch"}, {"keyboard", "Keyboard"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"swap_confirm", "Swap Confirm", "Menus only: B confirms, A goes back", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
