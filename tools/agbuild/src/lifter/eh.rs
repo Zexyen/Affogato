@@ -11,7 +11,7 @@ use super::{extent, fps, lift_lines, CallEnv, Fn, Image, Plt};
 use crate::game::HOST_OVERRIDES;
 use crate::util::{hx, i32_at, sext, u32_at, u64_at};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -253,6 +253,7 @@ struct FullEnv {
     wanted: Vec<i64>,
     wanted_set: HashSet<i64>,
     overrides: HashMap<i64, &'static str>,
+    overrides_used: BTreeSet<&'static str>,
 }
 
 impl FullEnv {
@@ -261,6 +262,7 @@ impl FullEnv {
             wanted: Vec::new(),
             wanted_set: HashSet::new(),
             overrides: if game { HOST_OVERRIDES.iter().cloned().collect() } else { HashMap::new() },
+            overrides_used: BTreeSet::new(),
         }
     }
     fn want(&mut self, a: i64) {
@@ -272,7 +274,8 @@ impl FullEnv {
 
 impl CallEnv for FullEnv {
     fn call(&mut self, target: i64) -> String {
-        if let Some(n) = self.overrides.get(&target) {
+        if let Some(&n) = self.overrides.get(&target) {
+            self.overrides_used.insert(n);
             return format!("h_{}(c);", n);
         }
         self.want(target);
@@ -280,7 +283,7 @@ impl CallEnv for FullEnv {
     }
 }
 
-const TAILS: [&str; 6] = ["return;", "goto", "{ jt", "{ f_", "{ imp_", "{ h_"];
+const TAILS: [&str; 7] = ["return;", "goto", "{ jt", "{ f_", "{ imp_", "{ h_", "{ fl_out"];
 
 struct Ctx<'a> {
     im: &'a Image,
@@ -288,19 +291,20 @@ struct Ctx<'a> {
     eh: &'a EhInfo,
 }
 
-/// One function: (text, instruction count, words not translated, [(pad, entry)])
-fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (String, usize, usize, Vec<(i64, i64)>) {
+/// One function: (text, instruction count, words not translated, [(pad, entry)], (br sites, decoded sites, cases from the tables))
+fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (String, usize, usize, Vec<(i64, i64)>, (usize, usize, bool)) {
     let im = cx.im;
     if let Some((sym, shndx, value)) = plt.entry(im, entry) {
         // a PLT stub: a jump to the function it binds, or to the host import
         if shndx != 0 {
             env.want(im.base + value as i64);
-            return (format!("void f_{}(Ctx *c) {{ f_{}(c); }}", hx(entry), hx(im.base + value as i64)), 0, 0, vec![]);
+            return (format!("void f_{}(Ctx *c) {{ f_{}(c); }}", hx(entry), hx(im.base + value as i64)), 0, 0, vec![], (0, 0, false));
         }
-        return (format!("void f_{}(Ctx *c) {{ host_import(c, {}); }}", hx(entry), sym), 0, 0, vec![]);
+        return (format!("void f_{}(Ctx *c) {{ host_import(c, {}); }}", hx(entry), sym), 0, 0, vec![], (0, 0, false));
     }
     let end = extent(cx.starts, entry, im.text_end());
     let mut f = Fn::new(entry, end);
+    f.fl = super::local_flags();
     let (lines, bad) = lift_lines(im, env, &mut f, |_, _| None);
     let lo = cx.eh.pads.partition_point(|&p| p < entry);
     let hi = cx.eh.pads.partition_point(|&p| p < end);
@@ -308,6 +312,37 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     let catcher = cx.eh.catchers.contains(&entry);
     let two = !pads.is_empty() || catcher;
     let e = hx(entry);
+    let last = &lines.last().unwrap().1;
+    let falls = end < im.text_end() && !TAILS.iter().any(|t| last.starts_with(t));
+    let census = if fps::census_on() { fps::sites(im, entry, end) } else { Vec::new() };
+    let mut lines = lines;
+    let lifted = if f.has_br { lines.clone() } else { Vec::new() };
+    let listed = &im.fps_counters;
+    if lines.iter().any(|(pc, _)| listed.contains(pc)) {
+        for s in fps::sites(im, entry, end).into_iter().filter(|s| listed.contains(&s.store)) {
+            let i = ((s.op - entry) / 4) as usize;
+            lines[i].1 = fps::patch_op(&s, &lines[i].1).unwrap_or_else(|e| panic!("{}", e));
+        }
+    }
+    let tables = if f.has_br {
+        let edited: HashSet<i64> = lines.iter().zip(&lifted).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect();
+        super::jumptable::decode(im, entry, &lines, &edited, pads)
+    } else {
+        super::jumptable::Tables {
+            sites: 0,
+            decoded: 0,
+            targets: None,
+            tailcalls: HashSet::new(),
+        }
+    };
+    let use_fl = super::strip_unused_fl(f.fl, &mut lines);
+    let spill = if use_fl { "fl_out(c, &fl); " } else { "" };
+    for &i in &tables.tailcalls {
+        if let Some(expr) = lines[i].1.strip_prefix("{ jt = ").and_then(|s| s.strip_suffix("; goto L_dispatch; }")) {
+            lines[i].1 = format!("{{ {}call_indirect(c, {}); return; }}", spill, expr);
+        }
+    }
+    let has_dispatch = f.has_br && lines.iter().any(|(_, s)| s.contains("goto L_dispatch;"));
     let mut out = String::with_capacity(lines.len() * 64);
     out += &format!(
         "void {}_{}(Ctx *c{}) {{\n  c->fn = 0x{}ULL;",
@@ -316,7 +351,10 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         if two { ", uint64_t rp" } else { "" },
         e
     );
-    if f.has_br {
+    if use_fl {
+        out += "\n  RcFlags fl = {c->N, c->Z, c->C, c->V};";
+    }
+    if has_dispatch {
         out += "\n  uint64_t jt = 0;";
     }
     if !pads.is_empty() {
@@ -325,17 +363,6 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
             out += &format!("\n  case 0x{}ULL: goto L_{};", hx(*lp), hx(*lp));
         }
         out += "\n  default: guest_trap(\"resume at an address that is not a landing pad of this function\", rp); }";
-    }
-    let last = &lines.last().unwrap().1;
-    let falls = end < im.text_end() && !TAILS.iter().any(|t| last.starts_with(t));
-    let census = if fps::census_on() { fps::sites(im, entry, end) } else { Vec::new() };
-    let mut lines = lines;
-    let listed = &im.fps_counters;
-    if lines.iter().any(|(pc, _)| listed.contains(pc)) {
-        for s in fps::sites(im, entry, end).into_iter().filter(|s| listed.contains(&s.store)) {
-            let i = ((s.op - entry) / 4) as usize;
-            lines[i].1 = fps::patch_op(&s, &lines[i].1).unwrap_or_else(|e| panic!("{}", e));
-        }
     }
     for (pc, stmt) in &lines {
         match census.iter().find(|s| s.store == *pc) {
@@ -350,16 +377,20 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         }
     }
     if falls {
-        out += &format!("\n  f_{}(c); return;", hx(end));
+        out += &format!("\n  {}f_{}(c); return;", spill, hx(end));
     } else {
-        out += "\n  return;";
+        out += &format!("\n  {}return;", spill);
     }
-    if f.has_br {
+    if has_dispatch {
         out += "\nL_dispatch: switch (jt) {";
-        for (pc, _) in &lines {
-            out += &format!("\n  case 0x{}ULL: goto L_{};", hx(*pc), hx(*pc));
+        let cases: Vec<i64> = match &tables.targets {
+            Some(t) => t.iter().cloned().collect(),
+            None => lines.iter().map(|l| l.0).collect(),
+        };
+        for pc in cases {
+            out += &format!("\n  case 0x{}ULL: goto L_{};", hx(pc), hx(pc));
         }
-        out += "\n  default: call_indirect(c, jt); return; }";
+        out += &format!("\n  default: {}call_indirect(c, jt); return; }}", spill);
     }
     out += "\n}";
     if two {
@@ -374,7 +405,8 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         env.want(end);
     }
     let n = lines.len();
-    (out, n, bad.len(), pads.iter().map(|&lp| (lp, entry)).collect())
+    let jt = (tables.sites, tables.decoded, tables.targets.is_some());
+    (out, n, bad.len(), pads.iter().map(|&lp| (lp, entry)).collect(), jt)
 }
 
 /// lift every function of main into outdir.
@@ -407,7 +439,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
                 let (mut plt, mut env) = (Plt::new(), FullEnv::new(im.game));
                 let (mut n, mut b) = (0, 0);
                 for &a in part {
-                    let (_, k, kb, _) = lift_function(&cx, &mut plt, &mut env, a);
+                    let (_, k, kb, _, _) = lift_function(&cx, &mut plt, &mut env, a);
                     n += k;
                     b += kb;
                 }
@@ -451,31 +483,57 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         buckets.entry((a - im.base) / BUCKET).or_default().push(a);
     }
     let jobs: Vec<(String, Vec<i64>)> = buckets.into_iter().map(|(b, e)| (format!("c_{:04x}.c", b), e)).collect();
-    let written: Vec<Result<(String, bool, Vec<(i64, i64)>), String>> = jobs
+    let written: Vec<Result<(String, bool, Vec<(i64, i64)>, [usize; 4]), String>> = jobs
         .par_iter()
         .map(|(name, entries)| {
             let (mut plt, mut env) = (Plt::new(), FullEnv::new(im.game));
             let mut texts = Vec::with_capacity(entries.len());
             let mut resume = Vec::new();
+            let mut jt = [0usize; 4];
             for &a in entries {
-                let (t, _, _, r) = lift_function(&cx, &mut plt, &mut env, a);
+                let (t, _, _, r, (sites, decoded, ok)) = lift_function(&cx, &mut plt, &mut env, a);
                 texts.push(t);
                 resume.extend(r);
+                jt = [jt[0] + sites, jt[1] + decoded, jt[2] + (sites > 0) as usize, jt[3] + ok as usize];
+            }
+            let mut decls = String::new();
+            if entries.iter().any(|a| cx.eh.catchers.contains(a)) {
+                decls += "void nro_catch_call(Ctx *c, void (*body)(Ctx *, uint64_t));\n";
+            }
+            let mut wanted = env.wanted;
+            wanted.sort_unstable();
+            for a in wanted {
+                decls += &format!("void f_{}(Ctx *c);\n", hx(a));
+            }
+            for n in env.overrides_used {
+                decls += &format!("void h_{}(Ctx *c);\n", n);
+            }
+            if !im.fps_counters.is_empty() {
+                decls += "uint32_t fps_ci(Ctx *c, uint64_t key, uint64_t field, uint32_t wb, int k, int sign);\n";
+                decls += "int fps_cf(Ctx *c, uint64_t key, uint64_t field, float w, int sign);\n";
+                decls += "float fps_fs(Ctx *c, uint64_t key, uint64_t field);\n";
+            }
+            if fps::census_on() {
+                decls += "void fps_census(Ctx *c, uint64_t site, uint64_t field, uint64_t v, int code);\n";
             }
             let content = format!(
-                "/* generated by recomp_eh.py -- do not edit */\n#include \"runtime.h\"\n#include \"rt_ext.h\"\n#include \"funcs.h\"\n\n{}\n",
+                "/* generated by recomp_eh.py -- do not edit */\n#include \"runtime.h\"\n#include \"rt_ext.h\"\n{}\n{}\n",
+                decls,
                 texts.join("\n\n")
             );
             let changed = crate::util::write_if_changed(&outdir.join(name), content.as_bytes()).map_err(|e| format!("{}: {}", name, e))?;
-            Ok((name.clone(), changed, resume))
+            Ok((name.clone(), changed, resume, jt))
         })
         .collect();
-    let (mut files, mut changed, mut resume) = (Vec::new(), 0, Vec::new());
+    let (mut files, mut changed, mut resume, mut jt) = (Vec::new(), 0, Vec::new(), [0usize; 4]);
     for r in written {
-        let (name, ch, res) = r?;
+        let (name, ch, res, j) = r?;
         files.push(name);
         changed += ch as usize;
         resume.extend(res);
+        for k in 0..4 {
+            jt[k] += j[k];
+        }
     }
     // a pad lifted twice (it is also a branch target lifted on its own): the outer function
     resume.sort_unstable();
@@ -569,6 +627,15 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         total,
         bad,
         el()
+    ));
+    log(format!(
+        "jump tables: {} of {} br sites decoded; {} of {} functions with a br switch over their tables' targets only, {} keep every instruction{}",
+        jt[1],
+        jt[0],
+        jt[3],
+        jt[2],
+        jt[2] - jt[3],
+        if super::jumptable::on() { "" } else { " (AGBUILD_JUMP_TABLES=0)" }
     ));
     log(format!(
         "resume entries: {} landing pads ({} pads of the tables are in no lifted function), {} functions through nro_catch_call",

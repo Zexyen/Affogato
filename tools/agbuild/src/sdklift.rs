@@ -5,7 +5,7 @@
 //! games/standin/lifter/sdklift_roots.txt: one mangled name per line = root; `cut <name>`, `trap <name>`, `lift <name>`,
 //! `addr <hex> [label]`, `nvn <nvnName>`, `vmethod <typeinfo name> <hex offset> <label>`.
 
-use crate::lifter::{extent, CallEnv, Fn, Image, Plt, Unimpl};
+use crate::lifter::{extent, jumptable, CallEnv, Fn, Image, Plt, Unimpl};
 use crate::nvn_procs;
 use crate::util::{cstr, hx, i64_at, sext, u16_at, u32_at, u64_at};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -284,7 +284,7 @@ impl CallEnv for Env<'_> {
     }
 }
 
-const TAILS: [&str; 7] = ["return;", "goto", "{ jt", "{ f_", "{ sdk_host_call", "{ sdk_trap_call", "{ sdk_longjmp"];
+const TAILS: [&str; 8] = ["return;", "goto", "{ jt", "{ f_", "{ sdk_host_call", "{ sdk_trap_call", "{ sdk_longjmp", "{ fl_out"];
 
 /// Text addresses materialised by ADRP+ADD / ADR inside [entry, end) that are function starts.
 fn scan_code_refs(sdk: &Sdk, entry: i64, end: i64) -> Vec<i64> {
@@ -420,11 +420,12 @@ fn ushl_vec(w: u32) -> Option<String> {
     ))
 }
 
-/// (text, instructions, untranslated (pc, word, why), has svc)
-fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, Vec<(i64, u32, String)>, bool) {
+/// (text, instructions, untranslated (pc, word, why), has svc, (br sites, decoded sites, cases from the tables))
+fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, Vec<(i64, u32, String)>, bool, (usize, usize, bool)) {
     let im = &env.sdk.im;
     let end = extent(starts, entry, im.text_end());
     let mut f = Fn::new(entry, end);
+    f.fl = crate::lifter::local_flags();
     let (mut lines, mut bad) = (Vec::new(), Vec::new());
     let mut pc = entry;
     let mut last_noreturn = false;
@@ -446,8 +447,20 @@ fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, V
         pc += 4;
     }
     let e = hx(entry);
+    let tables = jumptable::decode(im, entry, &lines, &HashSet::new(), &[]);
+    let use_fl = crate::lifter::strip_unused_fl(f.fl, &mut lines);
+    let spill = if use_fl { "fl_out(c, &fl); " } else { "" };
+    for &i in &tables.tailcalls {
+        if let Some(expr) = lines[i].1.strip_prefix("{ jt = ").and_then(|s| s.strip_suffix("; goto L_dispatch; }")) {
+            lines[i].1 = format!("{{ {}call_indirect(c, {}); return; }}", spill, expr);
+        }
+    }
+    let has_dispatch = f.has_br && lines.iter().any(|(_, s)| s.contains("goto L_dispatch;"));
     let mut out = format!("static void f_{}(Ctx *c) {{\n  c->fn = 0x{}ULL;", e, e);
-    if f.has_br {
+    if use_fl {
+        out += "\n  RcFlags fl = {c->N, c->Z, c->C, c->V};";
+    }
+    if has_dispatch {
         out += "\n  uint64_t jt = 0;";
     }
     for (pc, s) in &lines {
@@ -461,20 +474,24 @@ fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, V
     }
     if falls {
         env.want(end);
-        out += &format!("\n  f_{}(c); return;", hx(end));
+        out += &format!("\n  {}f_{}(c); return;", spill, hx(end));
     } else {
-        out += "\n  return;";
+        out += &format!("\n  {}return;", spill);
     }
-    if f.has_br {
+    if has_dispatch {
         out += "\nL_dispatch: switch (jt) {";
-        for (pc, _) in &lines {
-            out += &format!("\n  case 0x{}ULL: goto L_{};", hx(*pc), hx(*pc));
+        let cases: Vec<i64> = match &tables.targets {
+            Some(t) => t.iter().cloned().collect(),
+            None => lines.iter().map(|l| l.0).collect(),
+        };
+        for pc in cases {
+            out += &format!("\n  case 0x{}ULL: goto L_{};", hx(pc), hx(pc));
         }
-        out += "\n  default: call_indirect(c, jt); return; }";
+        out += &format!("\n  default: {}call_indirect(c, jt); return; }}", spill);
     }
     out += "\n}";
     let has_svc = lines.iter().any(|(_, s)| s.contains("guest_svc"));
-    (out, lines.len(), bad, has_svc)
+    (out, lines.len(), bad, has_svc, (tables.sites, tables.decoded, tables.targets.is_some()))
 }
 
 /// runtime/gen/sdklift_gen.c, nvn_sdk_addrs.h, sdklift_report.txt
@@ -505,6 +522,7 @@ pub fn gen(sdk_elf: &Path, roots_file: &Path, gen_dir: &Path, log: &mut dyn FnMu
         }
     }
     let (mut bodies, mut done, mut total, mut allbad, mut svc) = (Vec::new(), Vec::new(), 0usize, Vec::new(), Vec::new());
+    let mut jt = [0usize; 4];
     let mut seen: HashSet<i64> = HashSet::new();
     loop {
         let todo: Vec<i64> = env.wanted.iter().filter(|a| !seen.contains(a)).cloned().collect();
@@ -512,7 +530,8 @@ pub fn gen(sdk_elf: &Path, roots_file: &Path, gen_dir: &Path, log: &mut dyn FnMu
             break;
         }
         for a in todo {
-            let (body, n, bad, has_svc) = lift_function(&mut env, &starts, a);
+            let (body, n, bad, has_svc, (sites, decoded, ok)) = lift_function(&mut env, &starts, a);
+            jt = [jt[0] + sites, jt[1] + decoded, jt[2] + (sites > 0) as usize, jt[3] + ok as usize];
             for t in scan_code_refs(&sdk, a, extent(&starts, a, sdk.im.text_end())) {
                 if starts_set.contains(&t) {
                     env.want(t);
@@ -575,6 +594,10 @@ pub fn gen(sdk_elf: &Path, roots_file: &Path, gen_dir: &Path, log: &mut dyn FnMu
         allbad.len(),
         svc.len(),
         env.host_names.len()
+    ));
+    log(format!(
+        "jump tables: {} of {} br sites decoded; {} of {} functions with a br switch over their tables' targets only",
+        jt[1], jt[0], jt[3], jt[2]
     ));
     for a in &svc {
         log(format!("  svc in {:x} {}", a - SDK_BASE, label(*a)));
