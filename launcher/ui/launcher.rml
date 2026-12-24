@@ -218,7 +218,7 @@
 			<p data-if="tab == 0">Window mode, resolution and vertical sync.</p>
 			<p data-if="tab == 1">Internal resolution, HDR output, and aspect handling.</p>
 			<p data-if="tab == 2">Upscalers, sharpening and frame generation. All experimental.</p>
-			<p data-if="tab == 3">Prompts, input devices and mouse right stick. Full keyboard &amp; controller button remapping is in PC Settings (F1 / Start + Select) or config/controllers.ini.</p>
+			<p data-if="tab == 3">Prompts, sticks, rumble, input devices and the mouse. Full keyboard &amp; controller button remapping is in PC Settings (F1 / Start + Select) or config/controllers.ini.</p>
 			<p data-if="tab == 4">Language, the performance overlay, launcher sounds and a desktop shortcut.</p>
 			<p class="small" data-if="tab == 1">{{ tex_note }}</p>
 			<p class="small" data-if="tab == 2 &amp;&amp; vendor_why != ''">{{ vendor_why }}</p>

@@ -121,12 +121,24 @@ const std::vector<SettingDef>& setting_defs()
 		{"swap_confirm", "Swap Confirm", "Menus only: B confirms, A goes back", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"layout", "Face buttons", "Position (Switch) or printed letter on pads",
 			{{"auto", "Auto"}, {"positional", "Position"}, {"labels", "Printed letter"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"xbox_buttons", "Xbox buttons", "How Xbox prompts look: plain white or coloured",
+			{{"plain", "Plain"}, {"coloured", "Coloured"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"deadzone", "Stick dead zone", "Raise it if the character or the camera moves on its own",
+			{{"0.00", "0 %"}, {"0.05", "5 %"}, {"0.10", "10 %"}, {"0.15", "15 %"}, {"0.20", "20 %"}, {"0.25", "25 %"}, {"0.30", "30 %"}, {"0.35", "35 %"}, {"0.40", "40 %"}, {"0.45", "45 %"}, {"0.50", "50 %"}}, 3, "0.10", "/controllers.ini", "general"},
+		{"invert_camera_x", "Invert camera X", "A controller's right stick, left and right", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"invert_camera_y", "Invert camera Y", "A controller's right stick, up and down", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"rumble_strength", "Rumble", "How strongly controllers vibrate",
+			{{"0.00", "Off"}, {"0.25", "25 %"}, {"0.50", "50 %"}, {"0.75", "75 %"}, {"1.00", "100 %"}}, 3, "1.00", "/controllers.ini", "general"},
+		{"hd_rumble", "HD rumble", "On a DualSense, over USB or Bluetooth; other controllers have plain rumble", {{"off", "Off"}, {"on", "On"}}, 3, "on", "/controllers.ini", "general"},
+		{"mash_assist", "Mash assist", "Hold the button instead of pressing it rapidly", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"input", "Input devices", "Pads, keyboard + mouse, or both together",
 			{{"both", "Both"}, {"keyboard", "Keyboard only"}, {"controller", "Controller only"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"mouse_camera", "Mouse camera", "The mouse turns the camera; Right stick: with the stick's dead zone and top speed",
 			{{"off", "Off"}, {"stick", "Right stick"}, {"on", "On"}}, 3, "on", "/controllers.ini", "keyboard"},
 		{"mouse_invert_y", "Mouse invert Y", "On: the mouse up turns the camera down",
 			{{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "keyboard"},
+		{"mouse_spin", "Mouse spin", "Circle the mouse to spin the stick where the game asks for it",
+			{{"off", "Off"}, {"on", "On"}}, 3, "on", "/controllers.ini", "keyboard"},
 #define LANG_OPTION(code, name) {code, name},
 		{"language", "Language", "The game's language; Auto follows the system's; next start", {{"auto", "Auto"}, GAME_LANGUAGES(LANG_OPTION)}, 4},
 #undef LANG_OPTION
@@ -182,6 +194,8 @@ std::string read_setting(const std::string& config, const SettingDef& d)
 	const std::string ini = config + d.file;
 	if (!std::strcmp(d.key, "size"))
 		return ini_get(ini, "", "width", "1280") + "x" + ini_get(ini, "", "height", "720");   // gfx_options.c's defaults
+	if (!std::strcmp(d.key, "rumble_strength") && ini_get(ini, d.section, "rumble", "on") == "off")
+		return "0.00";
 	return ini_get(ini, d.section, d.key, default_value(d));
 }
 // borderless and fullscreen take the monitor's size, so the window size row is greyed out (pcmenu.c's lock 3)
@@ -199,6 +213,8 @@ void write_setting(const std::string& config, const SettingDef& d, const std::st
 	}
 	else
 		ini_set(ini, d.section, d.key, value);
+	if (!std::strcmp(d.key, "rumble_strength") && std::atof(value.c_str()) > 0 && ini_get(ini, d.section, "rumble", "on") == "off")
+		ini_set(ini, d.section, "rumble", "on");  // (as nnpad_rumble_set does)
 }
 
 std::string minutes(double s)
@@ -1688,7 +1704,12 @@ void App::play()
 		release_window();
 		run_in_process(g, paths, window, !play_only);    // does not come back
 	}
+	for (SDL_Gamepad* p : pads)                  // the game has the pads to itself: two programs on one pad's HID interface lose its motion
+		SDL_CloseGamepad(p);
+	pads.clear();
+	SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 	returned_code = run_child(paths, window, program);
+	SDL_InitSubSystem(SDL_INIT_GAMEPAD);         // the pads come back as added events
 	program = 0, after_switch = false;
 	if (returned_code == PROGRAM_SWITCH_EXIT && (program = program_switch_target(paths)) >= 0)
 	{                                            // ExecuteProgram: the program it asked for, at once (tick() plays it)
