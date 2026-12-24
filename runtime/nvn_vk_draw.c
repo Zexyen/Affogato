@@ -5297,22 +5297,26 @@ static void compute_dispatch(uint32_t gx, uint32_t gy, uint32_t gz) {
     }
     compute_dispatch_run(p, st, v, gx, gy, gz);
 }
-static uint32_t cs_req_subgroup32(void) {          /* [issue 398] AG_VK_SUBGROUP32=1: request 32-lane compute subgroups when supported */
+/* [Witch Time #398, Hotel Luigi #232] 32-lane compute subgroups. mx_translate emulates the Maxwell warp's SHFL / VOTE inside a subgroup of
+ * 32 or 64 lanes, but our SPIR-V 1.6 modules let the driver pick any size from minSubgroupSize up: Intel (Iris Xe: 8..32) may run a
+ * compute stage 8 or 16 wide, and lanes 16..31 of a shuffle read nothing defined. On by default where the size can drop below 32;
+ * AG_VK_SUBGROUP32=0 off, =1 also where it cannot. */
+static uint32_t cs_req_subgroup32(void) {
     static volatile LONG state; static uint32_t req;
     if (state != 2) {
         if (InterlockedCompareExchange(&state, 1, 0) == 0) {
             const char *e = getenv("AG_VK_SUBGROUP32");
             uint32_t r = 0;
-            if (e && atoi(e) != 0) {
-                VkPhysicalDeviceVulkan13Properties p13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
-                VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p13};
-                vkGetPhysicalDeviceProperties2(V.gpu, &p2);
-                if (D.f13.subgroupSizeControl && (p13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
-                    p13.minSubgroupSize <= 32 && p13.maxSubgroupSize >= 32) r = 32;
-                printf("nvn_vk: AG_VK_SUBGROUP32=1: compute subgroup size %u..%u, control %d, stages 0x%x -> %s\n",
-                       p13.minSubgroupSize, p13.maxSubgroupSize, (int)D.f13.subgroupSizeControl, (unsigned)p13.requiredSubgroupSizeStages,
-                       r ? "requiring 32 lanes" : "not supported by driver");
-            }
+            VkPhysicalDeviceVulkan13Properties p13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+            VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p13};
+            vkGetPhysicalDeviceProperties2(V.gpu, &p2);
+            int want = e && e[0] ? atoi(e) != 0 : p13.minSubgroupSize < 32;
+            if (want && D.f13.subgroupSizeControl && (p13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+                p13.minSubgroupSize <= 32 && p13.maxSubgroupSize >= 32 &&
+                p13.maxComputeWorkgroupSubgroups * 32u >= p2.properties.limits.maxComputeWorkGroupInvocations) r = 32;      /* VUID-VkPipelineShaderStageCreateInfo-pNext-02756 for any workgroup */
+            printf("nvn_vk: compute subgroup size %u..%u (control %d, stages 0x%x, %u subgroups a workgroup): %s\n",
+                   p13.minSubgroupSize, p13.maxSubgroupSize, (int)D.f13.subgroupSizeControl, (unsigned)p13.requiredSubgroupSizeStages, p13.maxComputeWorkgroupSubgroups,
+                   r ? "32 lanes required (the game's warp operations need them; AG_VK_SUBGROUP32=0 off)" : !want ? (e && e[0] ? "the driver's choice (AG_VK_SUBGROUP32=0)" : "the driver's choice (never below 32)") : "the driver's choice (32 lanes cannot be required here)");
             req = r;
             InterlockedExchange(&state, 2);
         } else while (state != 2) SwitchToThread();
