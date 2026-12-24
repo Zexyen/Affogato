@@ -62,6 +62,7 @@ static struct {
     int dyn_a2c;                                   /* [issue 50] alpha to coverage is dynamic state (else part of the pipeline key) */
     int no_fc;                                     /* [witchtime] MxIn.no_fc: the driver has no shaderSignedZeroInfNanPreserveFloat32 (AG_VK_NOFC=0/1 forces it) */
     VkPhysicalDeviceDriverProperties drv;
+    int gpl_opt;                                   /* [Witch Time #444] link pipelines again with link-time optimisation: AMD's LLPC driver on Windows (AG_VK_GPL_OPT=0/1 forces it) */
     VkPhysicalDeviceMemoryProperties mp;
 } D;
 static uint32_t g_ckn;                             /* ckpt, below: read at a submission */
@@ -208,6 +209,11 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     if (!D.has_vids)                               /* finding 116: AMD Polaris (RX 400/500) on Windows, older drivers */
         printf("nvn_vk: NO VK_EXT_vertex_input_dynamic_state%s: the vertex layout of a draw is part of its pipeline (numbered in ../cache/vk/vlayouts.bin); attribute divisors above 1: %s\n",
                getenv("AG_VK_VIDS") && !atoi(getenv("AG_VK_VIDS")) ? " (AG_VK_VIDS=0, a test)" : intel_old ? " (not used on Intel Windows drivers below 101.5000, Witch Time #55; AG_VK_VIDS=1 uses it)" : " on this GPU", D.has_vad && D.vad.vertexAttributeInstanceRateDivisor ? "yes" : "NO");
+    /* [Witch Time #444] AMD's LLPC driver on Windows: a pipeline linked from libraries without link-time optimisation writes the colour of
+     * demoted pixels when the stage uses derivatives (GPUOpen-Drivers/AMD-Gfx-Drivers#126): neon blocks along edges on an RX 7900 XTX. */
+    int amd_llpc = D.drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && strstr(D.drv.driverInfo, "LLPC") != NULL;
+    D.gpl_opt = D.has_gpl && (getenv("AG_VK_GPL_OPT") ? atoi(getenv("AG_VK_GPL_OPT")) != 0 : amd_llpc);
+    if (D.gpl_opt) printf("nvn_vk: linked pipelines are linked again with optimisation: %s\n", getenv("AG_VK_GPL_OPT") ? "AG_VK_GPL_OPT" : "AMD's LLPC driver draws discarded pixels otherwise (Witch Time #444; AG_VK_GPL_OPT=0 = off)");
     if (!D.f2.features.textureCompressionBC) nvn_vk_missing("a GPU without BC texture compression");
     {   /* [witchtime] check 32-bit SignedZeroInfNanPreserve before emitting it in shaders */
         VkPhysicalDeviceFloatControlsProperties fc = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
