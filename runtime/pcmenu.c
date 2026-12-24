@@ -146,7 +146,7 @@ static const Row k_rows[] = {
      {"docked", "handheld"}, {"Docked", "Handheld"}, PG_GRAPHICS},
     {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces direct lighting with ray-traced light, bounce GI and reflections; Hybrid adds RT occlusion, shadows, GI and reflections. Press F6 to cycle live. Applies at the next start.", "AG_RAY_TRACING", "off", A_RESTART, 0,
      {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}, PG_GRAPHICS},
-    {"upscaler", "Upscaling", "TAA is lightweight built-in temporal AA/upscaling. FSR 1 is fast single-frame spatial upscaling for integrated and older GPUs (works at any resolution). Experimental temporal modes: FSR 3.1, DLSS, FSR 4 or XeSS smooth edges over frames and upscale a scene drawn smaller. DLAA and DLSS (Windows and Linux), FSR 4 and XeSS (Windows) need their vendor's files beside affogato-launcher (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "AG_UPSCALER", "off", A_SCALE, 0,
+    {"upscaler", "Upscaling", "TAA and FSR 1: built in and light, for any GPU; FSR 1 works on single frames. FSR 3.1, DLSS, FSR 4 and XeSS (experimental) smooth edges over frames and upscale a scene drawn smaller. DLAA / DLSS (Windows, Linux), FSR 4 and XeSS (Windows) need their vendor's files beside affogato-launcher (see the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "AG_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
       "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",
       "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance",
@@ -630,7 +630,7 @@ static int wrap(const stbtt_fontinfo *f, char lines[][160], int maxl, const char
             if (*p == ' ' || !*p) {
                 char t[160]; size_t len = (size_t)(p - s) < sizeof t - 1 ? (size_t)(p - s) : sizeof t - 1;
                 memcpy(t, s, len); t[len] = 0;
-                if (text_w(f, t, px, track) > width && best != s) break;
+                if (best != s && ((size_t)(p - s) > len || text_w(f, t, px, track) > width)) break;      /* (> len: longer than a line of ours holds) */
                 memcpy(line, t, len + 1); best = p;
                 if (!*p) break;
             }

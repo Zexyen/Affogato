@@ -321,6 +321,21 @@ int main(int argc, char **argv) {
     panel(dir, "pcmenu_3840x2160", 3840, 2160);
     to_row(vsr);
     panel(dir, "pcmenu_1920x1080", 1920, 1080);
+    int failed_help = 0;
+    {   /* every help is shown whole: its words in the lines wrap gives, at the size the panel ends at (draw_panel_words) */
+        static const int sz[][2] = {{1280, 720}, {1280, 800}, {1920, 1080}, {2560, 1440}, {3840, 2160}, {3440, 1440}};
+        for (int z = 0; z < 6; z++) for (int i = 0; i < NROW; i++) {
+            float s = scale_of(sz[z][0], sz[z][1]), width = sz[z][0] - drawer_edge(sz[z][0], s) - 68 * s, hpx;
+            const char *h = k_rows[i].help;
+            char ln[3][160];
+            int n, len = 0;
+            if (text_w(&g_f_ui, h, 15 * s, 0.2f * s) <= width) continue;
+            for (hpx = 14 * s; (n = wrap(&g_f_ui, ln, 3, h, hpx, 0.2f * s, width)) > 2 && hpx > 11.5f * s; hpx -= 0.5f * s) {}
+            for (int l = 0; l < n; l++) { len += (int)strlen(ln[l]) + (l > 0); assert(text_w(&g_f_ui, ln[l], hpx, 0.2f * s) <= width); }
+            if (len != (int)strlen(h)) { printf("help cut at %dx%d: %s: %d of %d\n", sz[z][0], sz[z][1], k_rows[i].key, len, (int)strlen(h)); failed_help = 1; }
+        }
+        assert(!failed_help);
+    }
     {   /* ray_tracing: Off / Path tracing / Hybrid, labeled Experimental, glyphs in embedded font subsets, requires restart */
         int rtr = row_of("ray_tracing");
         assert(rtr >= 0 && row_count(rtr) == 3 && k_rows[rtr].apply == A_RESTART && k_rows[rtr].page == PG_GRAPHICS);
