@@ -653,7 +653,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
  * of the pattern each frame instead (fsr_dither.h): each a permutation of the game's thresholds, so a frame covers what the
  * game's does and over frames a pixel is drawn in the same share, which FSR's history makes a fade of. All draws of a frame get
  * the same phase. The pattern is learnt from a depth-only draw into the scene's depth, read back once and kept only if it is
- * the game's kind (R 1 .. 254, G = 255 - R): unit 14 is an ordinary material texture in many other stages. Shadow casters
+ * the game's kind (R 1 .. 254, G = 255 - R): GAME_DITHER_UNIT (14 there) is an ordinary material texture in many other stages. Shadow casters
  * dither in the shadow map: they keep theirs. */
 #include "fsr_dither.h"
 #define FSR_DN FSR_DITHER_PHASES
@@ -663,7 +663,7 @@ static int g_nfd;
 static int fsr_scene_depth(void) { Tex *d = R.depth.tex; int e = d ? d->b.width * 9 - d->b.height * 16 : 0; return d && !d->dead && d->b.width >= 640 && e <= 128 && e >= -128; }
 /* nvn_vk_draw.c resolve_sampler, texture unit u of stage s: the view of this frame's phase of the pattern, NULL to keep the game's */
 static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const View *view) {
-    if (s != 1 || u != 14 || t->b.width != 64 || t->b.height != 64 || vt->samples != 1 || vt->fmt != VK_FORMAT_R8G8B8A8_UNORM || vt->w != 64 || vt->h != 64 || !fsr_scene_depth()) return NULL;
+    if (s != 1 || u != GAME_DITHER_UNIT || t->b.width != 64 || t->b.height != 64 || vt->samples != 1 || vt->fmt != VK_FORMAT_R8G8B8A8_UNORM || vt->w != 64 || vt->h != 64 || !fsr_scene_depth()) return NULL;
     int i;
     for (i = 0; i < g_nfd && g_fd[i].t != t; i++) ;
     if (i == g_nfd) {
@@ -675,7 +675,7 @@ static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const Vi
             memset(&g_fd[i], 0, sizeof g_fd[i]);
         } else i = g_nfd++;
         g_fd[i].t = t;
-        printf("nvn_vk_fsr: dither pattern %d: a 64 x 64 texture (format 0x%x) read at unit 14 by the depth pre-pass\n", i + 1, t->b.format);
+        printf("nvn_vk_fsr: dither pattern %d: a 64 x 64 texture (format 0x%x) read at unit %d by the depth pre-pass\n", i + 1, t->b.format, GAME_DITHER_UNIT);
     }
     {   /* TEST ONLY: AG_FSR_DITHER=0 keeps the game's fixed pattern; =alt: fixed in every other 30 frames (an A/B in one run) */
         static int mode = -1;

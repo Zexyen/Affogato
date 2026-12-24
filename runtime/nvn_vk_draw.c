@@ -3055,8 +3055,12 @@ static int g_filter_draw;
  * small tiled texture at gl_FragCoord / its size and discards against it. On a scaled image gl_FragCoord is given in the
  * game's pixels (mx_fcs), so at a ratio that is not a whole number (21:9: 1600 game pixels over 2100) neighbouring pixels
  * read the pattern unevenly and it shows as a coarser grid of crosses. A draw whose fragment stage samples no screen-class
- * image (scaled, or kept at the game's size: those are read by screen position) and samples a small texture (64 x 64 or
- * less: a pattern) gets the image's own pixels instead (mx_fcs 1): the pattern is even, at the image's resolution. */
+ * image (scaled, or kept at the game's size: those are read by screen position) and samples the pattern (a 64 x 64 2D texture at
+ * GAME_DITHER_UNIT, nvn_vk_game_fx.h) gets the image's own pixels instead (mx_fcs 1): the pattern is even, at the image's resolution.
+ * Any colour target above 64 x 64 that the game draws into is a screen image too, scaled or not: with any small texture on any unit
+ * as the pattern, screen-space blur and distortion draws at a scale above 1.0 read such targets at the wrong place (Witch Time #259,
+ * #423). GAME_DITHER_OWN_PIXELS 0 turns the rule off: a depth pre-pass that samples the pattern alone and an EQUAL colour pass that
+ * samples a screen image as well would discard on two different pixel grids, and foliage flickers (Storybook #12). */
 static int g_fs_screen, g_fs_small;
 /* #257: nvn_front_handle for the handle bound at a unit, with the pools set now. The answer is kept while the pools and
  * the handle stay as they were (nvn_front_pool_gen): a bind asks, and the draws that follow, most of which bind nothing
@@ -3115,7 +3119,7 @@ static void resolve_sampler(int s, VStage *v, int i) {
         m->gen1 == gen1 && m->tp == R.tpool && m->sp == R.spool && m->nh == nh &&
         m->res_batch == g_tex_batch_gen &&
         m->smp_gen == g_smp_gen && m->res_tex_gen == R.tex_mem_gen &&
-        !(s == 1 && u == 14 && m->res_is64) &&
+        !(s == 1 && u == GAME_DITHER_UNIT && m->res_is64) &&
         !m->t->dead && m->t->vk == m->res_vt &&
         m->res_vt->attach_gen != g_attach_gen &&
         m->res_vt->touch_gen == m->res_vt_touch && m->res_vt->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
@@ -3123,7 +3127,7 @@ static void resolve_sampler(int s, VStage *v, int i) {
         !(s == 1 && hud_up_active() && R.ncol == 1 && R.col[0].tex && wintex_is(R.col[0].tex)) &&
         !drawlog_on() && !shlog_on()) {
         g_dtex[g_ndtex].view = m->res_view; g_dtex[g_ndtex].smp = m->vk_smp; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        if (s == 1) { g_fs_screen |= m->res_fs_screen; g_fs_small |= m->res_fs_small; }
+        if (s == 1) { g_fs_screen |= m->res_fs_screen; if (u == GAME_DITHER_UNIT) g_fs_small |= m->res_fs_small; }
         g_ndtex++; g_ptr_n++;
         return;
     }
@@ -3154,9 +3158,9 @@ static void resolve_sampler(int s, VStage *v, int i) {
         VkImageView hudup = dither ? NULL : hud_up_view(s, t, vt, &view, dim, is_movie);      /* [affogato] GPU-upscaled HUD/UI texture (may end the pass) */
         if (hudup) rs_special = 1;
         if (g_ptm_on > 0) { LONG64 x = tk(); g_ptr[1] += x - rt0; rt0 = x; }
-        int fs_scr = (vt->rs || rs_keep_has(t)) ? 1 : 0;
-        int fs_sml = (!fs_scr && t->b.width <= 64 && t->b.height <= 64) ? 1 : 0;
-        if (s == 1) { g_fs_screen |= fs_scr; g_fs_small |= fs_sml; }      /* [witchtime] the dither */
+        int fs_scr = (vt->rs || rs_keep_has(t) || (vt->drawn && (t->b.width > 64 || t->b.height > 64))) ? 1 : 0;
+        int fs_sml = (!fs_scr && t->b.target == 1 && t->b.width == 64 && t->b.height == 64) ? 1 : 0;
+        if (s == 1) { g_fs_screen |= fs_scr; if (u == GAME_DITHER_UNIT) g_fs_small |= fs_sml; }      /* [witchtime] the dither */
         EView e;
         int attached = R.depth.tex == t;
         for (int k = 0; k < R.ncol; k++) attached |= R.col[k].tex == t;
@@ -3204,7 +3208,7 @@ static void resolve_sampler(int s, VStage *v, int i) {
             if (g_texmemo_on == 2 && m->res_ok && m->res_dim == dim &&
                 m->res_batch == g_tex_batch_gen &&
                 m->smp_gen == g_smp_gen && m->res_tex_gen == R.tex_mem_gen &&
-                !(s == 1 && u == 14 && m->res_is64) && !(s == 5 && vt->rs) &&
+                !(s == 1 && u == GAME_DITHER_UNIT && m->res_is64) && !(s == 5 && vt->rs) &&
                 m->t == t && m->res_vt == vt && vt->attach_gen != g_attach_gen && m->res_vt_touch == vt->touch_gen) {
                 static int said;
                 if ((m->res_view != g_dtex[g_ndtex].view || m->vk_smp != g_dtex[g_ndtex].smp || m->res_fs_screen != fs_scr || m->res_fs_small != fs_sml) && !said++)
@@ -5916,7 +5920,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
     {   uint32_t pc[5] = {(uint32_t)R.alpha_func, 0, 0, 0, 0};
         memcpy(&pc[1], &R.alpha_ref, 4); memcpy(&pc[2], &R.point_size, 4);
         if (RS_ON) {                               /* track O: mx_fcs = game pixels per image pixel of this pass (fragment stages translated with screen_scale); points shrink with the image */
-            int own = g_fs_small && !g_fs_screen;      /* [witchtime] a pattern, no screen image: the image's own pixels (the dither, above) */
+            int own = GAME_DITHER_OWN_PIXELS && g_fs_small && !g_fs_screen;      /* [witchtime] a pattern, no screen image: the image's own pixels (the dither, above) */
             float fcs = R.pass_rs && !own ? 1.0f / R.pass_sx : 1.0f, fcy = R.pass_rs && !own ? 1.0f / R.pass_sy : 1.0f, ps = R.pass_rs ? R.point_size * R.pass_sx : R.point_size;
             memcpy(&pc[3], &fcs, 4); memcpy(&pc[4], &fcy, 4); memcpy(&pc[2], &ps, 4);
         }
