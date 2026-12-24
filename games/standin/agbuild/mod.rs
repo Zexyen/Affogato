@@ -18,6 +18,7 @@ pub const EXPORTS: &[&str] = &[
     "game_fsr_w",
     "game_fsr_h",
     "game_fsr_phases",
+    "game_pace_hz",
     "game_rs_sx",
     "game_rs_sy",
     "game_mv_pairs",

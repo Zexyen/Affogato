@@ -81,6 +81,9 @@ static int g_pace_want = -1;                           /* 0 clock, 1 display loc
 static int g_hold_on = -1;                             /* present at the tick */
 static volatile LONG g_lock_k;                         /* display lock: refreshes per game frame, 0 = our own clock */
 static int g_pace_hz = 60;                             /* [Recomps#1] the ticks per second: 60, or frame_rate above 60 (gfx_options.c gfx_pace_rate); the guest's vsync event stays at 60 */
+static int g_pace_base = 60;                           /* gfx_pace_rate(); g_pace_hz is it, or frame generation's cap below it */
+static volatile LONG g_pace_cap;                       /* frame generation (nvn_vk_fg.c display_fg_cap): at most this many ticks a second, 0 = none; never under 60 */
+__declspec(dllimport) extern volatile int game_pace_hz;      /* game_shim_eh.c: g_pace_hz, for a game's frame clock hook (a fixed-step scene's even step follows the cap) */
 static volatile LONG64 g_lock_drops, g_lock_relocks;   /* [Recomps#1] finding 122: lock lost after a vblank gap / taken again */
 static volatile LONG64 g_drift_drops, g_drift_relocks; /* [Recomps#1] finding 125 (vsync = auto): lock dropped because the game's speed under it left 60 +-1.1 % / taken again */
 static int g_pace_auto;                                /* vsync = auto: the drift check may drop the lock (display: it only says so) */
@@ -117,22 +120,31 @@ static void pcore_init(void) {
     GetSystemCpuSetInformation(NULL, 0, &len, GetCurrentProcess(), 0);
     uint8_t *buf = len ? malloc(len) : NULL;
     if (!buf || !GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION)buf, len, &len, GetCurrentProcess(), 0)) { free(buf); return; }
-    int ncpu = 0, nslow = 0;
-    for (int pass = 0; pass < 2; pass++)
+    /* Few performance cores (a handheld's Intel: 2 performance + 8 efficiency cores beside them + 4 low power ones on their own
+     * cache): the frame's three threads on two cores were slower than left to the system (Hotel Luigi #163, a 4K scene on an
+     * RTX 5070 Ti: 31 fps against 36). With fewer than 4 performance processors the set also takes the efficiency cores on
+     * the same last-level cache; the low-power island (another cache) stays out. */
+    int ncpu = 0, nslow = 0, nwide = 0;
+    uint8_t llc[256] = {0};                        /* last-level caches the performance class sits on */
+    for (int pass = 0; pass < 3; pass++)
         for (ULONG at = 0; at + sizeof(SYSTEM_CPU_SET_INFORMATION) <= len; ) {
             PSYSTEM_CPU_SET_INFORMATION s = (PSYSTEM_CPU_SET_INFORMATION)(buf + at);
             if (!s->Size) break;
             if (s->Type == CpuSetInformation) {
-                if (!pass) { if (s->CpuSet.EfficiencyClass > g_class_max) g_class_max = s->CpuSet.EfficiencyClass; g_cpu_class[s->CpuSet.LogicalProcessorIndex] = s->CpuSet.EfficiencyClass; ncpu++; }
-                else if (s->CpuSet.EfficiencyClass == g_class_max) { if (g_pc_n < 128) g_pc_ids[g_pc_n++] = s->CpuSet.Id; }
-                else nslow++;
+                if (pass == 0) { if (s->CpuSet.EfficiencyClass > g_class_max) g_class_max = s->CpuSet.EfficiencyClass; g_cpu_class[s->CpuSet.LogicalProcessorIndex] = s->CpuSet.EfficiencyClass; ncpu++; }
+                else if (pass == 1) {
+                    if (s->CpuSet.EfficiencyClass == g_class_max) { if (g_pc_n < 128) g_pc_ids[g_pc_n++] = s->CpuSet.Id; llc[s->CpuSet.LastLevelCacheIndex] = 1; }
+                    else nslow++;
+                } else if (g_pc_n - nwide < 4 && s->CpuSet.EfficiencyClass < g_class_max && llc[s->CpuSet.LastLevelCacheIndex] && g_pc_n < 128) { g_pc_ids[g_pc_n++] = s->CpuSet.Id; nwide++; }
             }
             at += s->Size;
         }
     free(buf);
     if (!nslow) { g_pc_n = 0; printf("display: CPU: %d logical processors of one class: nothing to choose%c", ncpu, 10); return; }
-    printf("display: CPU: %d logical processors, %d of the performance class, %d of an efficiency class: %s%c", ncpu, g_pc_n, nslow,
-           g_pc_on ? "the game's main thread, the render thread and the refresh clock run on the performance class only; the process asks not to be throttled (AG_PCORES=0: left to the system)" : "left to the system (AG_PCORES=0)", 10);
+    printf("display: CPU: %d logical processors, %d of the performance class, %d of an efficiency class: %s%s%c", ncpu, g_pc_n - nwide, nslow,
+           g_pc_on ? "the game's main thread, the render thread and the refresh clock run on the performance class only; the process asks not to be throttled (AG_PCORES=0: left to the system)" : "left to the system (AG_PCORES=0)",
+           g_pc_on && nwide ? "; too few performance processors: also the efficiency cores on their cache" : "", 10);
+    if (nwide) printf("display: CPU: the frame's threads may run on %d processors (%d of them efficiency cores on the performance cores' cache)%c", g_pc_n, nwide, 10);
     if (g_pc_on) {
         PROCESS_POWER_THROTTLING_STATE st;
         memset(&st, 0, sizeof st);
@@ -235,7 +247,9 @@ static void pace_options(void) {
     g_hold_on = h ? atoi(h) != 0 : opt != 1 && opt != 2;               /* fifo: the swapchain holds the presents itself; off: at once, by request */
     { int latency_mode(void); if (!h && latency_mode() >= 2) g_hold_on = 0; }      /* L1: latency = lowest: the frame goes to the window as soon as it is ready */
     if (p && atof(p) > 0.02 && atof(p) < 0.98) g_lock_phase = atof(p);
-    g_pace_hz = gfx_pace_rate();
+    g_pace_base = gfx_pace_rate();
+    { LONG cap = g_pace_cap; g_pace_hz = cap > 0 && cap < g_pace_base ? (int)cap : g_pace_base; }
+    game_pace_hz = g_pace_hz;
     printf("display: pacing: %s %d Hz%s; a finished frame is presented %s%s%c", g_pace_want ? "locked to the display when its refresh rate is k x" : "our own clock at",
            g_pace_hz, g_pace_want ? " within 1.1 % (vsync = display / auto), else our own clock" : " (vsync = clock)", g_hold_on ? "at the next tick (steady cadence)" : "as soon as it is ready",
            g_pace_hz > 60 ? "; frame_rate above 60: the game is released on these ticks and its interval 0 is one tick, the guest's vsync event stays at 60 Hz" : "", 10);
@@ -245,15 +259,15 @@ static void pace_options(void) {
 void display_vsync_apply(void) { g_pace_want = -1; pace_options(); if (!g_pace_want) InterlockedExchange(&g_lock_k, 0); }
 /* vsync thread, once the refresh is measured: lock or not */
 static int pace_try_lock(void) {
-    double hz = (double)g_freq.QuadPart / g_vb_period, r = (double)g_pace_hz;      /* [Recomps#1] r: 60, or frame_rate above 60 */
+    double hz = (double)g_freq.QuadPart / g_vb_period, r = (double)g_pace_base;    /* [Recomps#1] r: 60, or frame_rate above 60 (not frame generation's cap: the lock outlives it, the cap only raises k in the vsync thread) */
     int k = (int)(hz / r + 0.5);
     double per = k ? hz / k : 0, off = k ? (per - r) / r : 1;
     if (k >= 1 && k <= 16 && off > -0.011 && off < 0.011) {
         printf("display: DISPLAY LOCK: %.3f Hz = %d refresh%s per game frame: the game runs at %.3f frames per second (%+.2f %% against %d), tick %.0f %% of a refresh after every %s vblank%c", hz, k, k > 1 ? "es" : "", per, off * 100.0,
-               g_pace_hz, g_lock_phase * 100.0, k == 1 ? "" : k == 2 ? "second" : "k-th", 10);
+               g_pace_base, g_lock_phase * 100.0, k == 1 ? "" : k == 2 ? "second" : "k-th", 10);
         return k;
     }
-    printf("display: %.3f Hz is not k x %d Hz within 1.1 %%: our own %d.000 Hz clock paces the game (a frame is on screen %.2f refreshes on average: they cannot all be equal)%c", hz, g_pace_hz, g_pace_hz, hz / r, 10);
+    printf("display: %.3f Hz is not k x %d Hz within 1.1 %%: our own %d.000 Hz clock paces the game (a frame is on screen %.2f refreshes on average: they cannot all be equal)%c", hz, g_pace_base, g_pace_hz, hz / r, 10);
     return 0;
 }
 
@@ -819,6 +833,15 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
         pace_options();
         display_perf_thread();
         for (;;) {
+            {   /* frame generation's cap (display_fg_cap) came or went: the clock goes on from now at the new rate */
+                LONG cap = g_pace_cap;
+                int want = cap > 0 && cap < g_pace_base ? (int)cap : g_pace_base;
+                if (want != g_pace_hz) {
+                    printf("display: frame generation: the game is released %d times a second (frame_rate %d)%s%c", want, g_pace_base,
+                           want < g_pace_base ? ": two presents a game frame through a present mode that waits for the display, which shows at most twice this" : ": the cap is off", 10);
+                    g_pace_hz = game_pace_hz = want; t0.QuadPart = 0; dr_t.QuadPart = 0;      /* (dr_t: the drift check's 5 s would mix the two rates) */
+                }
+            }
             if (g_pace_want && !lock_tried && g_vb_state == 2) {                  /* session 14: the refresh is measured: lock to it or not */
                 lock_tried = 1;
                 int k = pace_try_lock();
@@ -826,7 +849,12 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
             }
             if (g_pace_want && !lock_tried && g_vb_state == -1) { lock_tried = 1; printf("display: no vblank source: our own %d Hz clock%c", g_pace_hz, 10); }
             if (g_lock_k) {
-                LONG64 k = g_lock_k, vb_target = vb_last + k, vc, vq;
+                LONG64 k0 = g_lock_k, k = k0, vb_target, vc, vq;      /* k0: the lock's own (against frame_rate), k: with frame generation's cap */
+                if (g_pace_hz < g_pace_base && g_vb_period > 0) {      /* frame generation's cap: as many refreshes a game frame as the cap allows */
+                    LONG64 kc = (LONG64)((double)g_freq.QuadPart / g_vb_period / (double)g_pace_hz + 0.5);
+                    if (kc > k) k = kc;
+                }
+                vb_target = vb_last + k;
                 int timeouts = 0;
                 double period;
                 AcquireSRWLockExclusive(&g_vb_lock);
@@ -839,7 +867,7 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
                     t0.QuadPart = now.QuadPart - n * g_freq.QuadPart / g_pace_hz;
                     /* finding 122: not for the rest of the run (a player's RX 560 lost it once, 1,200 frames in, and ran 59.79 Hz
                      * against our 60.000 Hz clock from there): it is taken again after a second of regular vblanks */
-                    relock_k = (LONG)k; relock_vb = vc; relock_t = now;
+                    relock_k = (LONG)k0; relock_vb = vc; relock_t = now;
                     dr_t.QuadPart = 0;                                             /* finding 125: a new 5 s window once locked again */
                     if (InterlockedIncrement64(&g_lock_drops) <= 20)
                         printf("display: no vblank for 100 ms: display lock off, our own %d Hz clock goes on until the vblanks are regular again%c", g_pace_hz, 10);
@@ -864,7 +892,7 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
                     } else if (out) {
                         LONG64 d = InterlockedIncrement64(&g_drift_drops);
                         InterlockedExchange(&g_lock_k, 0);
-                        drift_k = d < 3 ? (LONG)k : 0;
+                        drift_k = d < 3 ? (LONG)k0 : 0;
                         dr_vb = g_vb_count; dr_vt = now; dr_t.QuadPart = 0;
                         printf("display: the game ran at %.3f frames per second under the display lock over the last 5 s (%+.2f %% against %d; refresh %.3f Hz at the lock, %.3f now): not within 1.1 %% (a variable refresh rate?): our own %d.000 Hz clock paces the game %s%c",
                                fps, off * 100.0, g_pace_hz, lock_hz, (double)g_freq.QuadPart / g_vb_period, g_pace_hz, drift_k ? "until the vblanks come at the lock's rate again" : "for the rest of the run (3 drops)", 10);
@@ -899,7 +927,7 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
                 AcquireSRWLockExclusive(&g_vb_lock);
                 vcount = g_vb_count;
                 ReleaseSRWLockExclusive(&g_vb_lock);
-                double hz = (double)(vcount - dr_vb) * (double)g_freq.QuadPart / (double)(now.QuadPart - dr_vt.QuadPart), off = hz / drift_k / (double)g_pace_hz - 1.0;
+                double hz = (double)(vcount - dr_vb) * (double)g_freq.QuadPart / (double)(now.QuadPart - dr_vt.QuadPart), off = hz / drift_k / (double)g_pace_base - 1.0;      /* (drift_k is against frame_rate, as pace_try_lock took it) */
                 if (hz > lock_hz * 0.997 && hz < lock_hz * 1.003 && off > -0.011 && off < 0.011) {      /* the vblanks come at the lock's rate again */
                     vb_last = vcount;
                     InterlockedExchange(&g_lock_k, drift_k);
@@ -984,14 +1012,15 @@ static volatile LONG g_interval = 1;         /* nvnWindowSetPresentInterval: dis
 void display_set_interval(int n) { InterlockedExchange(&g_interval, n < 0 ? 0 : n > 5 ? 5 : n); }
 int display_interval(void) { return (int)g_interval; }
 /* [Recomps#1] the interval the pacing uses: above 60 fps the lifted frame-rate patch asks for 0 (do not wait) at every
- * present; when display.c paces at frame_rate (g_pace_hz > 60) that is one of its ticks */
-static LONG64 eff_interval(void) { LONG iv = g_interval; return iv ? iv : g_pace_hz > 60 ? 1 : 0; }
+ * present; when display.c paces at frame_rate (g_pace_base > 60) that is one of its ticks */
+static LONG64 eff_interval(void) { LONG iv = g_interval; return iv ? iv : g_pace_base > 60 ? 1 : 0; }      /* (g_pace_base: frame generation's cap to 60 keeps the game's above-60 mode) */
 /* The next tick due after `prev` for present interval `iv`. The game counts an interval of 2 or more in the console's 60 Hz
  * refreshes (2 = 30 fps, 3 = 20, 4 = 15), so it keeps that real time at any frame_rate; 1 is one tick of frame_rate. A 30 fps
- * game that is made to run faster has to ask for interval 1 (a patch or override of its nvnWindowSetPresentInterval call). */
+ * game that is made to run faster has to ask for interval 1 (a patch or override of its nvnWindowSetPresentInterval call). Above 60 vs
+ * below is frame_rate's (g_pace_base): frame generation's cap (60 .. frame_rate) changes only the tick rate. */
 static LONG64 next_due_tick(LONG64 prev, LONG64 iv) {
     LONG64 hz = 60 / (iv > 0 ? iv : 1);
-    if (g_pace_hz == 60 || iv <= 1) return prev + iv;
+    if ((g_pace_hz == 60 && g_pace_base == 60) || iv <= 1) return prev + iv;
     if (hz >= g_pace_hz) return prev + 1;
     return ((prev * hz / g_pace_hz + 1) * g_pace_hz + hz - 1) / hz;        /* the first tick of the next 1 / hz period */
 }
@@ -1311,6 +1340,11 @@ int display_present_defer(void) {
 /* Render thread, after it has stored the kept present: 1 = the tick came meanwhile, present now. (The vsync thread looks
  * at g_defer_target AFTER it has published the tick, this looks at the tick AFTER the target is set: one of the two sees it.) */
 double display_refresh_hz(void) { return g_vb_state == 2 && g_vb_period > 0 ? (double)g_freq.QuadPart / g_vb_period : 0.0; }      /* [witchtime] nvn_vk_fg.c: the display's measured rate, 0 = not known */
+/* nvn_vk_fg.c, render thread, every frame: frame generation's cap on the game's rate (0: none). With a present mode that waits
+ * for the display (fifo) every game frame is two presents, so above half the refresh the generator stood aside. The cap is
+ * never under 60 (nvn_vk_fg.c gives 0 below a 120 Hz display): a scene of 60 exact steps a second keeps its cadence.
+ * The vsync thread takes the new rate at its next tick. Returns the rate the game is released at now. */
+int display_fg_cap(int hz) { if (hz && hz < 60) hz = 0; if (g_pace_cap != hz) InterlockedExchange(&g_pace_cap, hz); return g_pace_hz; }
 int display_present_due(void) { LONG64 t = g_defer_target; return t && g_vsync_n >= t; }
 void display_present_flushed(void) { InterlockedExchange64(&g_defer_target, 0); }
 /* Render thread, right after vkQueuePresentKHR returned: what the screen gets (see the comment at the top). */

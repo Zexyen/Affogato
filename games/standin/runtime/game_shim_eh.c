@@ -34,6 +34,11 @@ __declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *
  * has the step of a scene's frame at any rate, step_whole.h whole steps for a game that keeps more than one cutscene time. */
 __declspec(dllexport) volatile int game_cutscene_fps;
 
+/* The ticks a second display.c releases the game at now: frame_rate, or frame generation's cap from 60 up to it (0 = not
+ * yet). A frame clock hook that gives a fixed-step scene an even step takes the rate from here, not from AG_PACE_RATE:
+ *     rate > 60 && game_pace_hz >= 60 && game_pace_hz < rate ? game_pace_hz : rate */
+__declspec(dllexport) volatile int game_pace_hz;
+
 /* Model detail (model_lod = game | highest) and Effects (effects = game | reduced): 0 = not read yet, 1 the game's own,
  * 2 highest / reduced; runtime/pcmenu.c changes them live. A host override of the function that picks a mesh's level of
  * detail, and of the one that starts an effect, reads its variable each call and takes the first value from the environment:
