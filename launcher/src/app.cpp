@@ -149,6 +149,8 @@ const std::vector<SettingDef>& setting_defs()
 		{"audio_output", "Audio output", "Surround sends the game's own 5.1 mix to your sound device; next start", {{"stereo", "Stereo"}, {"surround", "Surround (5.1)"}}, 4, "stereo"},
 		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
 			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
+		{"multiplayer", "Play over", "The game's local wireless play with other players: Steam lobbies (Steam must be running) or this network", {{"off", "Off"}, {"steam", "Steam"}, {"lan", "LAN"}}, 4, "off"},
+		{"steam_lobby_privacy", "Steam lobby privacy", "Who sees and can join a room you host over Steam", {{"friends", "Friends only"}, {"public", "Public"}, {"private", "Private"}}, 4, "friends"},
 		// the launcher's own (config/launcher.ini; the game never reads it): App::sound, update::check
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 		{"check_updates", "Check for updates", "Asks GitHub for a newer release at each start", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
@@ -349,6 +351,8 @@ bool App::init(int argc, char** argv)
 			returned_code = std::atoi(argv[i + 1]);
 		else if (!std::strcmp(argv[i], "--play"))
 			want_play = play_only = true;
+		else if (!std::strcmp(argv[i], "+connect_lobby") && i + 1 < argc)      // Steam started it from an invite: mp_net.c takes it from here
+			set_env("AG_JOIN_LOBBY", argv[++i], true);
 	if (returned_code == PROGRAM_SWITCH_EXIT)
 	{                                            // the game ended with nn::oe::ExecuteProgram: the program it asked for, now
 		const int p = program_switch_target(paths);

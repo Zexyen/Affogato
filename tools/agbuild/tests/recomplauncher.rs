@@ -113,7 +113,8 @@ fn plain(label: &Value) -> String {
 #[test]
 fn settings_are_the_launchers() {
     let app = read("launcher/src/app.cpp");
-    let options = read(between(&app, "#include \"../../", "\"")); // games/<slug>/runtime/game_options.h
+    let options = between(&app, "#include \"../../", "\""); // games/<slug>/runtime/game_options.h, which includes mp_game.h
+    let options = read(options) + &read(&options.replace("game_options.h", "mp_game.h"));
     let defs = rows(&app, &languages(&options));
     let manifest: Value = serde_json::from_str(&read("recomplauncher.json")).unwrap();
     let (graphics, controllers) = (read("config/graphics.ini"), read("config/controllers.ini"));

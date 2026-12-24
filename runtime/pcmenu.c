@@ -73,15 +73,25 @@ const char *mod_switch_mod_name(int i);                    /* the mod's folder n
 int mod_switch_mod_get(int i);                             /* 1 when any of its switches runs now */
 int mod_switch_mod_set(int i, int on);                     /* writes mods.ini and switches the game's code; 0: mods.ini not written; 2: written, but its blocks are off */
 
-/* A_PROMPTS..A_LAYOUT, A_MCAM..A_PAD_RESET: keys of controllers.ini (A_PADKEY: one of k_pad_keys). A_PAGE_*: subpages for Keyboard & Mouse and Controller remapping. A_QUIT: ends the game. A_MOD: the Mods tab's rows, slot = the mod. */
+int display_clipboard_set(const char *text);
+int display_clipboard_get(char *out, size_t cap);
+void mp_apply_options(void);                               /* mp_net.c */
+void mp_status_text(char *buf, size_t cap);
+int  mp_lobby_code(char *buf, size_t cap);
+int  mp_open_steam_invite(void);
+int  mp_join_by_code(const char *code, char *msg_out, size_t msg_cap);
+void mp_leave_lobby(void);
+
+/* A_PROMPTS..A_LAYOUT, A_MCAM..A_PAD_RESET: keys of controllers.ini (A_PADKEY: one of k_pad_keys). A_PAGE_*: subpages for Keyboard & Mouse and Controller remapping. A_QUIT: ends the game. A_MOD: the Mods tab's rows, slot = the mod. A_MP_*: the Multiplayer tab's; from A_MP_STATUS on they are not options. */
 enum {
     A_LIVE, A_CUT, A_MODEL, A_EFFECTS, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART,
     A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_PAGE_KB, A_PAGE_PAD, A_QUIT,
     A_MCAM, A_MSENS, A_MINV, A_KB_BIND, A_KB_RESET,
-    A_PAD_BIND, A_PAD_RESET, A_PADKEY, A_MOD
+    A_PAD_BIND, A_PAD_RESET, A_PADKEY, A_MOD,
+    A_MP_LIVE, A_MP_STATUS, A_MP_INVITE, A_MP_COPY, A_MP_JOIN, A_MP_LEAVE
 };
-enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLS, PG_GENERAL, PG_MODS, PG_TABS, PG_KB = PG_TABS, PG_PAD, PG_ALL = -1 };      /* PG_TABS: how many are tabs; PG_ALL: on every tab */
-static const char *const k_tabs[PG_TABS] = {"Display", "Graphics", "Controls", "General", "Mods"};
+enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLS, PG_GENERAL, PG_MP, PG_MODS, PG_TABS, PG_KB = PG_TABS, PG_PAD, PG_ALL = -1 };      /* PG_TABS: how many are tabs; PG_ALL: on every tab */
+static const char *const k_tabs[PG_TABS] = {"Display", "Graphics", "Controls", "General", "Multiplayer", "Mods"};
 #define ROW_VALUES 20                                      /* (the values end with a NULL) */
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
@@ -185,6 +195,21 @@ static const Row k_rows[] = {
      {"stereo", "surround"}, {"Stereo", "Surround (5.1)"}, PG_GENERAL},
     {"volume", "Volume", "The game's loudness. 100 % is the game's own level; above it the loudest passages can distort.", NULL, "100", A_LIVE, 0,
      {"0", "25", "50", "75", "100", "125", "150", "175", "200"}, {"Muted", "25 %", "50 %", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %"}, PG_GENERAL},
+    /* ---- Multiplayer: there with the game's GAME_MULTIPLAYER (games/<slug>/runtime/mp_game.h) ---- */
+    {"mp_status", "Status", "What the connection does now. Rooms are made and joined in the game itself: open its " GAME_MP_WHERE ".", NULL, "", A_MP_STATUS, 0,
+     {"status"}, {""}, PG_MP},
+    {"multiplayer", "Play over", "The game's " GAME_MP_WHERE " with other players. Steam: rooms are Steam lobbies, no port forwarding; Steam must be running. LAN: this network. Off: nobody is nearby.", "AG_MULTIPLAYER", "off", A_MP_LIVE, 0,
+     {"off", "steam", "lan"}, {"Off", "Steam", "LAN"}, PG_MP},
+    {"steam_lobby_privacy", "Steam lobby privacy", "Who sees and can join a room you host over Steam. A private room is joined by an invite or its lobby code.", NULL, "friends", A_MP_LIVE, 0,
+     {"friends", "public", "private"}, {"Friends only", "Public", "Private"}, PG_MP},
+    {"mp_invite", "Invite Steam friends", "Opens Steam's invite window for the room you are in.", NULL, "invite", A_MP_INVITE, 0,
+     {"invite"}, {"Invite"}, PG_MP},
+    {"mp_copy", "Copy lobby code", "Copies the room's " GAME_MP_CODE_PREFIX "... code (LAN: its address) to the clipboard, to send to a friend.", NULL, "copy", A_MP_COPY, 0,
+     {"copy"}, {"Copy"}, PG_MP},
+    {"mp_join", "Join from clipboard", "Takes a " GAME_MP_CODE_PREFIX "... lobby code, a steam://joinlobby link or a LAN address from the clipboard. Then open the game's " GAME_MP_WHERE ".", NULL, "join", A_MP_JOIN, 0,
+     {"join"}, {"Join"}, PG_MP},
+    {"mp_leave", "Leave lobby", "Leaves the room, or forgets a lobby code that waits to be joined.", NULL, "leave", A_MP_LEAVE, 0,
+     {"leave"}, {"Leave"}, PG_MP},
     /* ---- Mods: a slot a mod (shown while n < mod_switch_mod_count()) ---- */
     MOD_ROW(0), MOD_ROW(1), MOD_ROW(2), MOD_ROW(3), MOD_ROW(4), MOD_ROW(5), MOD_ROW(6), MOD_ROW(7),
     MOD_ROW(8), MOD_ROW(9), MOD_ROW(10), MOD_ROW(11), MOD_ROW(12), MOD_ROW(13), MOD_ROW(14), MOD_ROW(15),
@@ -345,7 +370,7 @@ static void mods_show(void) {                              /* the Mods rows from
     for (int i = 0; i < NROW; i++)
         if (k_rows[i].apply == A_MOD) { g_shown[i] = k_rows[i].slot < g_mods; g_cur[i] = g_start[i] = g_shown[i] && mod_switch_mod_get(k_rows[i].slot) != 0; }
 }
-static int tab_on(int t) { return t != PG_MODS || g_mods > 0; }
+static int tab_on(int t) { return t == PG_MODS ? g_mods > 0 : t != PG_MP || GAME_MULTIPLAYER; }
 static void page_switch(int page, int restore_sel) {
     if (page == PG_MODS) mods_show();
     if (g_page < PG_TABS && page >= PG_TABS) g_tab_sel = g_sel;
@@ -369,7 +394,7 @@ static void menu_init(void) {                              /* the first opening:
     char v[64];
     for (int i = 0; i < NROW; i++) {
         const Row *r = &k_rows[i];
-        if (r->apply == A_KB_BIND || r->apply == A_PAD_BIND || r->apply == A_KB_RESET || r->apply == A_PAD_RESET || r->apply == A_PAGE_KB || r->apply == A_PAGE_PAD || r->apply == A_QUIT) {
+        if (r->apply == A_KB_BIND || r->apply == A_PAD_BIND || r->apply == A_KB_RESET || r->apply == A_PAD_RESET || r->apply == A_PAGE_KB || r->apply == A_PAGE_PAD || r->apply == A_QUIT || r->apply >= A_MP_STATUS) {
             g_shown[i] = 1; g_cur[i] = 0; g_start[i] = 0; g_lock_why[i] = 0; continue;
         }
         if (r->apply == A_MOD) continue;                   /* (mods_show) */
@@ -583,6 +608,7 @@ static const char *row_label(int i) {
 static const char *val_name(int i) {
     static char buf[64];
     const Row *r = &k_rows[i];
+    if (r->apply == A_MP_STATUS) { mp_status_text(buf, sizeof buf); return buf; }
     if (i == g_cap) return r->apply == A_KB_BIND ? "Press a key..." : "Press a button...";
     if (r->apply == A_QUIT && g_quit_ask) return "Press again to quit";
     if ((r->apply == A_KB_RESET || r->apply == A_PAD_RESET) && g_reset_ask) return "Press again to reset";
@@ -786,7 +812,7 @@ static void draw_panel_words(int W, int H, float s) {
         Rgb vc = g_lock_why[i] ? C_MUTED : cap ? C_WHITE : (!strcmp(v, "Unbound") ? C_MUTED : sel ? C_ACCENT_HI : C_ACCENT);
         text(&g_f_uib, (vx0 + vx1) / 2 - vw / 2, base, v, dvpx, vc, 0);
         int arrows = !g_lock_why[i] && !cap && r->apply != A_PAGE_KB && r->apply != A_PAGE_PAD &&
-                     r->apply != A_QUIT && r->apply != A_KB_RESET && r->apply != A_PAD_RESET;
+                     r->apply != A_QUIT && r->apply != A_KB_RESET && r->apply != A_PAD_RESET && r->apply < A_MP_STATUS;
         if (arrows) {
             text_a(&g_f_ui, vx0, base, "\xE2\x80\xB9", vpx * 1.2f, sel ? C_WHITE : C_MUTED, 0, sel ? 1 : 0.7f);
             text_a(&g_f_ui, vx1 - text_w(&g_f_ui, "\xE2\x80\xBA", vpx * 1.2f, 0), base, "\xE2\x80\xBA", vpx * 1.2f, sel ? C_WHITE : C_MUTED, 0, sel ? 1 : 0.7f);
@@ -847,7 +873,8 @@ static void draw_panel_words(int W, int H, float s) {
     else snprintf(fl, sizeof fl, "%s", k_rows[g_sel].apply == A_KB_BIND || k_rows[g_sel].apply == A_PAD_BIND ? "Del / Right-click: Unbind" : "F1  \xC2\xB7  Start + Select");
     text(&g_f_ui, left, fb, fl, 13 * s, C_MUTED, 0.3f * s);
     const char *act = (k_rows[g_sel].apply == A_KB_BIND || k_rows[g_sel].apply == A_PAD_BIND) ? "Bind"
-                    : (k_rows[g_sel].apply == A_PAGE_KB || k_rows[g_sel].apply == A_PAGE_PAD) ? "Open" : "Change";
+                    : (k_rows[g_sel].apply == A_PAGE_KB || k_rows[g_sel].apply == A_PAGE_PAD) ? "Open"
+                    : k_rows[g_sel].apply >= A_MP_STATUS ? "Select" : "Change";
     const char *close = g_page >= PG_TABS ? "Back" : "Close";
     float wc = hint_btn(0, fb, fpx, g_swap ? 1 : 0, act, C_TEXT, C_FOOT, C_TEXT, 0);
     float wb = hint_btn(0, fb, fpx, g_swap ? 0 : 1, close, C_TEXT, C_FOOT, C_TEXT, 0);
@@ -1073,7 +1100,7 @@ static void add_work(LONG bit) { LONG o; do o = g_work; while (InterlockedCompar
 static void set_value(int i, int k) {                    /* value k of row i: written, and applied where it can be */
     const Row *r = &k_rows[i];
     if (g_lock_why[i] || k < 0 || k >= row_count(i) || k == g_cur[i]) return;
-    if (r->apply == A_PAGE_KB || r->apply == A_PAGE_PAD || r->apply == A_QUIT || r->apply == A_KB_BIND || r->apply == A_KB_RESET || r->apply == A_PAD_RESET) return;
+    if (r->apply == A_PAGE_KB || r->apply == A_PAGE_PAD || r->apply == A_QUIT || r->apply == A_KB_BIND || r->apply == A_KB_RESET || r->apply == A_PAD_RESET || r->apply >= A_MP_STATUS) return;
     if (r->apply == A_PAD_BIND) {
         int phys = k - 1;                                  /* 0 -> -1 (Unbound), 1..16 -> Pro button 0..15 */
         if (nnpad_pad_bind(r->slot, phys, phys >= 0)) {
@@ -1113,6 +1140,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
         /* fallthrough */
     case A_SIZE: if (!display_window_apply()) g_nowin = 1; break;
     case A_SCALE: if (!g_open) add_work(4); break;         /* (the panel: when it closes) */
+    case A_MP_LIVE: mp_apply_options(); break;
     default: break;
     }
     printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], !row_restart(i) ? "applied" : r->apply == A_SCALE ? "applies when the panel closes" : "applies at the next start");
@@ -1192,6 +1220,28 @@ static int activate(int i, int dir) {                      /* A or a click on a 
             snprintf(g_status, sizeof g_status, "Controller defaults restored");
             printf("pcmenu: controller defaults restored\n");
         }
+        return 1;
+    }
+    if (r->apply == A_MP_STATUS) return 1;
+    if (r->apply == A_MP_INVITE) {
+        snprintf(g_status, sizeof g_status, "%s", mp_open_steam_invite() ? "Steam's invite window is open" : "Host or join a Steam room first");
+        return 1;
+    }
+    if (r->apply == A_MP_COPY) {
+        char code[64];
+        if (mp_lobby_code(code, sizeof code) && display_clipboard_set(code)) snprintf(g_status, sizeof g_status, "Copied %s", code);
+        else snprintf(g_status, sizeof g_status, "No room: nothing to copy");
+        return 1;
+    }
+    if (r->apply == A_MP_JOIN) {
+        char clip[128];
+        display_clipboard_get(clip, sizeof clip);
+        mp_join_by_code(clip, g_status, sizeof g_status);
+        return 1;
+    }
+    if (r->apply == A_MP_LEAVE) {
+        mp_leave_lobby();
+        snprintf(g_status, sizeof g_status, "Left");
         return 1;
     }
     change(i, dir, 1);
@@ -1334,6 +1384,11 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
             while (!row_on(g_sel) && g_sel > 0) g_sel--;
             if (!row_on(g_sel)) page_switch(g_page, -1);
             g_ver++;
+        }
+        if (g_page == PG_MP) {                             /* players come and go while the panel is open */
+            static char shown[64]; char st[64];
+            mp_status_text(st, sizeof st);
+            if (strcmp(st, shown)) { memcpy(shown, st, sizeof shown); g_ver++; }
         }
         if (g_sel != was_sel || g_page != was_page || g_scroll != was_scroll || memcmp(was_cur, g_cur, sizeof g_cur)) g_ver++;
         ReleaseSRWLockExclusive(&g_lock);

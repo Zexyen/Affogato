@@ -1,7 +1,6 @@
 /* Network-facing leftovers of an OFFLINE console, plus the run-time shader compiler entry points.
  *
  * LIFTED from the SDK (sdklift_gen.c), not here:
- *   nn::socket::InetAton / InetNtoa / InetNtop / InetPton (pure conversions),
  *   nn::bcat::DeliveryCacheProgress getters (GetStatus, GetResult, GetWholeTotal, GetWholeDownloaded),
  *   nn::friends::Friend / FriendPresence / Profile getters (plain field reads),
  *   nn::account::CachedNintendoAccountInfo getters, nn::ldn::MakeBroadcastAddress, nn::ngc::CountNumbers,
@@ -12,7 +11,7 @@
  * DeliveryCacheDirectory C1, ec::ShopServiceAccessor::AsyncResponse C1 ([sdk] 0x18de00).
  *
  * Answered here:
- *  - nn::nifm leftovers, nn::socket / nnsocket*, nn::ssl / nnssl*, nn::nsd, nn::ldn, nn::ec::ShopServiceAccessor: see nnnet_c4a.inc.
+ *  - nn::nifm leftovers, nn::socket / nnsocket* (InetNtoa / InetPton / InetNtop: below), nn::ssl / nnssl*, nn::nsd, nn::ldn, nn::ec::ShopServiceAccessor: see nnnet_c4a.inc.
  *  - nn::bcat::DeliveryCacheFile::Read: [sdk] 0xc47e0 a file that is not open gives 0xe7a (module 122,
  *    description 7); no file can be open because DeliveryCacheFile::Open fails (nnsdk.c).
  *  - nn::ec::ShopServiceAccessor::AsyncResponse: [sdk] 0x18e390 TryWait is true when no request is attached
@@ -34,6 +33,7 @@
 #include <windows.h>
 #include <wincrypt.h>
 #include "sdklift.h"
+#include "mp_net.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -77,11 +77,38 @@ static void friends_UserPresence_Initialize(Ctx *c) {     /* (this, const Uid &)
     if (!r) { wr64(self, rd64(uid)); wr64(self + 8, rd64(uid + 8)); }
     RET(r);
 }
+static void socket_InetNtoa(Ctx *c) {
+    static _Thread_local char buf[24];
+    uint32_t a = (uint32_t)A0;
+    snprintf(buf, sizeof buf, "%u.%u.%u.%u", a & 0xff, (a >> 8) & 0xff, (a >> 16) & 0xff, (a >> 24) & 0xff);
+    RET(P(buf));
+}
+static void socket_InetPton(Ctx *c) {                     /* (int af, const char *src, void *dst) -> int */
+    int af = (int)A0;
+    const char *src = (const char *)(uintptr_t)A1;
+    void *dst = (void *)(uintptr_t)A2;
+    if (af != 2 || !src || !dst) { RET(0); return; }
+    struct in_addr addr;
+    int r = inet_pton(AF_INET, src, &addr);
+    if (r == 1) memcpy(dst, &addr, 4);
+    RET(r);
+}
+static void socket_InetNtop(Ctx *c) {                     /* (int af, const void *src, char *dst, uint32_t size) -> const char * */
+    int af = (int)A0;
+    const void *src = (const void *)(uintptr_t)A1;
+    char *dst = (char *)(uintptr_t)A2;
+    uint32_t sz = (uint32_t)A3;
+    if (af != 2 || !src || !dst || sz < 8) { RET(0); return; }
+    RET(inet_ntop(AF_INET, src, dst, sz) ? P(dst) : 0);
+}
 static void c5a_register(void);                           /* nnsvc_c5a.inc: account, friends, bcat directory / file, ngc, pdm, pl VR */
 static void c4a_register(void);                           /* nnnet_c4a.inc: nifm, sockets, ssl, nsd, ldn, ec accessor */
 void nnnet_register_final(void) {                          /* after every other table (nnsdk2.c): replaces the do-nothing versions */
     static const ImportDef defs[] = {
         {"_ZN2nn7friends12UserPresence10InitializeERKNS_7account3UidE", friends_UserPresence_Initialize},
+        {"_ZN2nn6socket8InetNtoaE7in_addr", socket_InetNtoa},
+        {"_ZN2nn6socket8InetPtonEiPKcPv", socket_InetPton},
+        {"_ZN2nn6socket8InetNtopEiPKvPcj", socket_InetNtop},
     };
     register_imports(defs, (int)(sizeof defs / sizeof defs[0]));
     c4a_register();

@@ -1,9 +1,10 @@
 /* What the settings menus show of this game: the panel (runtime/pcmenu.c) and the launcher (launcher/src/app.cpp) both
- * read this file, so a game sets it in one place. Plain C and C++, no includes but string.h.
+ * read this file, so a game sets it in one place. Plain C and C++, no includes but string.h and mp_game.h.
  * A row that needs a hook in the game stays hidden in both until the game has the hook and says so here. */
 #ifndef GAME_OPTIONS_H
 #define GAME_OPTIONS_H
 #include <string.h>
+#include "mp_game.h"
 
 /* The languages the game takes (its control data, or what its language tables accept): the nn::settings code and the name
  * shown, in the order of the Language row. language_pick.h chooses among them; the first is the answer for a system
@@ -58,6 +59,8 @@ static inline int game_row(const char *key) {
     if (!strcmp(key, "mouse_spin")) return GAME_HAS_MOUSE_SPIN;
     if (!strcmp(key, "mash_assist")) return GAME_HAS_MASH_ASSIST;
     if (!strcmp(key, "audio_output")) return GAME_HAS_SURROUND;
+    if (!strcmp(key, "multiplayer")) return GAME_MULTIPLAYER;
+    if (!strcmp(key, "steam_lobby_privacy")) return GAME_MULTIPLAYER;
     if (!strcmp(key, "xbox_buttons")) return GAME_HAS_XBOX_COLOURED;
     return 1;
 }

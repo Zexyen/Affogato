@@ -21,6 +21,14 @@ void display_quit(void) {}
 int display_window_apply(void) { return 1; }
 void display_mouse_want(int on) { (void)on; }
 int display_mouse_wheel_take(void) { return 0; }
+int display_clipboard_set(const char *t) { (void)t; return 0; }
+int display_clipboard_get(char *out, size_t cap) { (void)cap; out[0] = 0; return 0; }
+void mp_apply_options(void) { }
+void mp_status_text(char *buf, size_t cap) { snprintf(buf, cap, "Offline (solo)"); }
+int mp_lobby_code(char *buf, size_t cap) { (void)cap; buf[0] = 0; return 0; }
+int mp_open_steam_invite(void) { return 0; }
+int mp_join_by_code(const char *code, char *msg, size_t cap) { (void)code; snprintf(msg, cap, "Invalid lobby code"); return 0; }
+void mp_leave_lobby(void) { }
 int mod_switch_mod_count(void) { return 0; }
 const char *mod_switch_mod_name(int i) { (void)i; return ""; }
 int mod_switch_mod_get(int i) { (void)i; return 0; }
