@@ -243,6 +243,7 @@ body {
 .settings-card {
 	padding: 12dp 22dp;
 	gap: 0;
+	overflow-y: auto;              /* a section with more rows than fit */
 }
 .build-card {
 	gap: 20dp;
@@ -504,6 +505,7 @@ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; h
 .tab.on { color: #f5f7fb; border-bottom-color: #d99a4e; }
 
 .srow {
+	flex-shrink: 0;
 	min-height: 58dp;
 	padding: 8dp 14dp;
 	display: flex;

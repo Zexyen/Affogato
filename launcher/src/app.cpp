@@ -836,7 +836,11 @@ void App::focus_first()
 	doc->GetElementsByClassName(list, "autofocus");                // the other screens' are there too, hidden (data-if)
 	for (Rml::Element* e : list)
 		if (e->IsVisible(true) && e->Focus(true))
+		{
+			e->ScrollIntoView(true);                       // a scrolled list (settings) back to its top for the new tab,
+			e->GetParentNode()->SetScrollTop(0);           // its padding too
 			return;
+		}
 }
 
 // ---------------------------------------------------------------------------------------------------- input
