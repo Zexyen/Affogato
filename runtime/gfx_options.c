@@ -176,11 +176,12 @@ static const char *const k_default_ini =
 ";   A host multiplayer = lan also asks directly, for a VPN that carries no broadcasts. AG_LAN_HOST wins.\r\n"
 "lan_host =\r\n"
 "\r\n"
-"; frame_rate = 60      (60 .. 960; any integer in this range)\r\n"
-";   60: 60 fps. 61 .. 960: the game's frame clock measures real time (its 1.0 floor lowered,\r\n"
+"; frame_rate = 60      (30 .. 960; any integer in this range)\r\n"
+";   60: 60 fps. 30 .. 59: the runtime paces the game at this value, for a slower PC or a 40 Hz handheld mode.\r\n"
+";   61 .. 960: the game's frame clock measures real time (its 1.0 floor lowered,\r\n"
 ";   games/standin/runtime/game_shim_eh.c h_frame_clock) and the runtime paces the game at this value; cutscenes\r\n"
 ";   run at it too (as cutscene_fps = 60). Frame-locked counters are scaled to real time\r\n"
-";   (games/standin/lifter/fps_counters.txt). Any integer from 60 to 960 can be written here directly.\r\n"
+";   (games/standin/lifter/fps_counters.txt). Any integer from 30 to 960 can be written here directly.\r\n"
 "frame_rate = 60\r\n"
 "\r\n"
 "; cutscene_fps = 30 | 60\r\n"
@@ -439,7 +440,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "frame_generator")) { int k = framegen_of(val); if (k >= 1 && k <= 3) o->frame_gen_kind = k; }
         else if (!_stricmp(key, "aspect")) o->aspect_stretch = !_stricmp(val, "stretch");      /* [Recomps#1] */
         else if (!_stricmp(key, "shader_prepare")) o->shader_prepare = !_stricmp(val, "background") ? 1 : !_stricmp(val, "off") ? 2 : 0;
-        else if (!_stricmp(key, "frame_rate")) { int v = atoi(val); o->frame_rate = v < 60 ? 60 : v > 960 ? 960 : v; }      /* [Recomps#1] arbitrary 60 .. 960 fps */
+        else if (!_stricmp(key, "frame_rate")) { int v = atoi(val); o->frame_rate = v <= 0 ? 60 : v < 30 ? 30 : v > 960 ? 960 : v; }      /* [Recomps#1] arbitrary 30 .. 960 fps */
         else if (!_stricmp(key, "hdr")) o->hdr = !_stricmp(val, "off") ? 1 : !_stricmp(val, "on") ? 2 : 0;      /* [Recomps#1] finding 147 */
         else if (!_stricmp(key, "hdr_format")) o->hdr_scrgb = !_stricmp(val, "scrgb");
         else if (!_stricmp(key, "hdr_paper_white")) { float v = (float)atof(val); o->hdr_paper_white = v >= 80.0f && v <= 1000.0f ? v : 0.0f; }      /* auto, or a value out of range */
@@ -454,9 +455,9 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     }
     if (f) fclose(f);
     if (!o->frame_rate) o->frame_rate = 60;
-    {   /* AG_FRAME_RATE wins over graphics.ini (60 .. 960) */
+    {   /* AG_FRAME_RATE wins over graphics.ini (30 .. 960) */
         const char *e = getenv("AG_FRAME_RATE");
-        if (e && e[0]) { int v = atoi(e); o->frame_rate = v < 60 ? 60 : v > 960 ? 960 : v; }
+        if (e && e[0]) { int v = atoi(e); o->frame_rate = v <= 0 ? 60 : v < 30 ? 30 : v > 960 ? 960 : v; }
     }
     if (getenv("AG_UPSCALER")) o->upscaler = upscaler_of(getenv("AG_UPSCALER"));      /* [witchtime] issue 118 */
     if (getenv("AG_COLOR_DEPTH")) o->color_depth16 = atoi(getenv("AG_COLOR_DEPTH")) == 16 || !strcmp(getenv("AG_COLOR_DEPTH"), "alt");      /* [witchtime] from Moon River #152 (alt: TEST, nvn_vk_draw.c rt16_alt) */
@@ -499,7 +500,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     if (!arg && o->aspect_ratio > 0.0f && !getenv("RECOMPS_ASPECT")) { char n[32]; snprintf(n, sizeof n, "%.6f", o->aspect_ratio); _putenv_s("RECOMPS_ASPECT", n); }
     { const char *e = getenv("RECOMPS_HUD_CENTRE"); if (e) o->hud_centre = atoi(e) != 0; else if (o->hud_centre) _putenv_s("RECOMPS_HUD_CENTRE", "1"); }
     if (getenv("RECOMPS_ASPECT")) printf("graphics options: aspect_ratio %s (the game's screen width / height)\n", getenv("RECOMPS_ASPECT"));
-    /* [Recomps#1] frame_rate (60 .. 960): hand target rate to game_shim_eh.c (RECOMPS_TARGET_FPS) and above 60 switch on
+    /* [Recomps#1] frame_rate (30 .. 960): hand target rate to game_shim_eh.c (RECOMPS_TARGET_FPS) and above 60 switch on
      * the game library's uncapped real-time clock (RECOMPS_UNCAP=1). Set variables (test runs) win. */
     {
         char n[16]; snprintf(n, sizeof n, "%d", o->frame_rate);
@@ -512,7 +513,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
             printf("graphics options: frame_rate=%d (%s): the game's clock measures real time, %s %d fps\n", o->frame_rate,
                    getenv("AG_FRAME_RATE") && getenv("AG_FRAME_RATE")[0] ? "AG_FRAME_RATE" : "graphics.ini",
                    paced ? "paced on a steady tick of" : "uncapped (AG_PACE_120=0), not paced at", o->frame_rate);
-        }
+        } else if (o->frame_rate < 60) printf("graphics options: frame_rate=%d: paced on a steady tick of %d fps\n", o->frame_rate, o->frame_rate);
     }
     if (!arg) {      /* which build wrote this log. The runtime's name comes from the release (AG_VERSION, release.yml); the file is the
                       * launcher that last built the game's code here (launcher/src/platform.h BUILT_VERSION): a newer runtime than
@@ -556,7 +557,7 @@ int gfx_pace_rate(void) {
     if (r < 0) {
         const GfxOptions *o = gfx_options();
         const char *e = getenv("AG_PACE_120"), *u = getenv("RECOMPS_UNCAP_FPS");
-        r = o->frame_rate > 60 && !(e && !atoi(e)) && u && !atoi(u) ? o->frame_rate : 60;      /* a test's own limiter rate (RECOMPS_UNCAP_FPS) keeps the old way */
+        r = o->frame_rate < 60 || (!(e && !atoi(e)) && u && !atoi(u)) ? o->frame_rate : 60;      /* a test's own limiter rate (RECOMPS_UNCAP_FPS) keeps the old way */
     }
     return r;
 }

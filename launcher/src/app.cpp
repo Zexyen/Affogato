@@ -88,9 +88,9 @@ const std::vector<SettingDef>& setting_defs()
 			{{"1280x720", "1280 × 720"}, {"1600x900", "1600 × 900"}, {"1920x1080", "1920 × 1080"}, {"2560x1440", "2560 × 1440"}, {"3840x2160", "3840 × 2160"}}, 0},
 		{"vsync", "Vertical sync", "Auto locks to a multiple of the target rate",
 			{{"auto", "Auto"}, {"display", "Display"}, {"clock", "Clock"}, {"off", "Off"}, {"on", "On"}, {"mailbox", "Mailbox"}}, 0},
-		{"frame_rate", "Frame rate", "60 to 960 fps (any integer in graphics.ini); next start",
-			{{"60", "60 fps"}, {"90", "90 fps"}, {"120", "120 fps"}, {"144", "144 fps"}, {"165", "165 fps"}, {"180", "180 fps"},
-			 {"240", "240 fps"}, {"360", "360 fps"}, {"480", "480 fps"}, {"720", "720 fps"}, {"960", "960 fps"}}, 0},
+		{"frame_rate", "Frame rate", "30 to 960 fps (any integer in graphics.ini); next start",
+			{{"30", "30 fps"}, {"40", "40 fps"}, {"60", "60 fps"}, {"90", "90 fps"}, {"120", "120 fps"}, {"144", "144 fps"}, {"165", "165 fps"}, {"180", "180 fps"},
+			 {"240", "240 fps"}, {"360", "360 fps"}, {"480", "480 fps"}, {"720", "720 fps"}, {"960", "960 fps"}}, 0, "60"},
 		{"cutscene_fps", "Cutscene frame rate", "30 or 60 fps when frame rate is 60; matches target above 60",
 			{{"30", "30 fps"}, {"60", "60 fps"}}, 0},
 		{"graphics_preset", "Graphics preset", "Sets the quality settings below together; each can still be changed after",
@@ -1476,7 +1476,7 @@ void App::refresh_settings(int bumped)
 			char* e = nullptr;
 			long fps = std::strtol(v.c_str(), &e, 10);
 			if (e != v.c_str() && !*e)
-				shown = std::to_string(std::clamp(int(fps), 60, 960)) + " fps";
+				shown = std::to_string(fps <= 0 ? 60 : std::clamp(int(fps), 30, 960)) + " fps";
 		}
 		if (const int h = same_value(ini_get(paths.config + "/graphics.ini", "", "console_mode", "docked"), "handheld") ? GAME_NATIVE_H_HANDHELD : GAME_NATIVE_H_DOCKED;
 			h && i >= 0 && !std::strcmp(d.key, "resolution_scale"))

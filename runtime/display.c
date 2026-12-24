@@ -84,7 +84,7 @@ static int g_hold_forced;                              /* AG_PACE_HOLD explicitl
 static volatile LONG g_hold_ext_off;                   /* auto-disabled while vkQueuePresentKHR itself blocks (external cap / vsync / FIFO) */
 static int g_hold_slow_streak, g_hold_fast_streak;
 static volatile LONG g_lock_k;                         /* display lock: refreshes per game frame, 0 = our own clock */
-static int g_pace_hz = 60;                             /* [Recomps#1] the ticks per second: 60, or frame_rate above 60 (gfx_options.c gfx_pace_rate); the guest's vsync event stays at 60 */
+static int g_pace_hz = 60;                             /* [Recomps#1] the ticks per second: frame_rate, 30 .. 960 (gfx_options.c gfx_pace_rate); the guest's vsync event stays at 60 (below 60: one a tick) */
 static int g_pace_base = 60;                           /* gfx_pace_rate(); g_pace_hz is it, or frame generation's cap below it */
 static volatile LONG g_pace_cap;                       /* frame generation (nvn_vk_fg.c display_fg_cap): at most this many ticks a second, 0 = none; never under 60 */
 __declspec(dllimport) extern volatile int game_pace_hz;      /* game_shim_eh.c: g_pace_hz, for a game's frame clock hook (a fixed-step scene's even step follows the cap) */
@@ -259,14 +259,15 @@ static void pace_options(void) {
     game_pace_hz = g_pace_hz;
     printf("display: pacing: %s %d Hz%s; a finished frame is presented %s%s%c", g_pace_want ? "locked to the display when its refresh rate is k x" : "our own clock at",
            g_pace_hz, g_pace_want ? " within 1.1 % (vsync = display / auto), else our own clock" : " (vsync = clock)", g_hold_on ? "at the next tick (steady cadence)" : "as soon as it is ready",
-           g_pace_hz > 60 ? "; frame_rate above 60: the game is released on these ticks and its interval 0 is one tick, the guest's vsync event stays at 60 Hz" : "", 10);
+           g_pace_hz > 60 ? "; frame_rate above 60: the game is released on these ticks and its interval 0 is one tick, the guest's vsync event stays at 60 Hz"
+           : g_pace_hz < 60 ? "; frame_rate below 60: the game and the guest's vsync event run on these ticks" : "", 10);
 }
 /* [witchtime] vsync changed in the PC menu (pcmenu.c): the pacing is chosen again (nvn_vk makes the swapchain again for the present
  * mode). A display lock is let go when it is no longer wanted; one is taken while the game runs only if none was tried yet. */
 void display_vsync_apply(void) { g_pace_want = -1; pace_options(); if (!g_pace_want) InterlockedExchange(&g_lock_k, 0); }
 /* vsync thread, once the refresh is measured: lock or not */
 static int pace_try_lock(void) {
-    double hz = (double)g_freq.QuadPart / g_vb_period, r = (double)g_pace_base;    /* [Recomps#1] r: 60, or frame_rate above 60 (not frame generation's cap: the lock outlives it, the cap only raises k in the vsync thread) */
+    double hz = (double)g_freq.QuadPart / g_vb_period, r = (double)g_pace_base;    /* [Recomps#1] r: frame_rate (not frame generation's cap: the lock outlives it, the cap only raises k in the vsync thread) */
     int k = (int)(hz / r + 0.5);
     double per = k ? hz / k : 0, off = k ? (per - r) / r : 1;
     if (k >= 1 && k <= 16 && off > -0.011 && off < 0.011) {
@@ -959,7 +960,7 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
                 } else { dr_vb = vcount; dr_vt = now; }
             }
             }
-            {   /* [Recomps#1] the guest's vsync event at 60 per second whatever the tick rate (its VSync Count Thread counts them) */
+            {   /* [Recomps#1] the guest's vsync event at 60 per second whatever the tick rate above 60 (its VSync Count Thread counts them) */
                 static LONG64 sig60 = -1;
                 LONG64 c60 = g_pace_hz > 60 ? n * 60 / g_pace_hz : n;
                 if (g_vsync_event && c60 != sig60) { os_signal_event(g_vsync_event); InterlockedIncrement64(&g_vsync_signals); }
@@ -1332,7 +1333,7 @@ void display_present_plan(int vulkan) {
     if (!vulkan || old_pacing()) return;
     pace_options();
     LONG64 now_n = g_vsync_n, iv = eff_interval(), prev = g_latch, due = next_due_tick(prev, iv), at = now_n + 1;
-    int on_time = iv && now_n < due && due - now_n <= (iv > 1 ? 6 * g_pace_hz / 60 : 6);
+    int on_time = iv && now_n < due && due - now_n <= (iv > 1 ? 6 * g_pace_hz / 60 + 1 : 6);
     static int late_go = -1;
     if (late_go < 0) late_go = !(getenv("AG_PACE_LATE") && !atoi(getenv("AG_PACE_LATE")));
     if (!iv) at = now_n;

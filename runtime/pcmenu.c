@@ -112,9 +112,9 @@ static const Row k_rows[] = {
      {"1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"}, {"1280 \xC3\x97 720", "1600 \xC3\x97 900", "1920 \xC3\x97 1080", "2560 \xC3\x97 1440", "3840 \xC3\x97 2160"}, PG_DISPLAY},
     {"vsync", "Vertical sync", "Auto: locked to a multiple of the target rate, else the program's own clock. Off: no waiting, tearing allowed. On: the swapchain's FIFO.", "AG_VK_PRESENT", "auto", A_VSYNC, 0,
      {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}, PG_DISPLAY},
-    {"frame_rate", "Frame rate", "Target frame rate (60 to 960 fps; any integer can be set in graphics.ini). Applies at the next start.", "AG_FRAME_RATE", "60", A_RESTART, 0,
-     {"60", "90", "120", "144", "165", "180", "240", "360", "480", "720", "960"},
-     {"60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "180 fps", "240 fps", "360 fps", "480 fps", "720 fps", "960 fps"}, PG_DISPLAY},
+    {"frame_rate", "Frame rate", "Target frame rate (30 to 960 fps; any integer can be set in graphics.ini). Applies at the next start.", "AG_FRAME_RATE", "60", A_RESTART, 0,
+     {"30", "40", "60", "90", "120", "144", "165", "180", "240", "360", "480", "720", "960"},
+     {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "180 fps", "240 fps", "360 fps", "480 fps", "720 fps", "960 fps"}, PG_DISPLAY},
     {"cutscene_fps", "Cutscene frame rate", "30 fps as on the console, or 60 fps when frame rate is 60. Above 60 fps cutscenes match the target frame rate.", "AG_CUTSCENE_FPS", "30", A_CUT, 0,
      {"30", "60"}, {"30 fps", "60 fps"}, PG_DISPLAY},
     {"hdr", "HDR", "Auto: HDR output while the desktop's HDR is on for this monitor. The scene's lights go above white, up to HDR peak; menus and the HUD stay at white.", NULL, "auto", A_LIVE, 0,
@@ -449,7 +449,7 @@ static void menu_init(void) {                              /* the first opening:
                    r->apply == A_MCAM || r->apply == A_MSENS || r->apply == A_MINV || r->apply == A_PADKEY || gfx_ini_get(r->key, v, sizeof v);
         if (r->apply == A_WINDOW) { static const char *const w[3] = {"windowed", "borderless", "fullscreen"}; snprintf(v, sizeof v, "%s", w[o->window_mode]); have = 1; }      /* [affogato] what runs: Big Picture's borderless included (gfx_options.c) */
         else if (r->apply == A_SIZE) snprintf(v, sizeof v, "%dx%d", o->width, o->height);      /* AG_WINDOW included */
-        else if (!strcmp(r->key, "frame_rate")) snprintf(v, sizeof v, "%d", o->frame_rate);      /* AG_FRAME_RATE and 60..960 clamp included */
+        else if (!strcmp(r->key, "frame_rate")) snprintf(v, sizeof v, "%d", o->frame_rate);      /* AG_FRAME_RATE and 30..960 clamp included */
         else if (!strcmp(r->key, "aspect_ratio") && g_env_set[i] && getenv("RECOMPS_ASPECT")) snprintf(v, sizeof v, "%s", getenv("RECOMPS_ASPECT"));
         else if (!strcmp(r->key, "hud_area")) snprintf(v, sizeof v, "%s", o->hud_centre ? "16:9" : "screen");      /* RECOMPS_HUD_CENTRE included */
         else if (r->apply == A_CUT) snprintf(v, sizeof v, "%d", o->cutscene_fps == 60 ? 60 : 30);
