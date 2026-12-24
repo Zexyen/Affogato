@@ -59,18 +59,29 @@
 		<div class="lead-block">
 			<h2>Select your game dump</h2>
 			<div class="accent-rule"></div>
-			<p>Choose a folder containing the <em>exefs</em> and <em>romfs</em> extracted from your own console. Nothing is downloaded, decrypted, or sent anywhere.</p>
+			<p>Choose your own dump: a folder with <em>exefs</em> and <em>romfs</em>, or the game's <em>.nup</em>, <em>.xci</em> or <em>.nsp</em> (the last two are read with your console's <em>prod.keys</em>). Nothing is downloaded or sent anywhere.</p>
 			<p>The launcher builds a native executable locally on this PC. You only run this once; updates rebuild only what changed.</p>
 		</div>
 	</div>
 	<div class="main-pane">
 		<div class="card">
-			<div class="label">DUMP FOLDER</div>
+			<div class="label">DUMP FOLDER OR GAME FILE</div>
 			<div class="field-row">
 				<input type="text" class="text autofocus" data-value="dump"/>
-				<div class="btn" data-event-click="browse()"><span>Browse</span></div>
+				<div class="btn" data-event-click="browse('folder')"><span>Folder</span></div>
+				<div class="btn" data-event-click="browse('game')"><span>File</span></div>
 			</div>
-			<div class="row">
+			<div class="field-row" data-if="is_package">
+				<div class="label side">UPDATE (OPTIONAL)</div>
+				<input type="text" class="text" data-value="update_file"/>
+				<div class="btn" data-event-click="browse('update')"><span>Browse</span></div>
+			</div>
+			<div class="field-row" data-if="is_package &amp;&amp; !is_nup">
+				<div class="label side">PROD.KEYS</div>
+				<input type="text" class="text" data-value="keys_file"/>
+				<div class="btn" data-event-click="browse('keys')"><span>Browse</span></div>
+			</div>
+			<div class="row" data-if="!is_package">
 				<div class="switch" data-class-on="move_dump" data-event-click="toggle_move()"><div class="knob"></div></div>
 				<div class="what">
 					<div class="name">{{ move_dump ? 'Move game data into build folder' : 'Copy game data into build folder' }}</div>
@@ -97,7 +108,7 @@
 			</div>
 		</div>
 	</div>
-	<div class="band">{{ verified ? 'Your dump is verified. Begin the build.' : 'Choose the dump folder, then check the dump.' }}</div>
+	<div class="band">{{ verified ? 'Your dump is verified. Begin the build.' : 'Choose the folder or game file, then check the dump.' }}</div>
 	<div class="foot">
 		<div class="fl">Build time and disk space depend on the target game  ·  Close any time to resume later</div>
 		<div class="grow"></div>

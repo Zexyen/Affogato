@@ -88,7 +88,10 @@ private:
 	std::vector<MenuRow> menu;
 	Rml::String update_tag;            // a newer release to install, or empty
 	bool stale = false;                // built by another release than this launcher
-	Rml::String dump;
+	Rml::String dump;                  // the dump's folder, or the game's package (.nup, .xci, .nsp)
+	Rml::String update_file, keys_file;   // a package's update (optional) and prod.keys
+	Rml::String dump_seen;             // the three as tick() last saw them: picked or typed, a change is checked anew
+	bool is_package = false, is_nup = false;   // which of the package's rows show (a .nup needs no keys)
 	bool checking = false, verified = false;
 	bool move_dump = false;   // setup moves the dump's game data into the build folder instead of copying it
 	bool dump_modified = false;    // the last check found files that differ from the supported version
@@ -132,7 +135,7 @@ private:
 	bool typed = false;                // the dump folder's box was typed or clicked in since the screen opened
 	int returned_code = -1;            // --returned <code>: the game just ended
 	std::mutex picked_mutex;
-	std::string picked_folder;         // from the folder dialog (another thread)
+	std::string picked_path, picked_what;   // from a file or folder dialog (another thread), and the box it is for
 	bool picked = false;
 	SDL_AudioStream* sound_stream = nullptr;   // navigation sounds (issue 141): open from the first one until Play
 	bool sound_failed = false;
@@ -174,7 +177,9 @@ private:
 	void toggle_mod(int index);
 	void check_dump();
 	void start_build();
-	void browse();
+	void browse(const std::string& what);
+	void dump_changed();
+	std::vector<std::string> dump_args() const;
 	void play();
 	void release_window();
 	void sound(int which);

@@ -341,8 +341,8 @@ bool App::init(int argc, char** argv)
 		return false;
 	}
 	SetupState st = SetupState::read(paths.build);
-	dump = st.dump;
-	model.DirtyVariable("dump");            // (the folder box was made when the model was, still empty)
+	dump = st.dump, update_file = st.update, keys_file = st.keys;
+	dump_changed();                         // (the boxes were made when the model was, still empty)
 	refresh_title();
 	refresh_build();
 	update::check(paths);
@@ -527,6 +527,10 @@ void App::bind_model()
 	c.Bind("footer_info", &footer_info);
 	c.Bind("update_tag", &update_tag);
 	c.Bind("dump", &dump);
+	c.Bind("update_file", &update_file);
+	c.Bind("keys_file", &keys_file);
+	c.Bind("is_package", &is_package);
+	c.Bind("is_nup", &is_nup);
 	c.Bind("checking", &checking);
 	c.Bind("verified", &verified);
 	c.Bind("move_dump", &move_dump);
@@ -613,7 +617,7 @@ void App::bind_model()
 		shortcut_note = said;
 		model.DirtyVariable("shortcut_note");
 	});
-	c.BindEventCallback("browse", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { browse(); });
+	c.BindEventCallback("browse", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) { browse(a.empty() ? "" : a[0].Get<Rml::String>()); });
 	c.BindEventCallback("check_dump", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { check_dump(); });
 	c.BindEventCallback("toggle_move", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
 		move_dump = !move_dump;
@@ -1575,19 +1579,75 @@ void App::remove_textures()
 }
 
 // ---------------------------------------------------------------------------------------------------- work
-void App::browse()
+static std::string extension(const std::string& path)
 {
-	SDL_ShowOpenFolderDialog(
-		[](void* user, const char* const* list, int) {
-			App* app = static_cast<App*>(user);
-			if (list && list[0])
-			{
-				std::lock_guard<std::mutex> lock(app->picked_mutex);
-				app->picked_folder = list[0];
-				app->picked = true;
-			}
-		},
-		this, window, dump.empty() ? nullptr : dump.c_str(), false);
+	const size_t dot = path.find_last_of("./\\");
+	std::string ext = dot == std::string::npos || path[dot] != '.' ? "" : path.substr(dot);
+	for (char& c : ext)
+		c = char(std::tolower(static_cast<unsigned char>(c)));
+	return ext;
+}
+
+// what: "folder" the dump folder, "game" a package in its place, "update" and "keys" the package's two other files
+void App::browse(const std::string& what)
+{
+	static const SDL_DialogFileFilter game[] = {{"Switch game (.nup, .xci, .nsp)", "nup;xci;nsp"}, {"All files", "*"}};
+	static const SDL_DialogFileFilter update[] = {{"Update (.nup, .nsp, .xci)", "nup;nsp;xci"}, {"All files", "*"}};
+	static const SDL_DialogFileFilter keys[] = {{"Console keys (prod.keys)", "keys"}, {"All files", "*"}};
+	struct Ask { App* app; std::string what; };
+	const SDL_DialogFileCallback got = [](void* user, const char* const* list, int) {
+		std::unique_ptr<Ask> ask(static_cast<Ask*>(user));
+		if (list && list[0])
+		{
+			std::lock_guard<std::mutex> lock(ask->app->picked_mutex);
+			ask->app->picked_path = list[0];
+			ask->app->picked_what = ask->what;
+			ask->app->picked = true;
+		}
+	};
+	const std::string& now = what == "update" ? update_file : what == "keys" ? keys_file : dump;
+	const char* at = !now.empty() ? now.c_str() : dump.empty() ? nullptr : dump.c_str();   // an empty box opens beside the game
+	Ask* ask = new Ask{this, what};
+	if (what == "game" || what == "update" || what == "keys")
+		SDL_ShowOpenFileDialog(got, ask, window, what == "game" ? game : what == "update" ? update : keys, 2, at, false);
+	else
+		SDL_ShowOpenFolderDialog(got, ask, window, at, false);
+}
+
+// the dump, its update or its keys were picked or typed (or read from the last build's): they are checked anew, the
+// package's rows come and go with it, and an empty keys box gets the prod.keys agbuild finds beside it or in an emulator's folder
+void App::dump_changed()
+{
+	const std::string ext = extension(dump);
+	is_nup = ext == ".nup";
+	is_package = is_nup || ext == ".xci" || ext == ".nsp";
+	const std::vector<std::string> tool = build_command(paths.repo, "find-keys");
+	const bool new_dump = dump_seen.rfind(dump + "\n", 0) != 0;    // (an emptied keys box stays empty)
+	if (new_dump && is_package && !is_nup && keys_file.empty() && !tool.empty() && file_exists(dump))
+	{
+		std::vector<std::string> args = tool;
+		args.insert(args.end(), {"--dump", dump});
+		int code = -1;
+		const std::string found = run_capture(args, paths.repo, &code);
+		if (code == 0)
+			keys_file = found.substr(0, found.find_first_of("\r\n"));
+	}
+	verified = false;
+	dump_modified = accept_modified = false;    // a new dump is checked as it is
+	dump_seen = dump + "\n" + update_file + "\n" + keys_file;
+	for (const char* v : {"dump", "update_file", "keys_file", "is_package", "is_nup", "verified", "dump_modified", "accept_modified"})
+		model.DirtyVariable(v);
+}
+
+// the dump for agbuild setup: the folder, or the package with its update and keys
+std::vector<std::string> App::dump_args() const
+{
+	std::vector<std::string> args = {"--dump", dump};
+	if (is_package && !update_file.empty())
+		args.insert(args.end(), {"--update", update_file});
+	if (is_package && !is_nup && !keys_file.empty())
+		args.insert(args.end(), {"--keys", keys_file});
+	return args;
 }
 
 void App::check_dump()
@@ -1596,14 +1656,21 @@ void App::check_dump()
 	{
 		if (dump.empty())
 		{
-			checks = {{"Choose the folder of your dump first", "", "fail"}};
+			checks = {{"Choose your dump folder or game file first", "", "fail"}};
 			model.DirtyVariable("checks");
 		}
 		return;
 	}
+	if (is_package && !is_nup && keys_file.empty())
+	{
+		checks = {{"Choose your prod.keys first: this game file is read with your console's keys", "", "fail"}};
+		model.DirtyVariable("checks");
+		return;
+	}
 	verified = false;
 	checks = {{"Starting the checks", "", "run"}};
-	std::vector<std::string> args = {"--dump", dump, "--only", "verify"};
+	std::vector<std::string> args = dump_args();
+	args.insert(args.end(), {"--only", "verify"});
 	if (accept_modified)
 		args.push_back("--accept-modified");
 	if (runner.start(paths.repo, args))
@@ -1623,8 +1690,8 @@ void App::start_build()
 		return;
 	std::vector<std::string> args;
 	if (!dump.empty())
-		args = {"--dump", dump};
-	if (move_dump)
+		args = dump_args();
+	if (move_dump && !is_package)              // (a package is read where it is)
 		args.push_back("--move-dump");
 	if (accept_modified)
 		args.push_back("--accept-modified");
@@ -1656,13 +1723,11 @@ void App::tick()
 		if (picked)
 		{
 			picked = false;
-			dump = picked_folder;
-			verified = false;
-			dump_modified = accept_modified = false;    // a new folder is checked as it is
-			for (const char* v : {"dump", "verified", "dump_modified", "accept_modified"})
-				model.DirtyVariable(v);
+			(picked_what == "update" ? update_file : picked_what == "keys" ? keys_file : dump) = picked_path;
 		}
 	}
+	if (dump_seen != dump + "\n" + update_file + "\n" + keys_file)
+		dump_changed();
 	{
 		std::string tag, message;
 		const update::State us = update::state(tag, message);

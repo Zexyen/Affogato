@@ -54,6 +54,8 @@ runtime itself.
 
 ## How it works
 
+- **Dump.** A folder with `exefs` and `romfs`, or the game's `.nup`, `.xci` or `.nsp` with, for the last two, `prod.keys`
+  (filled in when `agbuild find-keys` finds one) and, when it is a file of its own, the update.
 - **Build.** Runs `agbuild setup` (`build/agbuild` in a release, `tools/agbuild/target/release/agbuild` in a checkout,
   built with cargo first; the launcher says so when it is missing) and reads its `[i/10]` step lines and `build/logs/compile.log` for
   progress. Stop sends SIGTERM (on Windows it ends the build's job object); the next build resumes.

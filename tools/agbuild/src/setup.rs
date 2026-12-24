@@ -1294,6 +1294,9 @@ pub fn main(args: &[String]) -> i32 {
                 cx.done().clear(); // another dump: everything is made again
             }
         }
+        if cx.a.update.is_some() && cx.state.get("update").and_then(|v| v.as_str()) != cx.update.as_deref() {
+            cx.done().clear(); // another update with the same package: the same
+        }
     }
     let todo: Vec<&str> = match &cx.a.only {
         Some(o) => STEPS.iter().filter(|s| ALWAYS.contains(s) || *s == o).cloned().collect(),
