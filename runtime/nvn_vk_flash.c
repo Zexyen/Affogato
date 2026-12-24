@@ -118,7 +118,7 @@ static void fl_capture(VTex *vt, const int *s4, LONG64 frame, int layout_before)
         c->frame = frame; c->valid = 1; c->draws = (int)R.frame_draws; c->clears = (int)R.frame_clears; c->skipped = (int)R.frame_skipped; c->fight = g_in_fight;
         c->uploads = (int)(R.uploads - g_fl.up0); c->dlinks = (int)(g_gpl_dlink - g_fl.dl0); c->holds = (int)(holds - g_fl.hold0); c->pipes = (int)(R.pipelines - g_fl.pipe0); c->mods = (int)(R.modules - g_fl.mod0); c->images = (int)(R.images - g_fl.img0);
         c->extra = (int)(g_ovl_presents - g_fl.extra0);
-        c->layout = layout_before; c->nowin = vt == NULL; c->srgb = vt && (vt->fmt == VK_FORMAT_R8G8B8A8_SRGB || vt->fmt == VK_FORMAT_B8G8R8A8_SRGB);
+        c->layout = layout_before; c->nowin = vt == NULL; c->srgb = vt && fmt_srgb8(vt->gfmt ? vt->gfmt : vt->fmt);      /* (a 16-bit window texture holds an sRGB one's linear values) */
         g_fl.up0 = R.uploads; g_fl.dl0 = g_gpl_dlink; g_fl.hold0 = holds; g_fl.pipe0 = R.pipelines; g_fl.mod0 = R.modules; g_fl.img0 = R.images; g_fl.extra0 = g_ovl_presents;
         g_fl.ring[k] = *c;
         memset(c, 0, sizeof *c);

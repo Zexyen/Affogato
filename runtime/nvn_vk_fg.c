@@ -28,9 +28,10 @@
  * window texture is copied to G.hud. Both generators take it: they work out the in-between picture from it and put the
  * HUD of the real frame on top, so the HUD does not move or smear. A scene frame where no second draw came (no HUD on
  * screen) gives the finished picture as its own HUD-less one. frame_generation_hud = off (AG_FG_HUD=0): not handed over.
- * Not done: HDR output takes the 8-bit picture.
  * [witchtime] from Moon River #152, color_depth = 16 (a 16-bit UNORM window texture, which AMD's interface has no name for): the
- * pictures here are RGBA16F and the frame goes in as a copy (G.bb); fg_copy converts. Not run with either DLL. */
+ * pictures here are RGBA16F and the frame goes in as a copy (G.bb); fg_copy converts. For an sRGB window texture they
+ * hold linear values, as AMD's pass works in; in HDR with the tone map drawn there (vt_hdr) also those above white. Not run with
+ * either DLL. */
 enum { FG_OFF, FG_FSR, FG_DLSS, FG_WARP, FG_TEST };
 void nvn_front_post_fg_flush(void);                /* nvn_gl.c */
 double display_refresh_hz(void);                   /* display.c */
@@ -150,7 +151,7 @@ static int fga_context(int rw, int rh) {
     if (bad) { fga_off("the window picture's format has no name in AMD's interface", (unsigned)bad); return 0; }
     memset(&GA.cd, 0, sizeof GA.cd); memset(&GA.ver, 0, sizeof GA.ver); memset(&GA.vk, 0, sizeof GA.vk);
     GA.cd.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION; GA.cd.header.pNext = &GA.ver.header;
-    GA.cd.flags = 0;                               /* an 8-bit picture, depth 0 near with a far plane, vectors at the scene's size without jitter */
+    GA.cd.flags = G.fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE : 0;      /* (vt_hdr) or an 8-bit picture, depth 0 near with a far plane, vectors at the scene's size without jitter */
     GA.cd.displaySize.width = (uint32_t)G.w; GA.cd.displaySize.height = (uint32_t)G.h;
     if (rw < GA.rw) rw = GA.rw;
     if (rh < GA.rh) rh = GA.rh;
@@ -234,7 +235,7 @@ static int fga_run(VTex *vt, VTex *out, int reset) {
     vt_layout(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(dst, VK_IMAGE_LAYOUT_GENERAL); vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     d.presentColor = fsr4_res(src, FFX_API_RESOURCE_STATE_COMPUTE_READ, &bad); d.presentColor.description.usage &= ~(uint32_t)FFX_API_RESOURCE_USAGE_UAV;
     d.outputs[0] = fsr4_res(dst, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, &bad); d.outputs[0].description.usage |= FFX_API_RESOURCE_USAGE_RENDERTARGET;
-    d.numGeneratedFrames = 1; d.reset = reset != 0; d.backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB; d.minMaxLuminance[1] = 200.0f;
+    d.numGeneratedFrames = 1; d.reset = reset != 0; d.backbufferTransferFunction = vt_hdr(vt) ? FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB : FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB; d.minMaxLuminance[1] = vt_hdr(vt) && g_hdr_var ? 80.0f * (float)(g_hdr_var & 0xffff) / 8.0f : 200.0f;      /* (scRGB: 1.0 is 80 nits) */
     d.generationRect.width = vt->w; d.generationRect.height = vt->h; d.frameID = G.id;
     ffxReturnCode_t r = bad ? FFX_API_RETURN_ERROR_PARAMETER : A4.dispatch(&GA.c, &d.header);
     R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;
@@ -324,6 +325,7 @@ static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) {
     ngx_set_p(GD.par, "DLSSG.HUDLess", hud ? &rh : NULL);
     for (size_t i = 0; i < sizeof k_null / sizeof k_null[0]; i++) ngx_set_p(GD.par, k_null[i], NULL);
     for (size_t i = 0; i < sizeof k_zero_u / sizeof k_zero_u[0]; i++) ngx_set_u(GD.par, k_zero_u[i], 0);
+    ngx_set_u(GD.par, "DLSSG.ColorBuffersHDR", vt_hdr(vt));
     for (size_t i = 0; i < sizeof k_zero_f / sizeof k_zero_f[0]; i++) ngx_set_f(GD.par, k_zero_f[i], 0.0f);
     ngx_set_p(GD.par, "DLSSG.CameraViewToClip", G.view_to_clip); ngx_set_p(GD.par, "DLSSG.ClipToCameraView", G.clip_to_view);
     ngx_set_p(GD.par, "DLSSG.ClipToLensClip", (void *)k_id);
@@ -648,7 +650,7 @@ static void fgw_prepare(VTex *vd, int w, int h, int reset) {
 static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
     if (FW.ok != 1 || FW.prep != G.scene_frame || !FW.nearest.vt || !FW.tiles.vt || !FW.votes.vt) return 0;
     if (reset || FW.reset) { fg_copy(vt, out); return 1; }
-    int is_srgb = fsr_unorm_of(vt->fmt) != 0, srgb_enc = 0, need_blit = 0;
+    int is_srgb = fsr_unorm_of(vt->gfmt ? vt->gfmt : vt->fmt) != 0, srgb_enc = 0, need_blit = 0;
     VkImageView dst_view; VTex *dst_vt;
     if (G.out_u) { dst_view = G.out_u; dst_vt = out; srgb_enc = 1; }
     else if (fmt_supported(out->fmt, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) { dst_view = G.out.lvl[0]; dst_vt = out; }

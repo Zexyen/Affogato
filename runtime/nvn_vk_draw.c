@@ -1382,8 +1382,10 @@ struct VTex {
  * and holds every k / 255 exactly (65535 = 255 x 257), so what the game writes reads back the same; only blends and filtered
  * reads keep the fractions 8 bits rounded away. The picture is dithered once at the present (hdr_pass). What the game reads or
  * writes with the CPU still goes through 8 bits (an 8-bit temporary and a blit: rs_temp, vt->gfmt). Latched at the first image.
+ * An sRGB target's 16-bit image holds the linear values the sRGB image would encode (Hotel Luigi #241): drawing, blending and
+ * sampling see the same numbers, and blits to and from 8-bit images encode and decode them as they would for the sRGB image.
  * Frame generation takes the window texture: its pictures are RGBA16F then (fg_make), AMD's interface has no 16-bit UNORM format.
- * The upscalers never see these: they run on the float scene (nvn_vk_fsr.c fsr_hdr). */
+ * The upscalers see these only where the game's scene is RGBA8 (GAME_SCENE_LDR, nvn_vk_fsr.c fsr_scene_fmt). */
 static int g_rt16 = -1;
 static LONG64 g_rt16_images, g_rt16_bytes, g_rt16_demoted;
 static Tex *g_rt16_keep[64];                       /* textures that went back to 8 bits (rt16_demote) */
@@ -1401,6 +1403,11 @@ static int rt16_on(void) {
     }
     return g_rt16;
 }
+static int rt16_swap(VkFormat f, VkFormat g) {     /* the same 8-bit format in the other channel order (BGRA <-> RGBA) */
+    return (f == VK_FORMAT_R8G8B8A8_UNORM && g == VK_FORMAT_B8G8R8A8_UNORM) || (f == VK_FORMAT_B8G8R8A8_UNORM && g == VK_FORMAT_R8G8B8A8_UNORM) ||
+           (f == VK_FORMAT_R8G8B8A8_SRGB && g == VK_FORMAT_B8G8R8A8_SRGB) || (f == VK_FORMAT_B8G8R8A8_SRGB && g == VK_FORMAT_R8G8B8A8_SRGB);
+}
+static int fmt_srgb8(VkFormat f) { return f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_B8G8R8A8_SRGB; }
 /* ---- Track O: internal resolution scale (graphics.ini resolution_scale; AG_VK_SCALE wins; plan\phases\O1_options.md, session 7).
  * A texture of the screen class (2D, one layer, attachable, the game's size exactly 1920x1080 >> k, k = 0..6) gets an image
  * of round(size * scale); everything the game says in ITS pixels about such an image is converted where it is used:
@@ -1636,7 +1643,7 @@ static uint64_t rp_hash(const void *p, size_t n) {
  * format (no 8-bit view of a 64-bit texel exists); *swap: the other channel order (BGRA <-> RGBA), which a sampled view swizzles
  * back. Not seen in B3. */
 static VkFormat rt16_view_fmt(const VTex *vt, VkFormat f, int *swap) {
-    *swap = (f == VK_FORMAT_R8G8B8A8_UNORM && vt->gfmt == VK_FORMAT_B8G8R8A8_UNORM) || (f == VK_FORMAT_B8G8R8A8_UNORM && vt->gfmt == VK_FORMAT_R8G8B8A8_UNORM);
+    *swap = rt16_swap(f, vt->gfmt);
     if (f != vt->gfmt && !*swap) { static int said; if (said++ < 4) { printf("nvn_vk_rt16: a view of Vulkan format %d of a 16-bit target (game format %d): the target's own format is used\n", (int)f, (int)vt->gfmt); fflush(stdout); } }
     return vt->fmt;
 }
@@ -1986,12 +1993,12 @@ static int rs_wants(Tex *t, const VTex *vt, int gw, int gh, int kind) {
     return RS_ON && (((b->target == 1 || b->target == 5) && vt->layers == 1) || (b->target == 4 && rs_extra_class(gw, gh))) && !vt->decode && !b->packaged && rs_screen_class(gw, gh) && !(rs_ui_native() && wintex_is(t)) && !rs_keep_has(t) &&
            (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT || (kind != 4 && fmt_supported(vt->fmt, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)));
 }
-/* [witchtime] from Moon River #152 (rt16_on): a screen-class colour target of the game (8-bit UNORM, COMPRESSIBLE, not
+/* [witchtime] from Moon River #152 (rt16_on): a screen-class colour target of the game (8-bit UNORM or sRGB, COMPRESSIBLE, not
  * pitch-linear, 2D, one level, layer and sample; in B3 the window texture and the 800x448 and 480x270 targets) is made in 16
  * bits. vt: as made in the game's format. */
 static int rt16_wants(const Tex *t, const VTex *vt) {
     const TexBuilder *b = &t->b;
-    return (vt->fmt == VK_FORMAT_R8G8B8A8_UNORM || vt->fmt == VK_FORMAT_B8G8R8A8_UNORM) && (b->flags & 0x8) && !(b->flags & 0x10) && b->target == 1 && vt->layers == 1 && vt->levels == 1 &&
+    return (vt->fmt == VK_FORMAT_R8G8B8A8_UNORM || vt->fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt_srgb8(vt->fmt)) && (b->flags & 0x8) && !(b->flags & 0x10) && b->target == 1 && vt->layers == 1 && vt->levels == 1 &&
            vt->samples == 1 && !b->packaged && !vt->decode && !vt->expand && rs_screen_class(b->width, b->height) && !rt16_kept(t);
 }
 static VTex *vt_get2(Tex *t, int sync) {
@@ -2052,10 +2059,10 @@ static VTex *vt_get2(Tex *t, int sync) {
                 if (k == (uint64_t)nseen && nseen < 512) { seen[nseen++] = key; printf("nvn_vk_rt: TEST: image %dx%d format 0x%x target %d layers %d levels %d samples %d flags 0x%x -> %s (frame %lld)\n", b->width, b->height, b->format, b->target, vt->layers, vt->levels, vt->samples, (unsigned)b->flags, vt->rs ? "scaled" : "game size", nvn_front_frame_next()); }
             }
         }
-        if (rt16_wants(t, vt) && rt16_on()) {      /* [witchtime] from Moon River #152 */
-            vt->gfmt = vt->fmt; vt->fmt = VK_FORMAT_R16G16B16A16_UNORM;
+        if (rt16_wants(t, vt) && (t->hdr_tm || rt16_on())) {      /* [witchtime] from Moon River #152; HDR: hdr_tm_target */
+            vt->gfmt = vt->fmt; vt->fmt = t->hdr_tm ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R16G16B16A16_UNORM;
             if (!vt->rs) vt->sx = vt->sy = 1.0f;   /* the uploads and read-backs go through rs_upload / rs_temp at 1:1 */
-            g_rt16_images++; g_rt16_bytes += (LONG64)vt->w * vt->h * 8;
+            if (!t->hdr_tm) g_rt16_images++, g_rt16_bytes += (LONG64)vt->w * vt->h * 8;
         }
         ci.format = vt->fmt; ci.extent.width = (uint32_t)vt->w; ci.extent.height = (uint32_t)vt->h; ci.extent.depth = (uint32_t)(vt->is3d ? vt->d : 1);
         ci.mipLevels = (uint32_t)vt->levels; ci.arrayLayers = (uint32_t)(vt->is3d ? 1 : vt->layers); ci.samples = (VkSampleCountFlagBits)vt->samples; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -2162,6 +2169,23 @@ static VTex *rt16_remake(Tex *t, VTex *vt) {
     vt_garbage(vt);
     return nv;
 }
+static int vt_hdr(const VTex *vt) { return vt->gfmt && vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT; }
+/* HDR (Hotel Luigi #241): t is about to take the tone map's draw: while the scene's bright parts go above white (g_hdr_var) an
+ * 8-bit target's image is RGBA16F, which holds them (as color_depth = 16: vt->gfmt), else what color_depth says. The HUD then goes
+ * over it, its colours clamped to white (MX_FO_SAT). Ends the pass when the image changes: HDR switched on or off, or a new
+ * texture. A target of a floating-point format of the game's own holds them already (hdr_tm_view). */
+static void hdr_tm_target(Tex *t) {
+    VTex *vt = t->dead ? NULL : t->vk;
+    int want = g_hdr_var != 0;
+    t->hdr_tm = (uint8_t)want;                     /* (vt_get2) */
+    if (!vt || vt_hdr(vt) == want) return;
+    if (want && !vt->gfmt && !rt16_wants(t, vt)) return;      /* (it cannot be: white at most, as an 8-bit target cuts off) */
+    pass_end(); cmd_begin();
+    rt16_remake(t, vt);
+    R.dyn_dirty = 1;
+    static int said;
+    if (said++ < 4) { printf("nvn_vk_hdr: the tone map's %dx%d target is made in %s\n", t->b.width, t->b.height, want ? "16-bit floating point (values above white)" : "the format of SDR again"); fflush(stdout); }
+}
 /* [witchtime] from Moon River #152: a 16-bit target the game uses as 16 bits cannot stand for (a storage image, a view in another
  * format) goes back to its 8 bits for the rest of its life, its texels kept. May end the pass. Not seen in B3. Returns its image now. */
 static VTex *rt16_demote(Tex *t, const char *why) {
@@ -2179,8 +2203,7 @@ static int rt16_view_bad(const VTex *vt, int nfmt, int sampled) {
     int ex, dec;
     if (!vt->gfmt || !nfmt || !vt->t || nfmt == vt->t->b.format) return 0;
     VkFormat f = tex_vkfmt(nfmt, &ex, &dec);
-    int swap = (f == VK_FORMAT_R8G8B8A8_UNORM && vt->gfmt == VK_FORMAT_B8G8R8A8_UNORM) || (f == VK_FORMAT_B8G8R8A8_UNORM && vt->gfmt == VK_FORMAT_R8G8B8A8_UNORM);
-    return f != vt->gfmt && !(swap && sampled);
+    return f != vt->gfmt && !(rt16_swap(f, vt->gfmt) && sampled);
 }
 /* TEST ONLY ([witchtime] from Moon River #152): AG_COLOR_DEPTH=alt: the screen targets flip between 16 bits (frames 0..29 of
  * every 60) and 8 bits (30..59), their texels blitted over as rs_apply does: an A/B of the same scene in one run (render thread,
@@ -5785,6 +5808,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
         g_draw_iout = iout_of(cf, R.ncol);
     }
     uint32_t fo_ovl = (R.adv_ovl & R.blend_on & 1) ? MX_FO_ADV_OVERLAY : 0;      /* frag0 is target 0 */
+    if (!depth_only && R.ncol && R.col[0].tex && !R.col[0].tex->dead && R.col[0].tex->vk && vt_hdr(R.col[0].tex->vk) && stage_fx(&R.prog[1]->st[1]) != FX_GRAIN) fo_ovl |= MX_FO_SAT;      /* HDR: the HUD over the tone map's floating-point target stays at white or below */
     VStage *fs = depth_only ? NULL : vstage_get(R.prog[1], 1, key1, no_early && cur1 && cur1->fo == (MX_FO_NO_EARLY | fo_ovl) ? MX_FO_NO_EARLY | fo_ovl : fo_ovl);
     VStage *vs = vstage_get(R.prog[0], 0, key0, cur ? cur->fo : 0);
     /* mx_translate: early fragment tests with frag0 / alpha test are right only while neither the alpha function (0 off, 8 always,
@@ -5815,6 +5839,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
     if (tess) { sv[nsv] = tcs; sx[nsv++] = 3; sv[nsv] = tes; sx[nsv++] = 4; }
 
     PT(0);
+    if (R.ncol && R.prog[1] && R.col[0].tex && stage_fx(&R.prog[1]->st[1]) == FX_GRAIN) hdr_tm_target(R.col[0].tex);      /* HDR (may end the pass) */
     if (g_hdr_var && R.ncol && R.prog[1] && stage_fx(&R.prog[1]->st[1]) == FX_GRAIN && R.col[0].tex &&
         (g_hdr_tm_frame != nvn_front_frame_next() || !g_hdr_tm || R.col[0].tex->b.width >= g_hdr_tm->b.width)) { g_hdr_tm = R.col[0].tex; g_hdr_tm_frame = nvn_front_frame_next(); }      /* [witchtime] HDR: hdr_tm_view; the widest of the frame (not a screen inside the scene) */
     rt_draw(fs, g_dp_potential);                   /* [affogato] AG_RAY_TRACING=1: frame AS, shadows, AO, GI and reflections (may end the pass) */
@@ -7569,10 +7594,15 @@ static void overlay_draw(VkImage dst) {                /* dst: the swapchain ima
  * 8-bit picture. The pass below then reads the tone map's target of this frame next to the picture and adds what it holds
  * above white, where the picture still shows the scene: where the two differ (the HUD, a menu, the PC panel) nothing is
  * added. So menus, the HUD and movies stay at or below white, and no image of the game changes its format.
+ * [affogato] A game whose tone map draws into an 8-bit target instead (Hotel Luigi #241): that target is RGBA16F while HDR is
+ * on (hdr_tm_target) and the HUD goes over it clamped to white. When it is the window texture itself the picture is RGBA16F too
+ * and holds everything, nothing is added; else the added part comes from it as above. For an sRGB target, frag0, and so what
+ * hdr_stage_text changes, is linear light, not an encoded value.
  * shortcut: R11G11B10F has 6 bits of mantissa (5 for blue): steps of 1.5 % above white. A floating-point target of the
  * tone map (as rs_promote remakes it) if a glow shows bands. */
 static struct {
-    VkImage img; VMem mem; VkImageView view; VkFormat fmt; uint32_t w, h;          /* the 8-bit picture ([witchtime] from Moon River #152: 16 bits with color_depth = 16) */
+    VkImage img; VMem mem; VkImageView view; VkFormat fmt; uint32_t w, h;          /* the 8-bit picture ([witchtime] from Moon River #152: 16 bits with color_depth = 16; RGBA16F: flt) */
+    int lin, flt;                                  /* Hotel Luigi #241: this present's 16-bit picture holds linear values (an sRGB window texture's), which hdr_pass encodes; HDR with the tone map drawn into the window texture (hdr_tm_target) */
     VkSampler smp; VkDescriptorSetLayout dl; VkPipelineLayout pl; VkDescriptorPool dp; VkDescriptorSet set[NSLOT]; unsigned iset;      /* a set per present, NSLOT in turn: the frames in flight read theirs */
     LONG64 frame; float rect[4];                   /* [witchtime] the present's frame and where its blit put the game's picture in the window (w 0: nowhere) */
     VkShaderModule vs, fs; VkPipeline pipe; VkFormat pipe_fmt;
@@ -7724,6 +7754,7 @@ static void hdr_views(int make) {
 /* The 8-bit picture vk_present2 blits into in HDR: the format of the window texture's colour class (the SDR swapchain's),
  * read by the pass through a UNORM view (the stored values). Made at the first HDR frame (or SDR frame with the deband)
  * after a swapchain was made. */
+static int pic16(VkFormat f) { return f == VK_FORMAT_R16G16B16A16_UNORM || f == VK_FORMAT_R16G16B16A16_SFLOAT; }      /* color_depth = 16; HDR */
 static VkImage hdr_picture(VkFormat fmt) {
     if (g_hdr.img && (g_hdr.fmt != fmt || g_hdr.w != V.extent.width || g_hdr.h != V.extent.height)) {      /* not expected: those changes make the swapchain again */
         vkDeviceWaitIdle(V.device);
@@ -7741,7 +7772,7 @@ static VkImage hdr_picture(VkFormat fmt) {
         g_hdr.mem = vmem_alloc(rq, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
         VKC(vkBindImageMemory(V.device, g_hdr.img, g_hdr.mem.mem, g_hdr.mem.off));
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        vi.image = g_hdr.img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt == VK_FORMAT_R16G16B16A16_UNORM ? fmt : fmt == VK_FORMAT_R8G8B8A8_UNORM || fmt == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;      /* (the deband in SDR writes it into an RGBA swapchain) */
+        vi.image = g_hdr.img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = pic16(fmt) ? fmt : fmt == VK_FORMAT_R8G8B8A8_UNORM || fmt == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;      /* (the deband in SDR writes it into an RGBA swapchain) */
         vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
         VKC(vkCreateImageView(V.device, &vi, NULL, &g_hdr.view));
         g_hdr.fmt = fmt; g_hdr.w = V.extent.width; g_hdr.h = V.extent.height;
@@ -7752,10 +7783,12 @@ static const char k_hdr_vs[] = "#version 460\nvoid main() { gl_Position = vec4(v
 static const char k_hdr_fs[] =
     "#version 460\n"
     "layout(set = 0, binding = 0) uniform sampler2D u_pic;\n"
-    "layout(set = 0, binding = 1) uniform sampler2D u_tm;\n"      /* [witchtime] the tone map's target (hdr_tm_view); pc.tm 0: none */
-    "layout(push_constant) uniform PC { float scale; int pq; int srgb; float top; vec4 rect; float deb_r; float deb_t; int sdr; uint frame; int tm; int dith; } pc;\n"
+    "layout(set = 0, binding = 1) uniform sampler2D u_tm;\n"      /* [witchtime] the tone map's target (hdr_tm_view); pc.tm 0: none, 2: it holds linear values */
+    "layout(push_constant) uniform PC { float scale; int pq; int srgb; float top; vec4 rect; float deb_r; float deb_t; int sdr; uint frame; int tm; int dith; int lin; } pc;\n"
     "layout(location = 0) out vec4 o_col;\n"
     "uint pcg(uint v) { uint s = v * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }\n"
+    "vec3 enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308))); }\n"      /* linear: the value an sRGB image would store */
+    "vec3 pic(vec2 p) { vec3 c = textureLod(u_pic, p, 0.0).rgb; return pc.lin != 0 ? enc(c) : c; }\n"
     /* [witchtime] the deband (deb_r 0: off): two rounds of 4 taps at a random angle and distance (up to deb_r, then 2 deb_r);
      * where every tap is within deb_t (deb_t / 2 in the second round) of the pixel, the pixel becomes their average. Edges
      * and texture differ by more and are kept (the second round only runs where the first smoothed); flat colours stay exact. */
@@ -7768,8 +7801,8 @@ static const char k_hdr_fs[] =
     "        seed = pcg(seed); float a = float(seed) * (6.283185307 / 4294967296.0);\n"
     "        seed = pcg(seed); float d = float(seed) * (1.0 / 4294967296.0) * pc.deb_r * float(i);\n"
     "        vec2 o = d * vec2(cos(a), sin(a));\n"
-    "        vec3 t0 = textureLod(u_pic, clamp(fc + o, lo, hi) * isz, 0.0).rgb, t1 = textureLod(u_pic, clamp(fc - o, lo, hi) * isz, 0.0).rgb;\n"
-    "        vec3 t2 = textureLod(u_pic, clamp(fc + vec2(-o.y, o.x), lo, hi) * isz, 0.0).rgb, t3 = textureLod(u_pic, clamp(fc + vec2(o.y, -o.x), lo, hi) * isz, 0.0).rgb;\n"
+    "        vec3 t0 = pic(clamp(fc + o, lo, hi) * isz), t1 = pic(clamp(fc - o, lo, hi) * isz);\n"
+    "        vec3 t2 = pic(clamp(fc + vec2(-o.y, o.x), lo, hi) * isz), t3 = pic(clamp(fc + vec2(o.y, -o.x), lo, hi) * isz);\n"
     "        vec3 m = max(max(abs(t0 - c), abs(t1 - c)), max(abs(t2 - c), abs(t3 - c)));\n"
     "        if (max(m.r, max(m.g, m.b)) >= pc.deb_t / float(i)) break;\n"      /* detail: the wider round would find more (and costs 4 taps) */
     "        c = (t0 + t1 + t2 + t3) * 0.25; changed = true;\n"
@@ -7778,22 +7811,25 @@ static const char k_hdr_fs[] =
     "}\n"
     "float dither_u(vec2 fc) { return float(pcg(pcg(uint(fc.x) + pcg(uint(fc.y) + pc.frame * 7919u)))) * (1.0 / 4294967296.0); }\n"
     "void main() {\n"
-    "    vec3 c = texelFetch(u_pic, ivec2(gl_FragCoord.xy), 0).rgb;\n"
+    "    vec3 c = min(max(texelFetch(u_pic, ivec2(gl_FragCoord.xy), 0).rgb, 0.0), 64.0);\n"      /* (RGBA16F: a subtracting blend can leave less than black) */
+    "    float hl = 1.0;\n"
+    "    if (pc.lin != 0) { hl = max(1.0, max(c.r, max(c.g, c.b))); c = enc(c / hl); }\n"      /* linear and above white (RGBA16F only): the colour as at white, the light on top */
     "    vec2 rp = gl_FragCoord.xy - pc.rect.xy;\n"
     "    bool db = pc.deb_r > 0.0 && (pc.rect.z <= 0.0 || (rp == clamp(rp, vec2(0.0), pc.rect.zw))) && deband(c, gl_FragCoord.xy);\n"      /* the bars stay exact */
     "    if (pc.sdr != 0) {\n"                     /* SDR: the stored values; a debanded pixel dithered to 8 bits (its mean kept) */
-    "        if (db || pc.dith != 0) c = floor(c * 255.0 + dither_u(gl_FragCoord.xy) * 0.998 + 0.001) * (1.0 / 255.0);\n"      /* (from Moon River #152: an exact k / 255 of a 16-bit picture stays k) */
+    "        if (db || pc.dith != 0) { float m = pc.lin != 0 ? 0.03 : 0.001; c = floor(c * 255.0 + dither_u(gl_FragCoord.xy) * (1.0 - 2.0 * m) + m) * (1.0 / 255.0); }\n"      /* (from Moon River #152: an exact k / 255 of a 16-bit picture stays k; m: what its rounding to 1/65535 leaves off, more in linear values) */
     "        o_col = vec4(pc.sdr == 2 ? mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045))) : c, 1.0);\n"      /* 2: an sRGB view encodes it back */
     "        return;\n"
     "    }\n"
     "    vec2 uv = (gl_FragCoord.xy - pc.rect.xy) / max(pc.rect.zw, vec2(1.0));\n"
     "    if (pc.tm != 0 && pc.rect.z > 0.0 && uv == clamp(uv, 0.0, 1.0)) {\n"
     "        vec3 t = min(textureLod(u_tm, uv, 0.0).rgb, 64.0);\n"      /* (an infinity of the 11-bit format) */
+    "        if (pc.tm == 2) t = enc(max(t, 0.0));\n"
     "        vec3 d = abs(c - min(t, 1.0));\n"                         /* the picture against the scene the tone map drew */
     "        c += max(t - 1.0, 0.0) * (1.0 - smoothstep(0.06, 0.25, max(d.r, max(d.g, d.b))));\n"
     "    }\n"
     "    vec3 l = pc.srgb != 0 ? mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045))) : pow(c, vec3(2.2));\n"
-    "    l = min(l * pc.scale, vec3(pc.top));\n"   /* HDR10: nits / 10000; scRGB: nits / 80; top: the peak (what the HUD adds over a bright scene ends there) */
+    "    l = min(l * (hl * pc.scale), vec3(pc.top));\n"   /* HDR10: nits / 10000; scRGB: nits / 80; top: the peak (what the HUD adds over a bright scene ends there) */
     "    if (pc.pq != 0) {\n"                      /* BT.709 -> BT.2020, then the PQ curve (SMPTE ST 2084) */
     "        l = mat3(0.6274040, 0.0690970, 0.0163916, 0.3292820, 0.9195400, 0.0880132, 0.0433136, 0.0113612, 0.8955950) * l;\n"
     "        vec3 p = pow(clamp(l, 0.0, 1.0), vec3(0.1593017578125));\n"
@@ -7816,7 +7852,7 @@ static VkPipeline hdr_pipeline(VkFormat cf) {
         VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         li.bindingCount = 2; li.pBindings = b;
         VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, &g_hdr.dl));
-        VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 56};
+        VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 60};
         VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pli.setLayoutCount = 1; pli.pSetLayouts = &g_hdr.dl; pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pr;
         VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &g_hdr.pl));
@@ -7865,12 +7901,15 @@ static VkPipeline hdr_pipeline(VkFormat cf) {
     return g_hdr.pipe;
 }
 /* [witchtime] The tone map's target of the frame being presented as a sampled image; NULL: none (no tone map draw in this
- * frame, the game's picture is not in the window, or the target cannot hold more than white). No pass is open. */
-static VkImageView hdr_tm_view(void) {
+ * frame, the game's picture is not in the window, the picture holds it all already, or the target cannot hold more than white).
+ * *lin: it holds linear values: an sRGB target's (vt->gfmt), or drawn on from there into an sRGB window texture. No pass is open. */
+static VkImageView hdr_tm_view(int *lin) {
     Tex *t = g_hdr_tm;
     VTex *vt = t && !t->dead ? t->vk : NULL;
     EView e;
-    if (!g_hdr_var || !vt || g_hdr_tm_frame != g_hdr.frame || g_hdr.rect[2] <= 0 || vt->samples != 1 || (vt->fmt != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && vt->fmt != VK_FORMAT_R16G16B16A16_SFLOAT)) return NULL;
+    *lin = 0;
+    if (!g_hdr_var || g_hdr.flt || !vt || g_hdr_tm_frame != g_hdr.frame || g_hdr.rect[2] <= 0 || vt->samples != 1 || (vt->fmt != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && vt->fmt != VK_FORMAT_R16G16B16A16_SFLOAT)) return NULL;
+    *lin = fmt_srgb8(vt->gfmt) || fmt_srgb8(V.format.format);
     eview_of(t, vt, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
     vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return vt_view(vt, &e, DIM_2D, 0);
@@ -7904,7 +7943,8 @@ static void hdr_shot_write(void) {                 /* at the next present */
 /* vk_present2 in HDR or with the deband: the 8-bit picture (TRANSFER_DST, written this frame) into the swapchain image, left in PRESENT_SRC. */
 static void hdr_pass(uint32_t index, VkImage pic) {
     const GfxOptions *o = gfx_options();
-    VkImageView tm = hdr_tm_view();
+    int tm_lin;
+    VkImageView tm = hdr_tm_view(&tm_lin);
     image_barrier(pic, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkFormat sf = V.hdr == 2 ? V.scrgb.format : V.hdr ? V.hdr10.format : V.format.format;      /* (SDR with the deband) */
@@ -7930,10 +7970,10 @@ static void hdr_pass(uint32_t index, VkImage pic) {
                    (double)peak, o->hdr_peak > 0 ? "hdr_peak" : g_hdr_peak_mn > 0 ? "auto: the monitor's peak" : "auto: 1000");
             fflush(stdout);
         }
-        struct { float scale; int32_t pq, srgb; float top, rect[4]; float deb_r, deb_t; int32_t sdr; uint32_t frame; int32_t tm, dith; } pc = {V.hdr == 2 ? white / 80.0f : white / 10000.0f, V.hdr != 2, o->hdr_srgb, V.hdr == 2 ? peak / 80.0f : peak / 10000.0f,
+        struct { float scale; int32_t pq, srgb; float top, rect[4]; float deb_r, deb_t; int32_t sdr; uint32_t frame; int32_t tm, dith, lin; } pc = {V.hdr == 2 ? white / 80.0f : white / 10000.0f, V.hdr != 2, o->hdr_srgb, V.hdr == 2 ? peak / 80.0f : peak / 10000.0f,
                                                                            {g_hdr.rect[0], g_hdr.rect[1], g_hdr.rect[2], g_hdr.rect[3]},
-                                                                           0.0f, DEBAND_THRESHOLD, V.hdr ? 0 : sf == VK_FORMAT_B8G8R8A8_SRGB || sf == VK_FORMAT_R8G8B8A8_SRGB ? 2 : 1, (uint32_t)g_hdr.frame, tm != NULL, g_hdr.fmt == VK_FORMAT_R16G16B16A16_UNORM};
-        if (g_hdr.deband) {      /* the radius follows the game's picture on the screen (its height, else the window's) */
+                                                                           0.0f, DEBAND_THRESHOLD, V.hdr ? 0 : sf == VK_FORMAT_B8G8R8A8_SRGB || sf == VK_FORMAT_R8G8B8A8_SRGB ? 2 : 1, (uint32_t)g_hdr.frame, tm ? 1 + tm_lin : 0, pic16(g_hdr.fmt), g_hdr.lin};
+        if (g_hdr.deband && !g_hdr.flt) {      /* the radius follows the game's picture on the screen (its height, else the window's) */
             float h = g_hdr.rect[3] > 0.0f ? g_hdr.rect[3] : (float)V.extent.height;
             pc.deb_r = DEBAND_RADIUS_2160 * h / 2160.0f; if (pc.deb_r < 2.0f) pc.deb_r = 2.0f;
         }
@@ -8216,7 +8256,7 @@ swap: ;
     if (progress) cmd_wait_all();
     /* The swapchain has the window texture's colour class: a blit between them then keeps the stored values (the OpenGL
      * path blits with FRAMEBUFFER_SRGB off). */
-    VkFormat want = vt && (vt->fmt == VK_FORMAT_R8G8B8A8_SRGB || vt->fmt == VK_FORMAT_B8G8R8A8_SRGB) ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;
+    VkFormat want = vt && fmt_srgb8(vt->gfmt ? vt->gfmt : vt->fmt) ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;
     if (want != V.format.format) { cmd_wait_all(); swapchain_destroy(); V.format.format = want; printf("nvn_vk: swapchain format %d (the window texture's colour class)\n", (int)want); }
     hdr_shot_write();                              /* TEST ONLY: AG_HDR_SHOT */
     if (V.swapchain && (hdr_mode_want() != V.hdr || swapchain_resized())) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }      /* [Recomps#1] finding 147: HDR switch or window resize (Wayland never returns OUT_OF_DATE) */
@@ -8263,7 +8303,9 @@ swap: ;
         g_hdr.frame = frame; g_hdr.rect[2] = 0; g_hdr.rect[3] = 0;
         g_hdr.deband = deband_want(frame);
         g_present_pic = V.hdr || ((g_hdr.deband || g_hdr.deband_alt || rt16_on()) && !g_hdr.broken && !g_hdr.deb_broken);      /* [witchtime] SDR with the deband too; alt's off half as well (deb_r 0), so AG_HDR_SHOT=a,b gets both; from Moon River #152: or with 16-bit targets (dithered once there) */
-        VkImage tgt = g_present_pic ? hdr_picture(rt16_on() && (want == VK_FORMAT_B8G8R8A8_UNORM || want == VK_FORMAT_R8G8B8A8_UNORM) ? VK_FORMAT_R16G16B16A16_UNORM : want) : V.images[index];      /* [Recomps#1] finding 147: in HDR the 8-bit picture, which hdr_pass writes into the swapchain image */
+        if (!V.hdr || !g_hdr_var) g_hdr.flt = 0; else if (vt_real && vt_hdr(vt_real)) g_hdr.flt = 1;      /* (kept through a frame from another window texture: the picture is not made again) */
+        VkImage tgt = g_present_pic ? hdr_picture(g_hdr.flt ? VK_FORMAT_R16G16B16A16_SFLOAT : rt16_on() ? VK_FORMAT_R16G16B16A16_UNORM : want) : V.images[index];      /* [Recomps#1] finding 147: in HDR the 8-bit picture, which hdr_pass writes into the swapchain image */
+        g_hdr.lin = g_present_pic && pic16(g_hdr.fmt) && fmt_srgb8(want);      /* (blits into the 16-bit picture keep an sRGB image's linear values) */
         image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         if (vt && vt->samples == 1 && !(progress && g_ovl.screen)) {      /* the first-run screen is ours: a dark picture, not the game's frame */
             VkImageBlit b;

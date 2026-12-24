@@ -117,6 +117,9 @@ typedef struct {
 /* MxIn.force_out of a FRAGMENT stage: the variant for a draw with NVN's advanced blend OVERLAY on a GPU without
  * VK_EXT_blend_operation_advanced (nvn_vk_draw.c OP_BLEND): frag0.rgb becomes 0.5 + a * (rgb - 0.5) for a 2 * src * dst blend */
 #define MX_FO_ADV_OVERLAY 0x40000000u
+/* MxIn.force_out of a FRAGMENT stage: frag0 clamped to 0..1, as an 8-bit target does before it blends: a draw into a target of
+ * the game's that is made in floating point (nvn_vk_draw.c hdr_tm_target) */
+#define MX_FO_SAT 0x20000000u
 int mx_quadtest(void);                /* [Hotel Luigi #131] the fragment SHFL emulation's variant (mx_translate.c) */
 void mx_quadtest_set(int bits);
 int mx_invariant(void);               /* AG_VK_INVARIANT: gl_Position is invariant (default 1; 0 = off, 2 = also precise) */
