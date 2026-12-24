@@ -399,7 +399,7 @@ static void hdr_stage_text(char **glsl, uint32_t var) {
     for (char *l = m ? strchr(m + 1, '\n') : NULL; l; l = strchr(l + 1, '\n'))
         if (!strncmp(l + 1, "{ uint res = (((F(r", 19) && strstr(l + 1, ")) >= (F(c4[20u])))") == strchr(l + 1, ')')) { if (nx < 3) { at[nx] = l + 1; x[nx] = atoi(l + 20); } nx++; }
     for (char *l = g ? strchr(g, '\n') : NULL; l && n < 3; l = strchr(l + 1, '\n'))
-        if (sscanf(l + 1, "{ float f = (F(r%d)) * (F(r%d)); f = clamp(f, 0.0, 1.0); r%d = U(f); }", &a[n], &b[n], &c) == 3 && (at[3 + n] = strstr(l + 1, "f = clamp(")) != NULL) n++;
+        if (sscanf(l + 1, "{ float f = (F(r%d)) * (F(r%d)); f = mx_sat(f); r%d = U(f); }", &a[n], &b[n], &c) == 3 && (at[3 + n] = strstr(l + 1, "f = mx_sat(")) != NULL) n++;
     int ys = n == 3 && b[0] == b[1] && b[1] == b[2] ? 0 : n == 3 && a[0] == a[1] && a[1] == a[2] ? 1 : -1;
     char *after = ys >= 0 && nx == 3 ? (at[5] > at[2] ? at[5] : at[2]) : NULL;
     for (char *f = after; f && (f = strstr(f, " frag0 = vec4(")) != NULL; f++) {
@@ -3580,6 +3580,7 @@ static void prep_start(void) {
     if (mx_quadtest()) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_q%d", mx_quadtest());      /* [Hotel Luigi #131] other fragment stages: prepared again */
     if (D.gpl_opt) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_opt");      /* [Witch Time #444] stage libraries that keep their optimisation information are other cache entries */
     if (g_spvopt_hash) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_so%ld", g_spvopt_from);      /* [Moon River #141] other modules: prepared separately */
+    if (D.no_fc) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_nfc");
     if (mx_invariant() != 1) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_iv%d", mx_invariant());
     snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u_%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2", kv, RS_ON ? 4 : 0 /* s4: issue 126, "rs3" (the dither's fetch in mx_tf); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? (!D.has_eds3 ? "lib_noeds3" : !D.dyn_a2c ? "lib_sa2c" : "lib") : "nolib" /* a pass without libraries (AG_VK_PREP=1, run s10n0) or with another dynamic-state set must not make a later run skip its own */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
     if (on && GetFileAttributesA(g_prep_marker) != INVALID_FILE_ATTRIBUTES && !(e && atoi(e) == 2)) {

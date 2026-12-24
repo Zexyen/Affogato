@@ -7,7 +7,7 @@ name: agbuild
 on:
   pull_request:
     paths: ['tools/agbuild/**', 'lifter/**', 'games/**', 'runtime/gen_static/**', 'runtime/freestanding/**',
-            'runtime/*.h', 'runtime/mx_translate.c', 'runtime/tex_decode.c', 'runtime/tex_pack.c', 'tests/bc7_encode_test.c', 'tests/tex_pack_test.c', 'tests/tex_layout_test.c', 'tests/plat_hash_test.c', 'tests/mx_loop_guard_test.c', 'tests/mx_quad_test.c', 'tests/mx_prev_test.c', 'tests/mv_match_test.c', 'tools/lifter-check/**', '.gitattributes', '.github/workflows/agbuild.yml']
+            'runtime/*.h', 'runtime/mx_translate.c', 'runtime/tex_decode.c', 'runtime/tex_pack.c', 'tests/bc7_encode_test.c', 'tests/tex_pack_test.c', 'tests/tex_layout_test.c', 'tests/plat_hash_test.c', 'tests/mx_loop_guard_test.c', 'tests/mx_quad_test.c', 'tests/mx_nan_test.c', 'tests/mx_prev_test.c', 'tests/mv_match_test.c', 'tools/lifter-check/**', '.gitattributes', '.github/workflows/agbuild.yml']
   workflow_dispatch:
 
 jobs:
@@ -71,6 +71,11 @@ jobs:
         run: |
           clang -O2 -Wall -I runtime tests/mx_quad_test.c runtime/mx_translate.c -o "$RUNNER_TEMP/mx_quad_test"
           "$RUNNER_TEMP/mx_quad_test"
+
+      - name: Maxwell float NaN / FMZ / .SAT semantics (runtime/mx_translate.c)
+        run: |
+          clang -O2 -Wall -I runtime tests/mx_nan_test.c runtime/mx_translate.c -ldl -lm -o "$RUNNER_TEMP/mx_nan_test"
+          "$RUNNER_TEMP/mx_nan_test"
 
       - name: The depth pyramid at a resolution scale and FSR's dither phases (runtime/rs_pyramid.h, runtime/fsr_dither.h)
         run: |
