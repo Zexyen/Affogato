@@ -259,6 +259,8 @@ static void rc_SetScissor(VkCommandBuffer c, uint32_t first, uint32_t n, const V
 #define vkCmdSetPolygonModeEXT(...) (rc_flush(), vkCmdSetPolygonModeEXT(__VA_ARGS__))
 #define vkCmdSetSampleMaskEXT(...) (rc_flush(), vkCmdSetSampleMaskEXT(__VA_ARGS__))
 #define vkCmdSetStencilOp(...) (rc_flush(), vkCmdSetStencilOp(__VA_ARGS__))
+#define vkCmdUpdateBuffer(...) (rc_flush(), vkCmdUpdateBuffer(__VA_ARGS__))
+#define vkCmdWriteBufferMarkerAMD_(...) (rc_flush(), vkCmdWriteBufferMarkerAMD_(__VA_ARGS__))
 #define vkCmdWriteTimestamp(...) (rc_flush(), vkCmdWriteTimestamp(__VA_ARGS__))
 #define vkBeginCommandBuffer(...) (rc_flush(), vkBeginCommandBuffer(__VA_ARGS__))
 #define vkEndCommandBuffer(...) (rc_flush(), vkEndCommandBuffer(__VA_ARGS__))
