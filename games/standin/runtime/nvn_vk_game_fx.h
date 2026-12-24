@@ -34,6 +34,15 @@ static int game_shadow_map(int format, int target, int w, int h, int layers) {
  * 1/h): those are scaled with the map (nvn_vk_draw.c shadow_ubo_ref). 0: the filter asks the texture itself, or takes no size. */
 #define GAME_SHADOW_TEXEL_CBS 0
 
+/* The game's bloom at a resolution scale above 1.0, two cures; measure which one it needs (a small light far away, 2160p):
+ * GAME_BLOOM_FORMAT: the NVN format of its bloom pyramid when the blur steps by fixed game texels (0x3f: R11G11B10F, 0: none). Its
+ * scaled levels make the taps skip texels, a plaid halo around lights, so the levels of a quarter of the screen and smaller stay
+ * at the game's size (nvn_vk_draw.c rs_bloom_keep). Needs the bright pass's stage as FX_DOWN above.
+ * GAME_RS_SMALL_SOURCES 1: a target of the game's size, at most half its source's, reads the scaled source through a copy
+ * reduced to the game's size: with only a few taps a small light's glow shimmers (rs_small_want). */
+#define GAME_BLOOM_FORMAT 0
+#define GAME_RS_SMALL_SOURCES 0
+
 /* A camera that moved further than this between two frames, in the game's units, is taken for a cut and the upscaler's history
  * starts again (nvn_vk_fsr.c fsr_cut; a turn of more than 25 degrees is one too). The log says what each guessed cut measured:
  * raise it when ordinary play trips it (one game's camera moves 5 to 11 units a frame and needed 100). */

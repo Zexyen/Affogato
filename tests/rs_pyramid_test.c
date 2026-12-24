@@ -22,6 +22,24 @@ int main(void) {
     check("the clouds' target is not half the image", !rs_pyramid_next(F, 720, 408, 0, F, 520, 360));
     check("the same size", !rs_pyramid_next(F, 720, 408, 0, F, 720, 408));
     check("two levels down", !rs_pyramid_next(F, 720, 408, 0, F, 180, 102));
+    {   /* from Hotel Luigi #245: the bloom pyramid above 1.0 */
+        enum { B = R11G11B10F };
+        static const struct { int bw, bh, l[5][2]; const char *name; } p[] = {
+            {1920, 1080, {{960, 540}, {480, 270}, {240, 135}, {120, 67}, {60, 33}}, "docked bloom"},
+            {1280, 720, {{640, 360}, {320, 180}, {160, 90}, {80, 45}, {40, 22}}, "handheld bloom"},
+            {1920, 1080, {{864, 486}, {432, 243}, {216, 121}, {108, 60}, {54, 30}}, "dynamic resolution bloom"}};
+        for (int k = 0; k < 3; k++) for (int i = 0; i < 5; i++) {
+            int w = p[k].l[i][0], h = p[k].l[i][1];
+            check(p[k].name, rs_bloom_target_ok(B, B, w, h, p[k].bw, p[k].bh) == (i > 0));      /* not the half-size level */
+            check(p[k].name, rs_bloom_next(B, B, w, h, B, w, h, p[k].bw, p[k].bh) == (i > 0));
+            if (i + 1 < 5) check(p[k].name, rs_bloom_next(B, B, w, h, B, p[k].l[i + 1][0], p[k].l[i + 1][1], p[k].bw, p[k].bh));
+        }
+        check("bloom: the full-size scene", !rs_bloom_target_ok(B, B, 1920, 1080, 1920, 1080));
+        check("bloom: another format", !rs_bloom_target_ok(B, F, 480, 270, 1920, 1080));
+        check("bloom: a 4:1 step", !rs_bloom_next(B, B, 960, 540, B, 240, 135, 1920, 1080));
+        check("bloom: an upsample", !rs_bloom_next(B, B, 60, 33, B, 120, 67, 1920, 1080));
+        check("bloom: another source format", !rs_bloom_next(B, F, 960, 540, B, 480, 270, 1920, 1080));
+    }
     if (!bad) printf("rs_pyramid: ok\n");
     return bad;
 }

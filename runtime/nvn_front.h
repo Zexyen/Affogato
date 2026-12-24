@@ -50,6 +50,7 @@ typedef struct Tex {
     void *prep;                            /* #45: its ASTC decode on tex_prep's threads (nvn_gl.c), render thread's */
     uint8_t hdr_tm;                        /* HDR: the tone map's target, made in 16-bit floating point (nvn_vk_draw.c hdr_tm_target) */
     uint8_t rs_scene;                      /* (nvn_vk_draw.c rs_scene_target) drawn with the scene's depth, so its image keeps the scene's scale */
+    uint8_t rs_max1;                       /* (rs_bloom_keep) a level of the bloom pyramid: at the game's size above 1.0 */
     long long ahead_seen;                  /* session 8 (nvn_vk_draw.c tex_ahead): 1 + the frame the render thread first saw this record; -1 = looked at, not taken */
     int8_t prompt_atlas;                   /* dynamic button prompt atlas id (prompts.h), 0 = normal texture */
     uint64_t prompt_key;                   /* prompts_state_key() at the last upload */

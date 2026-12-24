@@ -1539,7 +1539,12 @@ static void wintex_note(Tex *t) { if (!t || wintex_is(t)) return; for (int i = 0
  * (rs_keep_level). */
 static Tex *g_rs_keep[256];
 static int g_rs_nkeep;
-static LONG64 g_rs_demoted;
+static LONG64 g_rs_demoted, g_rs_bloom_kept;
+static int rs_bloom_max1_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("AG_VK_BLOOM_SCALE"); on = !(e && atoi(e)); }
+    return on;
+}
 static int g_rs_demoting;                          /* vk_drop called by the demotion below (not a finalize) */
 /* [witchtime] issue 126: the mist (the clouds of erasure's patches, drawn into the 520x360 class) fades against the scene with
  * the minimum of #5548's half-size depth image, which stays at the game's size. At a scale its cut-out around characters and
@@ -1835,7 +1840,7 @@ static void vk_drop(int kind, void *host) {
     lr_forget(t);                                  /* [Recomps#1] finding 118 */
     if (g_rs_nkeep && !g_rs_demoting) rs_keep_forget(t);      /* [witchtime] finalized: a later texture at this address starts over */
     if (g_rs_npost && !g_rs_demoting) rs_post_forget(t);      /* [witchtime] issue 118: the same for a tonemap target */
-    if (!g_rs_demoting) t->rs_scene = 0;
+    if (!g_rs_demoting) t->rs_scene = t->rs_max1 = 0;
     if (g_rt16_nkeep && !g_rs_demoting) rt16_keep_forget(t);      /* [witchtime] from Moon River #152 */
     if (!g_rs_demoting && (t == g_rs_fine_kept || t == g_rs_fine_full)) g_rs_fine_kept = g_rs_fine_full = NULL;      /* [witchtime] issue 126 */
     if (g_hdr_tm == t && !g_rs_demoting) g_hdr_tm = NULL;
@@ -1905,7 +1910,7 @@ static VTex *rs_chain_image(VTex **slot, VTex *like, int w, int h) {
     vt->magic = 0x56544558; vt->fmt = like->fmt; vt->aspect = VK_IMAGE_ASPECT_COLOR_BIT; vt->w = w; vt->h = h; vt->d = 1; vt->levels = 1; vt->layers = 1; vt->samples = 1;
     vt->bpb = like->bpb; vt->bw = like->bw; vt->bh = like->bh;
     ci.imageType = VK_IMAGE_TYPE_2D; ci.format = vt->fmt; ci.extent.width = (uint32_t)w; ci.extent.height = (uint32_t)h; ci.extent.depth = 1; ci.mipLevels = 1; ci.arrayLayers = 1;
-    ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;      /* sampled: rs_small_view */
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VKC(vkCreateImage(V.device, &ci, NULL, &vt->img));
     vkGetImageMemoryRequirements(V.device, vt->img, &rq);
@@ -2011,6 +2016,7 @@ static volatile LONG g_in_fight;                   /* nvn_vk_m4.c (included furt
 static int rs_wants(Tex *t, const VTex *vt, int gw, int gh, int kind) {
     const TexBuilder *b = &t->b;
     if (rs_shadow_scale() > 1.0f && (vt->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && vt->samples == 1 && !b->packaged && game_shadow_map(b->format, b->target, gw, gh, vt->layers) && !rs_keep_has(t)) return 2;
+    if (t->rs_max1 && rs_render_scale() > 1.0f && rs_bloom_max1_on()) return 0;
     return RS_SCREEN_ON && (((b->target == 1 || b->target == 5) && vt->layers == 1) || (b->target == 4 && rs_extra_class(gw, gh))) && !vt->decode && !b->packaged && rs_screen_class(gw, gh) && !(rs_ui_native() && wintex_is(t)) && !rs_keep_has(t) &&
            (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT || (kind != 4 && fmt_supported(vt->fmt, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)));
 }
@@ -3338,6 +3344,75 @@ static int tex_lookup_h(uint64_t nh, Tex **t, View *view, SamplerParams *sp, Tex
     return r;
 }
 static int tex_lookup(int s, unsigned u, Tex **t, View *view, SamplerParams *sp) { return tex_lookup_h(R.nvn_tex[s][u], t, view, sp, NULL); }
+/* from Hotel Luigi #245: the game's bloom pyramid stays at the game's size above 1.0 (rs_pyramid.h, nvn_vk_game_fx.h
+ * GAME_BLOOM_FORMAT). A target is one of its levels when its draw reads the bright pass's target (FX_DOWN) or another level;
+ * it is made again at that size before the draw fills it, and stays so (rs_wants). AG_VK_BLOOM_SCALE=1: off. */
+static void rs_bloom_keep(VStage *fs) {
+    if (!GAME_BLOOM_FORMAT || !fs || !R.prog[1] || !rs_bloom_max1_on() || rs_render_scale() <= 1.0f || R.ncol != 1 || R.depth.tex) return;
+    Tex *c = R.col[0].tex;
+    if (!c || c->dead || wintex_is(c) || rs_post_has(c)) return;
+    int fx = stage_fx(&R.prog[1]->st[1]);
+    /* the bright pass's own target stays scaled: a depth of field may draw into the same texture, next to a scaled second target */
+    static Tex *bright;
+    if (fx == FX_DOWN) { bright = c; return; }
+    if (fx || (c->rs_max1 && (!c->vk || !((VTex *)c->vk)->rs)) || !rs_bloom_target_ok(GAME_BLOOM_FORMAT, c->b.format, c->b.width, c->b.height, g_rs_bw, g_rs_bh)) return;
+    for (int i = 0; i < fs->nsmp; i++) {
+        unsigned u = fs->smp[i].unit;
+        Tex *t = NULL; View view; SamplerParams sp;
+        if (u >= 32 || !(tex_lookup(1, u, &t, &view, &sp) & 1) || !t || t->dead || !(t->rs_max1 || t == bright)) continue;
+        if (!rs_bloom_next(GAME_BLOOM_FORMAT, t->b.format, t->b.width, t->b.height, c->b.format, c->b.width, c->b.height, g_rs_bw, g_rs_bh)) continue;
+        c->rs_max1 = 1; g_rs_bloom_kept++;
+        if (c->vk && ((VTex *)c->vk)->rs) { g_rs_demoting = 1; vk_drop(K_TEX, c); g_rs_demoting = 0; R.col[0].tex = c; R.dyn_dirty = 1; }
+        return;
+    }
+}
+/* from Moon River #62: a draw that shrinks a scaled colour image into a target of the game's size, at most half the image's game
+ * size (its bloom: the 1280x720 scene into 320x176 with 2 linear taps per texel) reads only a few of the image's texels
+ * above 1.0: 8 of every 12 x 12 at 3.0, so a small light comes and goes as the camera moves and its glow shimmers. Such a draw
+ * gets a copy of the image reduced to the game's size instead (2:1 steps as the present's, then one linear blit), which is
+ * what the game's shader was written for. Made once per image and target set; may end the pass. For a game that asks for it
+ * (nvn_vk_game_fx.h GAME_RS_SMALL_SOURCES).
+ * TEST ONLY: AG_VK_SMALLSRC=0 the image itself; =1 the copy; =alt: the copy in every other 30 frames (an A/B in one run). */
+static VTex *g_rs_small[7];                        /* [0..5] the halvings, [6] the copy of the game's size */
+static struct { VkImage img; uint32_t attach; LONG64 frame; } g_rs_small_of;
+static LONG64 g_rs_small_copies;
+static int rs_small_want(const Tex *t, const VTex *vt) {
+    static int mode = -1;
+    const Tex *c = R.ncol == 1 ? R.col[0].tex : NULL;
+    if (!vt->rs || vt->sx <= 1.0f || vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT || !c || c == t || c->b.width * 2 > t->b.width || c->b.height * 2 > t->b.height) return 0;
+    if (c->vk ? ((VTex *)c->vk)->rs : rs_screen_class(c->b.width, c->b.height)) return 0;      /* a scaled target reads the scaled image */
+    if (mode < 0) { const char *e = getenv("AG_VK_SMALLSRC"); mode = !e ? GAME_RS_SMALL_SOURCES : !strcmp(e, "alt") ? 2 : atoi(e) != 0; }
+    return mode == 2 ? (nvn_front_frame_next() / 30) % 2 == 0 : mode;
+}
+/* resolve_sampler, a texture of the fragment stage read through a linear sampler: the view of its copy, NULL for the image itself */
+static VkImageView rs_small_view(int s, Tex *t, VTex *vt, const View *view, int linear, int dim) {
+    if (s != 1 || !linear || dim != DIM_2D || vt->samples != 1 || vt->levels != 1 || vt->layers != 1 || !rs_small_want(t, vt)) return NULL;
+    EView e;
+    eview_of(t, vt, view, &e);
+    if (e.format != t->b.format || !fmt_supported(vt->fmt, VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) return NULL;
+    int gw = t->b.width, gh = t->b.height;
+    VTex *sm = g_rs_small[6];
+    if (!sm || sm->w != gw || sm->h != gh || sm->fmt != vt->fmt || g_rs_small_of.img != vt->img || g_rs_small_of.attach != g_attach_gen || g_rs_small_of.frame != nvn_front_frame_next()) {
+        VTex *src = vt;
+        int s4[4] = {0, 0, vt->w, vt->h};
+        VkImageBlit b;
+        pass_end(); cmd_begin();
+        vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        rs_reduce(g_rs_small, &src, s4, gw, gh);
+        sm = rs_chain_image(&g_rs_small[6], vt, gw, gh);
+        image_barrier(sm->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        memset(&b, 0, sizeof b);
+        b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
+        b.srcOffsets[1].x = s4[2]; b.srcOffsets[1].y = s4[3]; b.srcOffsets[1].z = 1; b.dstOffsets[1].x = gw; b.dstOffsets[1].y = gh; b.dstOffsets[1].z = 1;
+        vkCmdBlitImage(R.cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sm->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+        image_barrier(sm->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        sm->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        g_rs_small_of.img = vt->img; g_rs_small_of.attach = g_attach_gen; g_rs_small_of.frame = nvn_front_frame_next();
+        if (!g_rs_small_copies++) printf("nvn_vk_scale: a draw into a %dx%d target reads the %dx%d image of a %dx%d texture: it gets a copy reduced to %dx%d (AG_VK_SMALLSRC=0: the image itself)\n", R.col[0].tex->b.width, R.col[0].tex->b.height, vt->w, vt->h, gw, gh, gw, gh);
+    }
+    sm->t = t;                                     /* vt_view reads the texture's format */
+    return vt_view(sm, &e, DIM_2D, 0);
+}
 static VkImageView g_rt_mask_view; static VkSampler g_rt_mask_smp;      /* [affogato] nvn_vk_rt.c: this draw's light/material stage reads its RT image at unit 31 */
 static void resolve_sampler(int s, VStage *v, int i) {
     unsigned u = v->smp[i].unit;
@@ -3355,7 +3430,7 @@ static void resolve_sampler(int s, VStage *v, int i) {
         !m->t->dead && m->t->vk == m->res_vt &&
         m->res_vt->attach_gen != g_attach_gen &&
         m->res_vt->touch_gen == m->res_vt_touch && m->res_vt->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
-        !(s == 5 && m->res_vt->rs) &&
+        !(s == 5 && m->res_vt->rs) && !(s == 1 && rs_small_want(m->t, m->res_vt)) &&
         !(s == 1 && hud_up_active() && R.ncol == 1 && R.col[0].tex && wintex_is(R.col[0].tex)) &&
         !drawlog_on() && !shlog_on()) {
         g_dtex[g_ndtex].view = m->res_view; g_dtex[g_ndtex].smp = m->vk_smp; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -3388,8 +3463,9 @@ static void resolve_sampler(int s, VStage *v, int i) {
         }
         VkImageView dither = fsr_dither_view(s, u, t, vt, &view);      /* [witchtime] issue 118: this frame's phase of the dither while FSR runs (may end the pass) */
         if (!dither) dither = fsr_up_view(s, t, vt, &view);           /* [witchtime] issue 118: FSR's output for a tonemap at the picture's scale (may end the pass) */
-        VkImageView hudup = dither ? NULL : hud_up_view(s, t, vt, &view, dim, is_movie);      /* [affogato] GPU-upscaled HUD/UI texture (may end the pass) */
-        if (hudup) rs_special = 1;
+        VkImageView small = dither ? NULL : rs_small_view(s, t, vt, &view, (r & 2) && sp.mag == 1, dim);      /* a reduced copy for a draw that shrinks a scaled image (may end the pass) */
+        VkImageView hudup = (dither || small) ? NULL : hud_up_view(s, t, vt, &view, dim, is_movie);      /* [affogato] GPU-upscaled HUD/UI texture (may end the pass) */
+        if (small || hudup) rs_special = 1;
         if (g_ptm_on > 0) { LONG64 x = tk(); g_ptr[1] += x - rt0; rt0 = x; }
         int fs_scr = ((vt->rs && !vt->shadow) || rs_keep_has(t) || (vt->drawn && (t->b.width > 64 || t->b.height > 64))) ? 1 : 0;
         int fs_sml = (!fs_scr && t->b.target == 1 && t->b.width == 64 && t->b.height == 64) ? 1 : 0;
@@ -3408,6 +3484,7 @@ static void resolve_sampler(int s, VStage *v, int i) {
             else vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             g_dtex[g_ndtex].view = vt_view(vt, &e, dim, 0); g_dtex[g_ndtex].layout = vt->layout;
             if (dither && dim == DIM_2D) { g_dtex[g_ndtex].view = dither; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_GENERAL; }
+            if (small) { g_dtex[g_ndtex].view = small; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
             if (hudup) { g_dtex[g_ndtex].view = hudup; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
         } else { static int n; R.dummy_kind++;
             if (n < 3) printf("nvn_vk: (detail of the next line) frame %lld, program #%d, texture format 0x%x, %d x %d x %d, %d levels, draws so far with a dummy for a view-kind mismatch: %lld\n", (long long)nvn_front_frame_next(), R.prog[s] ? R.prog[s]->serial : -1, t->b.format, t->b.width, t->b.height, t->b.depth, nvn_front_tex_levels(t), (long long)R.dummy_kind);
@@ -5902,6 +5979,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
     rt_draw(fs, g_dp_potential);                   /* [affogato] AG_RAY_TRACING=1: frame AS, shadows, AO, GI and reflections (may end the pass) */
     if (!g_dp_potential) fg_draw(fs);              /* [witchtime] issue 119: the window texture before its second draw of a scene frame = the picture without the HUD (may end the pass) */
     fsr_draw(fs);                                  /* [witchtime] issue 118: FSR before the first draw that reads the finished scene (may end the pass); from a draw the GPU may cull (g_dp_potential) only the jitter */
+    if (!g_dp_potential) rs_bloom_keep(fs);        /* from Hotel Luigi #245: bloom pyramid targets at the game's size above 1.0 (may end the pass) */
     /* 1. textures (may upload, change layouts, end the pass) */
     g_ndtex = 0;
     g_movie_y = 0; g_fs_screen = g_fs_small = 0; g_fs_shadow_w = 0;
@@ -8949,6 +9027,8 @@ static void vkd_shutdown(void) {
     frstat_report();
     if (g_rs_twoscale) printf("nvn_vk_scale: %lld passes had attachments of both scales (the scene's %.3f, the picture's %.3f): each drawn in the area all of them hold, or without the scene's depth\n", (long long)g_rs_twoscale, (double)rs_render_scale(), (double)rs_scale());
     if (RS_ON && rs_ui_native()) printf("nvn_vk_scale: AG_VK_UI_NATIVE=1: the window's textures are kept at the game's size; passes with such a colour target and a SCALED depth target (drawn without depth): %lld\n", (long long)g_rs_mixed);
+    if (g_rs_small_copies) printf("nvn_vk_scale: %lld reduced copies made for draws that shrink a scaled image into a target of the game's size\n", (long long)g_rs_small_copies);
+    if (RS_ON && g_rs_bloom_kept) printf("nvn_vk_scale: %lld bloom target(s) kept at the game's size above 1.0x (AG_VK_BLOOM_SCALE=1 off)\n", (long long)g_rs_bloom_kept);
     if (g_rs_scene) printf("nvn_vk_scale: %lld colour targets put at the scene's scale: drawn with its depth\n", (long long)g_rs_scene);
     if (RS_ON && g_rs_demoted) printf("nvn_vk_scale: %lld textures kept at the game's size: storage images and the depth levels made from them (g_rs_keep)\n", (long long)g_rs_demoted);      /* [witchtime] */
     if (RS_ON && g_rs_fine_draws) printf("nvn_vk_scale: %lld texture reads of the mist's draws given the scaled depth instead of the half-size one kept at the game's size (issue 126; AG_VK_MISTDEPTH=0 off)\n", (long long)g_rs_fine_draws);      /* [witchtime] */
