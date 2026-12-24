@@ -1,0 +1,80 @@
+/* The shared part of a game's shim: games/<slug>/runtime/game_shim_eh.c includes this first, then has the game's own hooks.
+ * Shim of the game DLL generated WITH landing-pad resume entries (tools/agbuild/src/lifter/eh.rs).
+ * Everything of game_shim.c, plus what the exception unwinder needs from main: the resume table, and the host's
+ * nro_catch_call for the functions that have a catch handler. The host finds game_eh_bind with GetProcAddress
+ * (nncxxrt.c), so an exe works with either kind of DLL. */
+#include "game_shim.c"
+
+typedef struct { uint64_t lp; void (*fn)(Ctx *, uint64_t); } NroResume;
+extern const NroResume resume_table_main[];
+extern const int resume_count_main;
+
+static void (*host_catch_call)(Ctx *, void (*)(Ctx *, uint64_t));
+void nro_catch_call(Ctx *c, void (*body)(Ctx *, uint64_t)) { host_catch_call(c, body); }
+
+__declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *, uint64_t)), const NroResume **table, int *count) {
+    host_catch_call = catch_call;
+    *table = resume_table_main;
+    *count = resume_count_main;
+}
+
+/* ---- What the runtime imports from every game's library (tools/agbuild/src/link.rs GAME_EXPORTS has the same names). Defined
+ * here, so a newer Affogato can add one without a change in each game; a game that takes none of them leaves them as they are. */
+
+/* Cutscene frame rate override (30 or 60; runtime/pcmenu.c updates this live). A game's frame clock hook reads it: scene_step.h
+ * has the step of a scene's frame at any rate, step_whole.h whole steps for a game that keeps more than one cutscene time. */
+__declspec(dllexport) volatile int game_cutscene_fps;
+
+/* The ticks a second display.c releases the game at now: frame_rate, or frame generation's cap from 60 up to it (0 = not
+ * yet). A frame clock hook that gives a fixed-step scene an even step takes the rate from here, not from AG_PACE_RATE:
+ *     rate > 60 && game_pace_hz >= 60 && game_pace_hz < rate ? game_pace_hz : rate
+ * frame_rate is 30 .. 960 (RECOMPS_TARGET_FPS): below 60 as above it the hook makes the step the real time a frame took, else
+ * a game that steps 1/60 s a frame runs slow at 40. */
+__declspec(dllexport) volatile int game_pace_hz;
+
+/* Model detail (model_lod = game | highest) and Effects (effects = game | reduced): 0 = not read yet, 1 the game's own,
+ * 2 highest / reduced; runtime/pcmenu.c changes them live. A host override of the function that picks a mesh's level of
+ * detail, and of the one that starts an effect, reads its variable each call and takes the first value from the environment:
+ *     if (!game_model_lod) { const char *e = getenv("AG_MODEL_LOD"); game_model_lod = e && !strcmp(e, "highest") ? 2 : 1; }
+ * (AG_EFFECTS = reduced the same way). Set GAME_HAS_MODEL_LOD / GAME_HAS_EFFECTS in game_options.h then: the rows show. */
+__declspec(dllexport) volatile int game_model_lod, game_effects;
+
+/* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
+ * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
+__declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;
+
+/* The scale the scene is drawn at (runtime/nvn_vk_draw.c rs_scale: resolution_scale over the upscaler's ratio; 1 = the
+ * game's own size). A game with temporal anti-aliasing of its own divides its projection jitter by it in a host override:
+ * a jitter counted in the game's pixels is several pixels of a scaled image, and still pictures tremble. */
+__declspec(dllexport) volatile float game_rs_sx = 1.0f, game_rs_sy = 1.0f;
+
+/* Motion vectors for moving objects (runtime/nvn_vk_fsr.c fsr_mv_last): by the address of an object's constant-buffer
+ * slot this frame, the slot it used last frame. A game fills it from a host override of its upload; empty, objects keep
+ * the camera's vector. */
+typedef struct { volatile uint64_t dst, prev; } GameMvPair;
+__declspec(dllexport) GameMvPair game_mv_pairs[1 << 16];
+
+/* Per-submission main 3D scene camera matrices in column-vector row-major order:
+ * [0..15] view, [16..31] jittered projection, [32..47] view-projection, [48..63] inverse view.
+ * A game's camera hook writes game_cam_ring[(game_cam_seq + 1) & 15] then increments game_cam_seq so FSR and
+ * hardware ray tracing (runtime/nvn_vk_rt.c) always read the exact camera that drew each submission. */
+typedef struct { float m[64]; } GameCam;
+__declspec(dllexport) GameCam game_cam_ring[16];
+__declspec(dllexport) volatile uint64_t game_cam_seq;
+
+/* The mouse as the camera's own angle, right and up in microradians, and whether a camera took it in the frame before
+ * (nnhid.c; games/<slug>/runtime/game_shim_eh.c has the game's side). 0: the mouse is the right stick. */
+__declspec(dllexport) volatile int game_mouse_cam[2], game_mouse_cam_live;
+
+/* [affogato] Circling the mouse as a spun left stick (from Witch Time #334, #430): nnhid.c sets game_mouse_spin (+1 clockwise,
+ * -1 the other way, 0 none) and adds the angle turned to game_mouse_spin_mrad while mouse_spin.h sees circles. A game takes them
+ * once a frame, before it reads its pad, and only where it wants a spin (a prompt, a wheel), so the camera is never touched:
+ *     #define MOUSE_SPIN_PAD_ONLY
+ *     #include "mouse_spin.h"
+ *     mouse_spin_pad_step(&pad, game_mouse_spin, __atomic_exchange_n(&game_mouse_spin_mrad, 0, __ATOMIC_RELAXED), &x, &y, &held, &pressed)
+ * writes that stick and its direction bits into the game's pad words. Set GAME_HAS_MOUSE_SPIN in game_options.h then. */
+__declspec(dllexport) volatile int game_mouse_spin, game_mouse_spin_mrad;
+
+/* [affogato] Mash assist (from Moon River #142): 1 while [general] mash_assist is on. A game's per-frame pad override calls
+ * mash_assist_step (runtime/mash_assist.h) on its pad words while it shows a mash prompt; set GAME_HAS_MASH_ASSIST then. */
+__declspec(dllexport) volatile int game_mash_assist;

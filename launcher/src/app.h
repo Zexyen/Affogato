@@ -85,7 +85,8 @@ private:
 	// what the screens show (the data model "ag")
 	Rml::String screen = "title";
 	bool built = false, status_bad = false;
-	Rml::String status_line, footer_info, version;
+	Rml::String status_line, footer_info, version, menu_focus = "play", when_built;
+	int mods_on = 0;
 	std::vector<MenuRow> menu;
 	Rml::String update_tag;            // a newer release to install, or empty
 	bool stale = false;                // built by another release than this launcher
@@ -115,7 +116,7 @@ private:
 	bool leaving = false;                  // a screen is on its way out (its leaving animations play); next_screen then opens
 	Rml::String next_screen; double leave_at = 0;
 	int bump_count[64] = {};               // per setting row: how many changes, signed by the last one
-	Rml::String app_name = APP_NAME;
+	Rml::String app_name = PROJECT_NAME;
 	Rml::String tex_note, tex_action, tex_switch;  // settings: the converted textures (#54); tex_switch: "Turn off"/"Turn on" (#136)
 	bool tex_remove = false;
 	Rml::String shortcut_note = "Starts the game without the launcher";   // settings: the desktop shortcut (#143), then where it is

@@ -105,14 +105,15 @@ pub fn main(args: &[String]) -> Result<(), String> {
 fn run(root: &Path, tmp: &Path, t: Target, prebuilt: Option<&Path>, libs: &[PathBuf], wine: Option<&str>, only: &BTreeSet<String>) -> Result<(), String> {
     let log = &mut |l: String| println!("{}", l);
     let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), e);
-    let fake = root.join("tools").join("agbuild").join("testdata").join("fake_main");
+    let fake = crate::layout::shared(root).join("tools").join("agbuild").join("testdata").join("fake_main");
     let repo = tmp.join("repo");
     let (build, exefs) = (repo.join("build"), repo.join("targets").join("exefs"));
     // an exact copy, or link.rs's sources hash differs from the prebuilt runtime's
-    copy_tree(&root.join("runtime"), &repo.join("runtime"), &["gen"])?;
+    let shared = repo.join(crate::layout::shared_rel(root));
+    copy_tree(&crate::layout::shared(root).join("runtime"), &shared.join("runtime"), &["gen"])?;
     let (game, lists) = (crate::layout::game(root), crate::layout::game(&repo).join("lifter"));
     copy_tree(&game.join("runtime"), &crate::layout::game(&repo).join("runtime"), &[])?;
-    for d in [repo.join("runtime").join("gen"), lists.clone(), exefs.clone(), build.clone()] {
+    for d in [shared.join("runtime").join("gen"), lists.clone(), exefs.clone(), build.clone()] {
         fs::create_dir_all(&d).map_err(|e| io(&d, e))?;
     }
     for (from, to) in [
@@ -127,7 +128,7 @@ fn run(root: &Path, tmp: &Path, t: Target, prebuilt: Option<&Path>, libs: &[Path
     let main_elf = exefs.join("main.elf");
     fs::write(&main_elf, &main).map_err(|e| io(&main_elf, e))?;
     tables::run(&repo, log).map_err(|e| format!("tables: {}", e))?;
-    let addrs = repo.join("runtime").join("gen").join("nvn_sdk_addrs.h");
+    let addrs = shared.join("runtime").join("gen").join("nvn_sdk_addrs.h");
     let mut h = fs::read_to_string(&addrs).map_err(|e| io(&addrs, e))?;
     for n in SDKA {
         if !h.contains(&format!("#define SDKA_{} ", n)) {

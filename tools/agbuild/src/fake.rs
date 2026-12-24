@@ -241,7 +241,7 @@ fn parse(args: &[String]) -> Result<(PathBuf, usize, u64, Vec<PathBuf>, Vec<Stri
 pub fn main(args: &[String]) -> Result<(), String> {
     let (out, n, seed, extra, ld) = parse(args)?;
     let repo = crate::repo_root(args);
-    let dir = repo.join("tools").join("agbuild").join("testdata").join("fake_main");
+    let dir = crate::layout::shared(&repo).join("tools").join("agbuild").join("testdata").join("fake_main");
     println!("{}", build(&dir, &compile::find_clang(&repo), &out, n, seed, &extra, &ld)?);
     Ok(())
 }

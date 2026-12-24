@@ -137,7 +137,6 @@ static PFN_vkCmdSetSampleMaskEXT vkCmdSetSampleMaskEXT;
  * vignette; the jitter (c4[12]) then moves nothing. A mod's own shader is not recognised.
  * Issue 118: FX_DOWN, filterdownsample.pso and filterbloomwithdownsample.pso (shader.dat): the bloom's first step reads the
  * finished scene, where FSR runs (nvn_vk_fsr.c); the tonemaps are its fallback. */
-enum { FX_GRAIN = 1, FX_DOWN };
 #include "nvn_vk_game_fx.h"                        /* the game's folder: its tonemap / bloom stage hashes (game_stage_fx) */
 static int stage_fx(Stage *st) {
     if (st->fx_code != st->code) {
@@ -1565,7 +1564,7 @@ static void pipe_warm(VStage *fs, int pass) {
     }
     memset(&p, 0, sizeof p);
     PKey *k = &p.k;
-    k->ncolor = g_warm_pass[pass].ncolor; if (k->ncolor) k->cfmt[0] = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    k->ncolor = g_warm_pass[pass].ncolor; if (k->ncolor) k->cfmt[0] = GAME_RT16_SCENE && rt16_on() ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     k->dfmt = VK_FORMAT_D32_SFLOAT_S8_UINT; k->samples = 1; k->poly = 2; k->logic = 3; k->sample_mask = 0xffffffffu; k->topo_class = 2;
     k->chanmask = g_warm_pass[pass].chanmask; k->blend_on = g_warm_pass[pass].blend_on;
     for (int i = 0; i < 8; i++) memcpy(k->blend[i], g_warm_pass[i ? 0 : pass].blend, 6);

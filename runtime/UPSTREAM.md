@@ -33,7 +33,7 @@ Kept although test/diagnostic only: `hitch.c` (frame-timing log, woven into rend
 ## Generated (`gen/`, by the tables step, `wtbuild tables`)
 `image_layout.h`, `imports_all.txt`, `sdkdata.c` (8 `nn::util` constants from our sdk), empty audit lists, and `sdklift_gen.c` /
 `sdklift_install.h` / `sdklift_report.txt`: the SDK functions lifted from our sdk (`tools/wtbuild/src/sdklift.rs`; roots in
-`games/standin/lifter/sdklift_roots.txt`, installed over the imports in `games/standin/lifter/sdklift_install.txt`; on 2026-10-16 61 functions,
+`games/<slug>/lifter/sdklift_roots.txt`, installed over the imports in `games/<slug>/lifter/sdklift_install.txt`; on 2026-10-16 61 functions,
 4,662 instructions, about 385 KB of C). `targets/exefs/sdk.elf` is written too. The audit lists do not depend on the
 dump: they are copies of `gen_static/` (its README). The rest
 of `gen/` is made from the player's own dump and is never committed or published. The tables step was
@@ -90,12 +90,12 @@ Dependencies (2026-10-16: found through an environment variable or `deps/<name>`
   must be re-derived for our sdk (NVN 3.6.0) and lifted with sdklift.
 - `nvn_sdk.c`: **rewritten for our NVN 3.6.0** (offsets, builder/texture layouts, NvRmNvgpuDevice / HwHalFunctions_GM200 model,
   format table 0x923078). Raw storage class functions trap (not in 3.6.0). Lifted code from lifter/sdklift.py (roots in
-  games/standin/lifter/sdklift_roots.txt) via `runtime/gen/make_gen.py`.
+  games/<slug>/lifter/sdklift_roots.txt) via `runtime/gen/make_gen.py`.
 - `nvn_sdk.h`: format-table comment.
 - `nnsdk2.c`: `RECOMPS_NVN_SELFTEST=1` (with WT_SDK_SELFTEST=1) runs only the nvn_sdk checks.
 - `nvn_vk_m4.c`: `g_game_tables` defaults to 0 (Smash 13.0.4 offset tables outside our image).
 - `r2_imports.c`: nn::vi::SetLayerScalingMode.
-- `gen/make_gen.py`: `sdklift_install.h` from `games/standin/lifter/sdklift_install.txt` (imports whose host handler is replaced by lifted
+- `gen/make_gen.py`: `sdklift_install.h` from `games/<slug>/lifter/sdklift_install.txt` (imports whose host handler is replaced by lifted
   SDK code); NumberLineAllocator (10 imports) is the first such family.
 - `os_threads.c`: guest ThreadType kept in step with the SDK: state byte +0x40 (1 created, 3 started, 4 exited, 0
   destroyed), name pointer +0x1a8; DestroyThread waits for the host thread; ReleaseSemaphore(sem, count).

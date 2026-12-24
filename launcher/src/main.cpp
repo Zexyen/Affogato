@@ -4,10 +4,12 @@
 // affogato-launcher --prepare <agbuild setup's arguments> builds with no window, for RecompLauncher (recomplauncher.json).
 // --data <folder>, with either: the player's own files go there (config.h).
 #include "app.h"
+#include "project_env.h"
 #include <cstring>
 
 int main(int argc, char** argv)
 {
+	project_env();
 	if (argc > 1 && !std::strcmp(argv[1], "--prepare"))
 		return prepare_main(argc, argv);
 	App app;

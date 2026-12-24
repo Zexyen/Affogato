@@ -22,7 +22,7 @@
 //! libSystem, so game.dylib links against it, which needs the macOS SDK (the Command Line Tools) on the player's Mac.
 
 use crate::compile::{run, tail};
-use crate::target::Target;
+use crate::target::{Target, GAME, GAME_EXE};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -188,6 +188,24 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
         "ag_sdka_vt_nvgpu_device",
         "ag_nvn_devinfo_count",
         "ag_nvn_devinfo_sdk",
+        // runtime/game_shim_eh.h
+        "game_fsr_w",
+        "game_fsr_h",
+        "game_fsr_phases",
+        "game_pace_hz",
+        "game_rs_sx",
+        "game_rs_sy",
+        "game_mv_pairs",
+        "game_cam_ring",
+        "game_cam_seq",
+        "game_cutscene_fps",
+        "game_model_lod",
+        "game_effects",
+        "game_mouse_cam",
+        "game_mouse_cam_live",
+        "game_mouse_spin",
+        "game_mouse_spin_mrad",
+        "game_mash_assist",
     ],
 );
 /// the UCRT's import library (mingw-w64's), which game.dll links against on the player's PC
@@ -196,9 +214,9 @@ const UCRT_IMPLIB: &str = "libucrtbase.a";
 /// files are inputs of the player's link, not copied into build/
 fn runtime_files(t: Target) -> &'static [&'static str] {
     match t {
-        Target::Linux => &["libaffogato.so", "affogato-game", "libag_glslang.so", "game_shim_eh.o"],
-        Target::Windows => &["affogato-game.exe", "ag_glslang.dll", "game_shim_eh.o", UCRT_IMPLIB],
-        Target::MacOS => &["libaffogato.dylib", "affogato-game", "libag_glslang.dylib", "game_shim_eh.o"],
+        Target::Linux => &["libaffogato.so", GAME, "libag_glslang.so", "game_shim_eh.o"],
+        Target::Windows => &[GAME_EXE, "ag_glslang.dll", "game_shim_eh.o", UCRT_IMPLIB],
+        Target::MacOS => &["libaffogato.dylib", GAME, "libag_glslang.dylib", "game_shim_eh.o"],
     }
 }
 pub const PREBUILT: &str = "prebuilt";
@@ -213,7 +231,7 @@ fn strs(v: &[&str]) -> Vec<String> {
 
 /// clang flags for code compiled on the player's PC: no system headers, runtime/freestanding instead
 pub fn freestanding(repo: &Path) -> Vec<String> {
-    vec!["-nostdlibinc".into(), "-isystem".into(), s(&repo.join("runtime").join("freestanding"))]
+    vec!["-nostdlibinc".into(), "-isystem".into(), s(&crate::layout::shared(repo).join("runtime").join("freestanding"))]
 }
 
 /// the player's tables' flags after the target's, without the header folders (check-freestanding uses them too)
@@ -235,7 +253,7 @@ pub fn source_files(repo: &Path) -> Vec<String> {
             let r = format!("{}/{}", rel, name);
             let p = e.path();
             if p.is_dir() {
-                if r != "runtime/gen" {
+                if !r.ends_with("runtime/gen") {
                     walk(&p, &r, out);
                 }
             } else if p.is_file() {
@@ -244,7 +262,7 @@ pub fn source_files(repo: &Path) -> Vec<String> {
         }
     }
     let mut files = Vec::new();
-    walk(&repo.join("runtime"), "runtime", &mut files);
+    walk(&crate::layout::shared(repo).join("runtime"), &format!("{}runtime", crate::layout::shared_rel(repo)), &mut files);
     let game = format!("games/{}", crate::game::NAME);
     walk(&repo.join(&game).join("runtime"), &format!("{}/runtime", game), &mut files);
     files.push(format!("{}/lifter/sdklift_install.txt", game));
@@ -335,7 +353,7 @@ pub fn build_runtime(
     log: &mut dyn FnMut(String),
 ) -> Result<(), String> {
     let cl = Clang { path: clang, t, env };
-    let rt = repo.join("runtime");
+    let rt = crate::layout::shared(repo).join("runtime");
     let stub = objdir.join("stub");
     fs::create_dir_all(&stub).map_err(|e| e.to_string())?;
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
@@ -460,16 +478,16 @@ pub fn build_runtime(
 
     // 4. affogato-game: the same runtime as a program of its own (the launcher starts it when it cannot load the
     // library); what libaffogato.so needs from game.so is resolved when it runs
-    let exe = out.join("affogato-game");
+    let exe = out.join(GAME);
     let mut a = strs(&["-fuse-ld=lld", "-g"]);
     a.extend([s(&rt.join("ag_main.c")), s(&host)]);
     a.extend(strs(&["-Xlinker", "-rpath=$ORIGIN", "-Xlinker", "--allow-shlib-undefined", "-o"]));
     a.push(s(&exe));
     let (code, o, _) = cl.run(&a);
-    log(format!("affogato-game: link exit {}", code.unwrap_or(-1)));
+    log(format!("{GAME}: link exit {}", code.unwrap_or(-1)));
     if code != Some(0) {
         log(tail(&o, 3000).to_string());
-        return Err("affogato-game did not link".into());
+        return Err(format!("{GAME} did not link"));
     }
 
     // 5. the shader compiler shim; LoadLibraryA("ag_glslang.dll") opens it beside the program
@@ -490,7 +508,7 @@ pub fn build_runtime(
 
 /// steps 3 to 5 of build_runtime for macOS (the module comment has the linking)
 fn build_runtime_macos(repo: &Path, cl: &Clang, jobs: &[(PathBuf, PathBuf)], out: &Path, stub: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
-    let rt = repo.join("runtime");
+    let rt = crate::layout::shared(repo).join("runtime");
     let name = |n: &str| ["-Xlinker".to_string(), "-install_name".into(), "-Xlinker".into(), format!("@rpath/{}", n)];
     let beside = strs(&["-Xlinker", "-rpath", "-Xlinker", "@loader_path"]);
     let lookup = strs(&["-Xlinker", "-undefined", "-Xlinker", "dynamic_lookup"]);
@@ -523,16 +541,16 @@ fn build_runtime_macos(repo: &Path, cl: &Clang, jobs: &[(PathBuf, PathBuf)], out
     }
 
     // 4. affogato-game: the same runtime as a program of its own
-    let exe = out.join("affogato-game");
+    let exe = out.join(GAME);
     let mut a = strs(&["-g"]);
     a.extend([s(&rt.join("ag_main.c")), s(&host)]);
     a.extend(beside.iter().cloned());
     a.extend(["-o".into(), s(&exe)]);
     let (code, o, _) = cl.run(&a);
-    log(format!("affogato-game: link exit {}", code.unwrap_or(-1)));
+    log(format!("{GAME}: link exit {}", code.unwrap_or(-1)));
     if code != Some(0) {
         log(tail(&o, 3000).to_string());
-        return Err("affogato-game did not link".into());
+        return Err(format!("{GAME} did not link"));
     }
 
     // 5. the shader compiler shim; LoadLibraryA("ag_glslang.dll") opens it beside the program
@@ -570,7 +588,7 @@ fn game_def() -> String {
 
 /// steps 3 to 5 of build_runtime for Windows
 fn build_runtime_windows(repo: &Path, cl: &Clang, jobs: &[(PathBuf, PathBuf)], out: &Path, objdir: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
-    let rt = repo.join("runtime");
+    let rt = crate::layout::shared(repo).join("runtime");
     // 3. game.dll's import library, from game.def (llvm-dlltool beside clang): the program imports its tables
     let def = objdir.join("game.def");
     fs::write(&def, game_def()).map_err(|e| e.to_string())?;
@@ -596,7 +614,7 @@ fn build_runtime_windows(repo: &Path, cl: &Clang, jobs: &[(PathBuf, PathBuf)], o
         log(tail(&o, 3000).to_string());
         return Err(format!("{} could not compile the program's resources", rc.display()));
     }
-    let exe = out.join("affogato-game.exe");
+    let exe = out.join(GAME_EXE);
     make_way(&exe).map_err(|e| format!("{}: {}", s(&exe), e))?; // lld cannot replace a running one
     let mut a = strs(&["-fuse-ld=lld", "-g"]);
     a.extend(jobs.iter().map(|j| s(&j.1)));
@@ -607,10 +625,10 @@ fn build_runtime_windows(repo: &Path, cl: &Clang, jobs: &[(PathBuf, PathBuf)], o
     a.extend(strs(&["-Wl,--disable-dynamicbase", "-o"]));
     a.push(s(&exe));
     let (code, o, _) = cl.run(&a);
-    log(format!("affogato-game.exe: link exit {}", code.unwrap_or(-1)));
+    log(format!("{GAME}.exe: link exit {}", code.unwrap_or(-1)));
     if code != Some(0) {
         log(tail(&o, 6000).to_string());
-        return Err("affogato-game.exe did not link".into());
+        return Err(format!("{GAME}.exe did not link"));
     }
 
     // 5. the shader compiler shim, which the program loads beside it; AGBUILD_GLSLANG_LIBS: a static glslang (CI)
@@ -654,7 +672,7 @@ fn link_game(
     log: &mut dyn FnMut(String),
 ) -> Result<(), String> {
     let cl = Clang { path: clang, t, env };
-    let rt = repo.join("runtime");
+    let rt = crate::layout::shared(repo).join("runtime");
     let build = crate::layout::build(repo);
     let (obj, objt) = (build.join("obj"), build.join("obj_tables"));
     fs::create_dir_all(&objt).map_err(|e| e.to_string())?;
@@ -697,7 +715,7 @@ fn link_game(
     let dll = build.join(name);
     // lld cannot replace a game.dll a running game has loaded either (#127)
     if t.windows() && make_way(&dll).map_err(|e| format!("{}: {}", name, e))? {
-        log(format!("{}: the old one is in use (a affogato-game.exe still running?), moved to old/", name));
+        log(format!("{}: the old one is in use (a {}.exe still running?), moved to old/", name, GAME));
     }
     let t0 = Instant::now();
     let mut a = if t.macos() {
@@ -838,7 +856,7 @@ pub fn run_step(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command)
         Some((dir, files)) => {
             for f in files.iter().filter(|f| !link_input(f)) {
                 if install(&dir.join(f), &build.join(f)).map_err(|e| format!("{}: {}", f, e))? {
-                    log(format!("{}: the old one is in use (a affogato-game.exe still running?), moved to old/", f));
+                    log(format!("{}: the old one is in use (a {}.exe still running?), moved to old/", f, GAME));
                 }
             }
             log(format!("runtime: prebuilt, {} files from {}/", files.len(), PREBUILT));
@@ -853,7 +871,7 @@ pub fn run_step(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command)
     link_game(repo, clang, t, env, &shim, &implibs, log)?;
     let mb = |f: &str| fs::metadata(build.join(f)).map(|m| m.len()).unwrap_or(0) as f64 / (1 << 20) as f64;
     let host = match t {
-        Target::Windows => "affogato-game.exe",
+        Target::Windows => GAME_EXE,
         Target::MacOS => "libaffogato.dylib",
         Target::Linux => "libaffogato.so",
     };
@@ -891,7 +909,7 @@ pub fn prebuilt_rejected(repo: &Path) -> Option<String> {
 /// System32 (the Media Foundation DLLs are missing from Windows N editions without the Media Feature Pack).
 pub fn prebuilt_missing(repo: &Path) -> Vec<String> {
     if cfg!(windows) {
-        let exe = repo.join(PREBUILT).join("affogato-game.exe");
+        let exe = repo.join(PREBUILT).join(GAME_EXE);
         let sys = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32");
         return pe_imports(&fs::read(exe).unwrap_or_default())
             .into_iter()

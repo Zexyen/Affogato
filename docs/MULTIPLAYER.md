@@ -2,14 +2,14 @@
 
 A Switch game's local wireless play goes through `nn::ldn` (find, make and join a room) and UDP sockets of `nn::socket`
 (usually Nintendo's Pia library on top). `runtime/mp_net.c` carries both between PCs, so a game that has local play gets
-online play without any netcode of its own. It is **off in the template**: until a game turns it on, wireless is on, nobody is
+online play without any netcode of its own. It is **off by default**: until a game turns it on, wireless is on, nobody is
 ever nearby, and the Multiplayer tab and rows are hidden.
 
 A mode where everybody plays on one screen has no netcode in the game, and this does nothing for it.
 
 ## Turning it on for a game
 
-Everything that is the game's own is in `games/<slug>/runtime/mp_game.h`:
+Everything that is the game's own is in `games/<slug>/runtime/project.h`:
 
 | Name | What it is |
 |---|---|

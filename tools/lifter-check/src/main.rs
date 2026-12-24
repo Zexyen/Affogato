@@ -467,7 +467,11 @@ fn main() {
             }
         }
     } else {
-        let elf = opt("--main").map_or_else(|| repo.join("targets/exefs/main.elf"), PathBuf::from);
+        let elf = opt("--main").map_or_else(
+            // in a project that depends on Affogato, the dump is the project's, one folder up
+            || [&repo, &repo.join("..")].map(|r| r.join("targets/exefs/main.elf")).into_iter().rev().find(|p| p.is_file()).unwrap_or_else(|| repo.join("targets/exefs/main.elf")),
+            PathBuf::from,
+        );
         let img = std::fs::read(&elf).unwrap_or_else(|e| die(format!("{}: {}", elf.display(), e)));
         let size = text_size(&img);
         let text = img

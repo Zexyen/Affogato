@@ -9,7 +9,10 @@ use std::path::Path;
 const TABS: [&str; 5] = ["Display", "Graphics", "Upscaling", "Controls", "General"];
 
 fn read(rel: &str) -> String {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel);
+    // the shared files, then the project's own (recomplauncher.json, config/, the game's project.h)
+    let shared = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel);
+    let own = Path::new(env!("AG_GAME_DIR")).join("../..").join(rel);
+    let p = if rel.starts_with("launcher/") || rel.starts_with("runtime/") { shared } else { own };
     std::fs::read_to_string(&p)
         .unwrap_or_else(|e| panic!("{}: {}", p.display(), e))
         .replace("\r\n", "\n")
@@ -20,16 +23,36 @@ fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
     &text[a..a + text[a..].find(to).unwrap_or_else(|| panic!("no {to:?} after {from:?}"))]
 }
 
+/// the lines of `#define NAME(X) \`, the first there is: the game's project.h is read before the defaults
+fn macro_body(options: &str, name: &str) -> String {
+    let mut lines = options.lines().skip_while(|l| !l.starts_with(&format!("#define {name}(X)")));
+    let mut out = String::new();
+    while let Some(l) = lines.next() {
+        out += l.trim_end_matches('\\');
+        if !l.ends_with('\\') {
+            break;
+        }
+    }
+    out
+}
+
 /// GAME_LANGUAGES's X("code", "name") pairs as JSON pairs
 fn languages(options: &str) -> String {
-    let list = between(options, "#define GAME_LANGUAGES(X)", "#endif");
+    let list = macro_body(options, "GAME_LANGUAGES");
     let pairs: Vec<String> = list.split("X(").skip(1).map(|x| format!("[{}\"]", &x[..x.find("\")").unwrap()])).collect();
     assert!(!pairs.is_empty());
     pairs.join(",")
 }
 
-/// the braces of setting_defs() as JSON: { } are lists, a name (nullptr, a macro) is null, GAME_LANGUAGES(...) its pairs
-fn rows(app: &str, languages: &str) -> Vec<Value> {
+/// a row's name in the game's own words (GAME_ROW_TEXTS's X("key", "name", "help")), if it has one
+fn own_name(options: &str, key: &str) -> Option<String> {
+    let list = macro_body(options, "GAME_ROW_TEXTS");
+    let name = list.split("X(").find_map(|x| x.strip_prefix(&format!("\"{key}\",")))?.split('"').nth(1)?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// the braces of setting_defs() as JSON: { } are lists, a name (nullptr, a macro) is null, GAME_LANGUAGES(...) its pairs, GAME_MOUSE_CAMERA_DEFAULT its string
+fn rows(app: &str, languages: &str, mouse_default: &str) -> Vec<Value> {
     let table = between(app, "std::vector<SettingDef> d = {", "\n\t};");
     let (mut out, mut it) = (String::from("["), table.chars().peekable());
     while let Some(c) = it.next() {
@@ -60,6 +83,8 @@ fn rows(app: &str, languages: &str) -> Vec<Value> {
                 if name == "GAME_LANGUAGES" {
                     while it.next() != Some(')') {}
                     out += languages;
+                } else if name == "GAME_MOUSE_CAMERA_DEFAULT" {
+                    out += mouse_default;
                 } else {
                     out += "null";
                 }
@@ -83,7 +108,7 @@ fn shown(options: &str, key: &str) -> bool {
         let define = || options.lines().find_map(|l| l.strip_prefix(&format!("#define {s} ")));
         s.parse()
             .ok()
-            .or_else(|| define()?.trim().parse().ok())
+            .or_else(|| define()?.split_whitespace().next()?.parse().ok())
             .unwrap_or_else(|| panic!("game_row({key}): {s:?} is not a number"))
     };
     rest[..rest.find(';').unwrap()].split("||").any(|any| {
@@ -96,7 +121,7 @@ fn shown(options: &str, key: &str) -> bool {
 
 /// GAME_GFX_PRESETS's keys whose row the game has: (key, the values of Low, Medium, High, Ultra)
 fn presets(options: &str) -> Vec<(String, Vec<String>)> {
-    let list = between(options, "#define GAME_GFX_PRESETS(X)", "#endif");
+    let list = macro_body(options, "GAME_GFX_PRESETS");
     let all = list.split("X(").skip(1).map(|x| {
         let mut v = x[..x.find(')').unwrap()].split(',').map(|s| s.trim().trim_matches('"').to_string());
         (v.next().unwrap(), v.collect())
@@ -123,9 +148,10 @@ fn plain(label: &Value) -> String {
 #[test]
 fn settings_are_the_launchers() {
     let app = read("launcher/src/app.cpp");
-    let options = between(&app, "#include \"../../", "\""); // games/<slug>/runtime/game_options.h, which includes mp_game.h
-    let options = read(options) + &read(&options.replace("game_options.h", "mp_game.h"));
-    let defs = rows(&app, &languages(&options));
+    let project = std::fs::read_to_string(Path::new(env!("AG_GAME_DIR")).join("runtime/project.h")).unwrap();
+    let options = project + &read("runtime/game_options.h") + &read("runtime/mp_game.h");
+    let mouse_default = options.lines().find_map(|l| l.strip_prefix("#define GAME_MOUSE_CAMERA_DEFAULT ")).unwrap();
+    let defs = rows(&app, &languages(&options), mouse_default);
     let manifest: Value = serde_json::from_str(&read("recomplauncher.json")).unwrap();
     let (graphics, controllers) = (read("config/graphics.ini"), read("config/controllers.ini"));
     let mut seen = BTreeSet::new();
@@ -165,7 +191,8 @@ fn settings_are_the_launchers() {
             "{id}: the launcher hides this row until the game has its hook (game_options.h)"
         );
         assert!(seen.insert(key.to_string()), "{id}: {key} is there twice");
-        assert_eq!(plain(&s["label"]), plain(&row[1]), "{id}: name");
+        let name = own_name(&options, key).map_or(row[1].clone(), Value::from);
+        assert_eq!(plain(&s["label"]), plain(&name), "{id}: name");
         assert_eq!(s["group"], TABS[row[4].as_u64().unwrap_or(0) as usize], "{id}: tab");
         let here: Vec<_> = choices.iter().map(|c| (value(&c["set"]), plain(&c["label"]))).collect();
         let there: Vec<_> = row[3]

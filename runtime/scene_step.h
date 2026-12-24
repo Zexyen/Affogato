@@ -1,5 +1,5 @@
 /* The step of a fixed-step frame, in 30 Hz frames, for a game's frame clock hook (a host override of the function that sets
- * the clock's step: games/standin/runtime/game_shim_eh.c). A cutscene's long sounds run on real time, but the timeline starts
+ * the clock's step: games/<slug>/runtime/game_shim_eh.c). A cutscene's long sounds run on real time, but the timeline starts
  * them and its other sounds, so a scene that lags or rushes takes them along. On time the step is even, so jitter in the
  * measured length does not move the picture. *owed is how far the scene is behind real time: up to one even step stays owed,
  * past that an eighth of the rest goes each frame, at most 2.0 a frame, so a stall is paid without a burst and a machine

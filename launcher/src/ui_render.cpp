@@ -16,7 +16,7 @@
 //   gen:fade?c=&a=                         c fading out from left to right (the selected menu row's line)
 //   gen:pill?w=&h=&f=&c=&a=&l=             a w x h texel rounded bar filled with f (if given), its edge c l texels
 //                                          thick (if given): the switches; w = h is a disc. RmlUi's border-radius is jagged
-//   gen:glyph?n=&c=&t=                     a button prompt, as the game shows it: n = a b cross circle enter esc key bumper dpad arrows (t: the letters)
+//   gen:glyph?n=&c=&t=                     a button prompt, as the game shows it, in c (the default: near white): n = a b cross circle enter esc key bumper dpad arrows (t: the letters)
 //   gen:grad?d=&c0=&a0=&c1=&a1=&c2=&a2=&c3=&a3=&p1=&p2=
 //                                          a gradient with up to four stops (c0 at 0, c3 at 1, c1 and c2 at p1 and p2),
 //                                          left to right (d=h, the default) or top to bottom (d=v): the panel, the bars
@@ -227,7 +227,7 @@ Image glyph(const Params& p)
 	// the middle of the cell, two subsamples to a texel
 	enum { from = 6 * SS, side = 28 * SS / 2 };
 	Image im(side, side);
-	const Rml::Colourb c = p.color("c", {239, 230, 216, 255});
+	const Rml::Colourb c = p.color("c", {232, 236, 244, 255});
 	for (int y = 0; y < side; y++)
 		for (int x = 0; x < side; x++)
 		{
@@ -310,6 +310,13 @@ Image bmp(const Rml::String& path, const Params& p)
 	return im;
 }
 
+// a game's own pictures: games/<slug>/launcher/launcher_art.h draws the names its screens use
+#if __has_include("launcher_art.h")
+#include "launcher_art.h"
+#else
+bool game_picture(const Rml::String&, const Params&, Image&) { return false; }
+#endif
+
 } // namespace
 
 Rml::TextureHandle UiRender::LoadTexture(Rml::Vector2i& texture_dimensions, const Rml::String& source)
@@ -332,7 +339,9 @@ Rml::TextureHandle UiRender::LoadTexture(Rml::Vector2i& texture_dimensions, cons
 		query = spec.substr(q + 1);
 	}
 	const Params p = parse(query);
-	Image im = name == "glow" ? glow(p) : name == "ring" ? ring(p) : name == "ticks" ? ticks(p) : name == "moon" ? moon(p) : name == "pill" ? pill(p) : name == "glyph" ? glyph(p) : name == "grad" ? grad(p) : fade(p);
+	Image im(1, 1);
+	if (!game_picture(name, p, im))
+		im = name == "glow" ? glow(p) : name == "ring" ? ring(p) : name == "ticks" ? ticks(p) : name == "moon" ? moon(p) : name == "pill" ? pill(p) : name == "glyph" ? glyph(p) : name == "grad" ? grad(p) : fade(p);
 	texture_dimensions = {im.w, im.h};
 	return GenerateTexture({im.px.data(), im.px.size()}, texture_dimensions);
 }

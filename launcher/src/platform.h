@@ -4,15 +4,7 @@
 #pragma once
 #include <string>
 #include <vector>
-
-// The project as the player sees it: the name in the window title, the screens, the shortcut and messages; the id of
-// its windows and desktop entry; the GitHub repository whose releases the launcher updates itself from ("owner/name";
-// empty: it never looks). A project made from the template sets these three.
-#define APP_NAME "Affogato"
-#define APP_ID "affogato"
-#define UPDATE_REPO ""
-// this program's file name, in build/ and (a release) at the top of the folder
-#define LAUNCHER_NAME "affogato-launcher"
+#include "project.h"   // the project's names (games/<slug>/runtime): window titles, file names, the repository to update from
 
 #ifdef _WIN32
 #define AG_EXE ".exe"
@@ -21,7 +13,7 @@
 #endif
 // the files the build makes in build/ (tools/agbuild/src/target.rs)
 #define BUILT_VERSION "built_version"    // in build/: the launcher release that last finished a build
-inline const char* const GAME_EXE = "affogato-game" AG_EXE;
+inline const char* const GAME_EXE = PROJECT_SLUG "-game" AG_EXE;
 #ifdef _WIN32
 inline const char* const GAME_LIB = "game.dll";
 #elif defined(__APPLE__)
@@ -37,9 +29,9 @@ void unset_env(const char* name);
 bool change_dir(const std::string& path);
 // a program file that can be started (on Windows: that exists)
 bool is_program(const std::string& path);
-// A shortcut that starts `program --play` (#143): on Windows "<APP_NAME>.lnk" in `desktop`; on Linux <APP_ID>.desktop
+// A shortcut that starts `program --play` (#143): on Windows "<PROJECT_NAME>.lnk" in `desktop`; on Linux <PROJECT_SLUG>.desktop
 // in the application menu and, when there is one, in `desktop` (a folder ending in a separator, or empty); on macOS
-// "<APP_NAME>.command" in `desktop`, a script Finder starts with a double click. `icon` is
+// "<PROJECT_NAME>.command" in `desktop`, a script Finder starts with a double click. `icon` is
 // the Linux entry's picture; the Windows one shows the program's own. Made again, it replaces the old one. *said: where
 // it is now, or why not.
 bool create_shortcut(const std::string& desktop, const std::string& program, const std::string& icon, std::string* said);

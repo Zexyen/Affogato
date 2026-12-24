@@ -1,6 +1,6 @@
 # Adapting Affogato to Different `nnSdk` Versions
 
-Affogato's template defaults (`games/standin/lifter/sdklift_roots.txt`, `runtime/nvn_sdk.c`, `tools/agbuild/src/tables.rs`, and `tools/agbuild/src/nvn_procs.rs`) are calibrated against **nnSdk 13.3.2 (NVN API 55.12)**, with fallback support for older SDK 3.6.0 switch patterns in `tables.rs`.
+Affogato's defaults (`games/<slug>/lifter/sdklift_roots.txt`, `runtime/nvn_sdk.c`, `tools/agbuild/src/tables.rs`, and `tools/agbuild/src/nvn_procs.rs`) are calibrated against **nnSdk 13.3.2 (NVN API 55.12)**, with fallback support for older SDK 3.6.0 switch patterns in `tables.rs`.
 
 Because Switch titles ship with a wide range of `nnSdk` versions (from 1.x through 20.x+), porting a new game usually requires checking — and sometimes adapting — the SDK boundary described below.
 
@@ -125,7 +125,7 @@ Once `agbuild tables`, `lift`, `compile`, and `link` succeed, run the game with 
 
 1. **Check unregistered imports**:
    ```sh
-   AG_DUMP_UNREG=1 ./build/affogato-game targets/exefs/main.elf
+   AG_DUMP_UNREG=1 ./build/<slug>-game targets/exefs/main.elf
    ```
    Any symbol `main.elf` imports that is neither handled in `runtime/` nor lifted via `sdklift` will be listed. Implement needed services in `runtime/` (or your game's `games/<game>/runtime/`) or add pure functions to `sdklift_roots.txt`.
 2. **Verify OS synchronization & thread struct layouts**:
@@ -135,8 +135,8 @@ Once `agbuild tables`, `lift`, `compile`, and `link` succeed, run the game with 
    - Some titles split middleware (such as `movie` / multimedia libraries or custom engines) into `subsdk0`, `subsdk1`, etc. Ensure `games/<game>/agbuild/mod.rs` lists every required ExeFS module in `EXEFS` / `REQUIRED` and verify how its symbols link against `main.elf`.
 4. **Run built-in runtime self-tests**:
    ```sh
-   AG_CXXRT_SELFTEST=1 ./build/affogato-game targets/exefs/main.elf
-   AG_SDK_SELFTEST=1   ./build/affogato-game targets/exefs/main.elf
+   AG_CXXRT_SELFTEST=1 ./build/<slug>-game targets/exefs/main.elf
+   AG_SDK_SELFTEST=1   ./build/<slug>-game targets/exefs/main.elf
    ```
    Verify that C++ exception handling (`nncxxrt.c` / `nnunwind.c`), TLS, and core SDK shims pass before debugging game-level crashes.
 

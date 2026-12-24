@@ -6,6 +6,10 @@
 use std::fs;
 use std::path::Path;
 
+/// the program that runs the game, named after the project (project.h)
+pub const GAME: &str = concat!(env!("PROJECT_SLUG"), "-game");
+pub const GAME_EXE: &str = concat!(env!("PROJECT_SLUG"), "-game.exe");
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
     Linux,
@@ -64,8 +68,8 @@ impl Target {
     /// the program that runs the game
     pub fn game_exe(self) -> &'static str {
         match self {
-            Target::Linux | Target::MacOS => "affogato-game",
-            Target::Windows => "affogato-game.exe",
+            Target::Linux | Target::MacOS => GAME,
+            Target::Windows => GAME_EXE,
         }
     }
 

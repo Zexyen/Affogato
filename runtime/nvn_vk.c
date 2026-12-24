@@ -38,6 +38,7 @@
 #endif
 #define VKF_WIN32(X)
 #endif
+#include "project.h"
 #include "nvn_front.h"
 #include "gfx_options.h"
 #include "nvn_reflex.h"                                   /* Reflex (AG_REFLEX=1): the sleep, the markers, the report */
@@ -402,7 +403,7 @@ int nvn_vk_init(void *hwnd) {
     }
     VkApplicationInfo app;
     memset(&app, 0, sizeof app);
-    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO; app.pApplicationName = "affogato"; app.pEngineName = "nvn_vk"; app.apiVersion = VK_API_VERSION_1_3;
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO; app.pApplicationName = PROJECT_SLUG; app.pEngineName = "nvn_vk"; app.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ici;
     memset(&ici, 0, sizeof ici);
     ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO; ici.pApplicationInfo = &app;

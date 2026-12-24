@@ -3,7 +3,7 @@
  * Included at the end of nvn_vk.c. Needs VK_KHR_acceleration_structure, VK_KHR_ray_query and VK_EXT_transform_feedback.
  *
  * Per-game pipeline classification (pre-pass, normal G-buffer decode, shadow maps, AO target, deferred light draws,
- * material draws, albedo textures and baked-light stripping) lives in games/<game>/runtime/nvn_vk_game_rt.h.
+ * material draws, albedo textures and baked-light stripping) lives in games/<slug>/runtime/game_rt.h.
  * The game's camera hook must also publish per-submission matrices to game_cam_ring[] / game_cam_seq (game_shim_eh.c).
  *
  *  geometry: the pre-pass draws are noted (rt_record / rt_commit, as the motion vectors' velocity pass notes its draws)
@@ -114,7 +114,7 @@ static RtLight *rt_light_of(Tex *t, int make) {
     g_rtl[i].t = t;
     return &g_rtl[i];
 }
-/* Helpers exposed to games/<game>/runtime/nvn_vk_game_rt.h */
+/* Helpers exposed to games/<slug>/runtime/game_rt.h */
 static inline int rt_mat_add_tex(Tex *t) {
     if (!t || t->dead) return 0;
     for (int i = 1; i < H.nslot; i++) if (H.slot[i] == t) return i;

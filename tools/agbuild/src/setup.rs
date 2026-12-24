@@ -16,7 +16,7 @@
 use crate::compile::{self, which};
 use crate::game::{EXEFS, REQUIRED, ROMFS_FILES, ROMFS_MANIFEST, VERSION};
 use crate::switch::{self, DumpSource, TitleSet};
-use crate::target::{self, Target};
+use crate::target::{self, Target, GAME, GAME_EXE};
 use crate::util::{fmt_secs, py_repr, sha256_file};
 use crate::{lifter, link, nso, pchtxt, tables};
 use serde_json::{json, Map, Value};
@@ -1346,9 +1346,9 @@ fn step_compile(cx: &mut Ctx) -> Result<(), Fail> {
 
 fn link_outputs(t: Target) -> &'static [&'static str] {
     match t {
-        Target::Windows => &["game.dll", "affogato-game.exe"],
-        Target::MacOS => &["game.dylib", "libaffogato.dylib", "affogato-game"],
-        Target::Linux => &["game.so", "libaffogato.so", "affogato-game"],
+        Target::Windows => &["game.dll", GAME_EXE],
+        Target::MacOS => &["game.dylib", "libaffogato.dylib", GAME],
+        Target::Linux => &["game.so", "libaffogato.so", GAME],
     }
 }
 
@@ -1405,8 +1405,9 @@ const SOURCE_GLOBS: [(&str, &[&str]); 8] = [
 
 fn source_fingerprint(repo: &Path) -> String {
     let mut h = Sha256::new();
+    let shared = crate::layout::shared(repo);
     for (dir, exts) in SOURCE_GLOBS {
-        let mut files: Vec<String> = fs::read_dir(repo.join(dir))
+        let mut files: Vec<String> = fs::read_dir(shared.join(dir))
             .map(|rd| {
                 rd.flatten()
                     .filter(|e| e.path().is_file())
@@ -1419,7 +1420,7 @@ fn source_fingerprint(repo: &Path) -> String {
         for n in files {
             h.update(format!("{}/{}", dir, n).as_bytes());
             h.update([0]);
-            h.update(Sha256::digest(fs::read(repo.join(dir).join(&n)).unwrap_or_default()));
+            h.update(Sha256::digest(fs::read(shared.join(dir).join(&n)).unwrap_or_default()));
         }
     }
     if let Some(exe) = std::env::current_exe().ok().and_then(|p| fs::read(p).ok()) {
@@ -1513,7 +1514,8 @@ pub fn main(args: &[String]) -> i32 {
             done.remove(*s);
         }
         say(format!(
-            "Affogato itself changed since the last build (an update): {} run again; compile redoes only the files that changed",
+            "{} itself changed since the last build (an update): {} run again; compile redoes only the files that changed",
+            env!("PROJECT_NAME"),
             redo.join(", ")
         ));
     }

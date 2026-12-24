@@ -3,7 +3,7 @@
 #include "platform.h"
 #include "ui_render.h"
 #include "update.h"
-#include "../../games/standin/runtime/game_options.h"   // the game's languages, and which rows it has
+#include "game_options.h"   // the game's languages, and which rows it has
 #include <algorithm>
 #include <cmath>
 #include <csignal>
@@ -152,7 +152,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"input", "Input devices", "Pads, keyboard + mouse, or both together",
 			{{"both", "Both"}, {"keyboard", "Keyboard only"}, {"controller", "Controller only"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"mouse_camera", "Mouse camera", "The mouse turns the camera; Right stick: with the stick's dead zone and top speed",
-			{{"off", "Off"}, {"stick", "Right stick"}, {"on", "On"}}, 3, "on", "/controllers.ini", "keyboard"},
+			{{"off", "Off"}, {"stick", "Right stick"}, {"on", "On"}}, 3, GAME_MOUSE_CAMERA_DEFAULT, "/controllers.ini", "keyboard"},
 		{"mouse_invert_y", "Mouse invert Y", "On: the mouse up turns the camera down",
 			{{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "keyboard"},
 		{"mouse_spin", "Mouse spin", "Circle the mouse to spin the stick where the game asks for it",
@@ -394,7 +394,7 @@ void App::fail(const std::string& message)
 	close_log();
 #ifdef _WIN32
 	if (!std::getenv("LAUNCHER_NO_DIALOG"))
-		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, APP_NAME, (message + "\n\nLog: " + log_path).c_str(), nullptr);
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, PROJECT_NAME, (message + "\n\nLog: " + log_path).c_str(), nullptr);
 #endif
 }
 
@@ -415,7 +415,7 @@ bool App::init(int argc, char** argv)
 		if (p >= 0)
 			program = p, after_switch = want_play = true;
 	}
-	SDL_SetAppMetadata(APP_NAME, nullptr, APP_ID);
+	SDL_SetAppMetadata(PROJECT_NAME, nullptr, PROJECT_SLUG);
 	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS))
 	{
 		fail(std::string("SDL cannot start: ") + SDL_GetError());
@@ -474,7 +474,7 @@ bool App::create_window()
 	const char* api_name = "Vulkan";
 #endif
 	// hidden until the GPU device and the screens are ready (init): a start that stops never flashes an empty window
-	window = SDL_CreateWindow(APP_NAME, w, h, api | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+	window = SDL_CreateWindow(PROJECT_NAME, w, h, api | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
 	if (!window)
 	{
 		fail(std::string("no window: ") + SDL_GetError());
@@ -515,15 +515,21 @@ bool App::create_ui()
 	Rml::SetTextInputHandler(&ime);
 	Rml::Initialise();
 	rml_inited = true;
-	// by file, with the family named here: the files of one family do not all carry the same family name
-	struct Font { const char *file, *family; Rml::Style::FontStyle style; int weight; };
+	// with the family named here: the files of one family do not all carry the same family name. LAUNCHER_FONTS: the ones a
+	// game's screens add (games/<slug>/runtime/project.h), in its own ui/fonts
+	struct Font { const char *file, *family; int weight; };
 	const Font fonts[] = {
-		{"SourceSans3-Regular.ttf", "Source Sans 3", Rml::Style::FontStyle::Normal, 400},
-		{"SourceSans3-SemiBold.ttf", "Source Sans 3", Rml::Style::FontStyle::Normal, 600},
+#ifdef LAUNCHER_FONTS
+		LAUNCHER_FONTS,
+#endif
+		{"SourceSans3-Regular.ttf", "Source Sans 3", 400},
+		{"SourceSans3-SemiBold.ttf", "Source Sans 3", 600},
 	};
 	for (const Font& f : fonts)
 	{
 		SDL_IOStream* io = SDL_IOFromFile((paths.ui + "/fonts/" + f.file).c_str(), "rb");
+		if (!io)
+			io = SDL_IOFromFile((paths.repo + "/" AG_SHARED_DIR "launcher/ui/fonts/" + f.file).c_str(), "rb");
 		size_t size = 0;
 		void* bytes = io ? SDL_LoadFile_IO(io, &size, true) : nullptr;
 		if (!bytes)
@@ -534,7 +540,7 @@ bool App::create_ui()
 		}
 		font_data.emplace_back(static_cast<Rml::byte*>(bytes), static_cast<Rml::byte*>(bytes) + size);   // RmlUi keeps using it
 		SDL_free(bytes);
-		Rml::LoadFontFace({font_data.back().data(), font_data.back().size()}, f.family, f.style, Rml::Style::FontWeight(f.weight), f.weight == 400);
+		Rml::LoadFontFace({font_data.back().data(), font_data.back().size()}, f.family, Rml::Style::FontStyle::Normal, Rml::Style::FontWeight(f.weight), f.weight == 400);
 	}
 	int pw = 0, ph = 0;
 	SDL_GetWindowSizeInPixels(window, &pw, &ph);
@@ -587,6 +593,7 @@ void App::bind_model()
 	{
 		h.RegisterMember("label", &MenuRow::label);
 		h.RegisterMember("tag", &MenuRow::tag);
+		h.RegisterMember("action", &MenuRow::action);
 		h.RegisterMember("dim", &MenuRow::dim);
 	}
 	if (auto h = c.RegisterStruct<SettingRow>())
@@ -613,6 +620,11 @@ void App::bind_model()
 	c.Bind("status_bad", &status_bad);
 	c.Bind("status_line", &status_line);
 	c.Bind("footer_info", &footer_info);
+	c.Bind("prompts", &prompts);
+	// for a game's own title screen (games/<slug>/launcher/ui): what the highlighted bar does, and the facts footer_info says
+	c.Bind("menu_focus", &menu_focus);
+	c.Bind("mods_on", &mods_on);
+	c.Bind("when_built", &when_built);
 	c.Bind("update_tag", &update_tag);
 	c.Bind("dump", &dump);
 	c.Bind("update_file", &update_file);
@@ -656,12 +668,12 @@ void App::bind_model()
 	c.Bind("get_xess", &get_xess);
 	c.Bind("vendor_row", &vendor_row);
 	// footer hints: by the label on the button, as confirm and back in handle() go
-	c.BindFunc("glyph_ok", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=enter&c=e8ecf4" : prompts == 2 ? "gen:glyph?n=cross&c=e8ecf4" : "gen:glyph?n=a&c=e8ecf4"); });
-	c.BindFunc("glyph_back", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=esc&c=e8ecf4" : prompts == 2 ? "gen:glyph?n=circle&c=e8ecf4" : "gen:glyph?n=b&c=e8ecf4"); });
+	c.BindFunc("glyph_ok", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=enter" : prompts == 2 ? "gen:glyph?n=cross" : "gen:glyph?n=a"); });
+	c.BindFunc("glyph_back", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=esc" : prompts == 2 ? "gen:glyph?n=circle" : "gen:glyph?n=b"); });
 	// the settings' sections (Q / E, the shoulder buttons) and a row's value (the arrow keys, the d-pad)
-	c.BindFunc("glyph_tab_l", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=key&t=Q&c=e8ecf4" : prompts == 1 ? "gen:glyph?n=bumper&t=L&c=e8ecf4" : prompts == 2 ? "gen:glyph?n=bumper&t=L1&c=e8ecf4" : "gen:glyph?n=bumper&t=LB&c=e8ecf4"); });
-	c.BindFunc("glyph_tab_r", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=key&t=E&c=e8ecf4" : prompts == 1 ? "gen:glyph?n=bumper&t=R&c=e8ecf4" : prompts == 2 ? "gen:glyph?n=bumper&t=R1&c=e8ecf4" : "gen:glyph?n=bumper&t=RB&c=e8ecf4"); });
-	c.BindFunc("glyph_change", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=arrows&c=e8ecf4" : "gen:glyph?n=dpad&c=e8ecf4"); });
+	c.BindFunc("glyph_tab_l", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=key&t=Q" : prompts == 1 ? "gen:glyph?n=bumper&t=L" : prompts == 2 ? "gen:glyph?n=bumper&t=L1" : "gen:glyph?n=bumper&t=LB"); });
+	c.BindFunc("glyph_tab_r", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=key&t=E" : prompts == 1 ? "gen:glyph?n=bumper&t=R" : prompts == 2 ? "gen:glyph?n=bumper&t=R1" : "gen:glyph?n=bumper&t=RB"); });
+	c.BindFunc("glyph_change", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=arrows" : "gen:glyph?n=dpad"); });
 	auto arg_int = [](const Rml::VariantList& a, size_t i) { return i < a.size() ? a[i].Get<int>() : 0; };
 	c.BindEventCallback("go", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) {
 		if (!a.empty())
@@ -701,7 +713,7 @@ void App::bind_model()
 	c.BindEventCallback("get_xess", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { get_runtimes("intel"); });
 	c.BindEventCallback("create_shortcut", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
 		// the release's own launcher at the top, which an update keeps in place; a checkout without one: this program
-		std::string top = paths.repo + "/" LAUNCHER_NAME AG_EXE, said;
+		std::string top = paths.repo + "/" PROJECT_SLUG "-launcher" AG_EXE, said;
 		const char* desktop = SDL_GetUserFolder(SDL_FOLDER_DESKTOP);
 		create_shortcut(desktop ? desktop : "", is_program(top) ? top : paths.self, paths.ui + "/img/icon.png", &said);
 		shortcut_note = said;
@@ -807,6 +819,12 @@ void App::draw()
 		if (f && !placed)
 			sound(0);
 		last_focus = f;                          // compared only, never used: the element may be gone by then
+		if (const int i = f && screen == "title" ? f->GetAttribute<int>("menu-idx", -1) : -1; i >= 0 && i < int(menu.size()) && menu[size_t(i)].action != menu_focus)
+		{
+			menu_focus = menu[size_t(i)].action;
+			model.DirtyVariable("menu_focus");
+			ctx->Update();
+		}
 	}
 	auto failed = [this](const char* what) {
 		if (!draw_err_logged)
@@ -959,7 +977,7 @@ void App::prompts_use(int family)
 	prompts = family;
 	if (model)
 	{
-		for (const char* g : {"glyph_ok", "glyph_back", "glyph_tab_l", "glyph_tab_r", "glyph_change"})
+		for (const char* g : {"prompts", "glyph_ok", "glyph_back", "glyph_tab_l", "glyph_tab_r", "glyph_change"})
 			model.DirtyVariable(g);
 	}
 }
@@ -1229,7 +1247,7 @@ void App::refresh_title()
 	const update::State us = update::state(tag, message);
 	update_tag = us == update::State::available || us == update::State::failed ? tag : "";
 	// the message band: one sentence on where things stand
-	std::string when_built;
+	when_built.clear();
 	if (built)
 	{
 		struct stat st;
@@ -1274,7 +1292,7 @@ void App::refresh_title()
 	{
 		status_line = "Set up the build to play.";
 	}
-	int mods_on = 0;
+	mods_on = 0;
 	const SetupState st = SetupState::read(paths.build);
 	std::string mods_err;
 	for (const ModEntry& m : list_mods(paths, st.mods_dir.empty() ? paths.mods : st.mods_dir, mods_err))
@@ -1308,6 +1326,8 @@ void App::refresh_title()
 	model.DirtyVariable("status_bad");
 	model.DirtyVariable("status_line");
 	model.DirtyVariable("footer_info");
+	model.DirtyVariable("mods_on");
+	model.DirtyVariable("when_built");
 	model.DirtyVariable("update_tag");
 	model.DirtyVariable("menu");
 	model.DirtyVariable("version");
@@ -1466,7 +1486,7 @@ void App::refresh_settings(int bumped)
 	for (size_t n = 0; n < defs.size(); n++)
 	{
 		const SettingDef& d = defs[n];
-		if (d.tab != tab || !game_row(d.key) || (!UPDATE_REPO[0] && !std::strcmp(d.key, "check_updates")))   // no repository to update from: nothing to switch
+		if (d.tab != tab || !game_row(d.key) || (!PROJECT_REPO[0] && !std::strcmp(d.key, "check_updates")))   // no repository to update from: nothing to switch
 			continue;
 		std::string v = read_setting(paths.config, d);
 		int i = option_index(d, v);
@@ -1482,7 +1502,7 @@ void App::refresh_settings(int bumped)
 			h && i >= 0 && !std::strcmp(d.key, "resolution_scale"))
 			shown += " (" + std::to_string(std::lround(std::atof(v.c_str()) * h)) + "p)";
 		const int b = n < 64 ? bump_count[n] : 0;   // the value nudges the way it went; two names a direction, so a second change the same way starts it again
-		settings.push_back({d.name, d.note, shown, int(n),
+		settings.push_back({game_row_text(d.key, 0, d.name), game_row_text(d.key, 1, d.note), shown, int(n),
 			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b"), setting_off(paths.config, d)});
 	}
 	model.DirtyVariable("settings");

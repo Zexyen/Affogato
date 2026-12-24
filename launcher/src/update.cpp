@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 namespace update {
 namespace {
 
-const char* const LATEST = "https://api.github.com/repos/" UPDATE_REPO "/releases/latest";
+const char* const LATEST = "https://api.github.com/repos/" PROJECT_REPO "/releases/latest";
 #ifdef _WIN32
 const char* const ASSET = "-windows-x86_64.zip";
 #elif defined(__APPLE__)
@@ -185,7 +185,7 @@ void check(const Paths& paths)
 	if (!enabled(paths))
 		return;
 	const long long mine = version_number(AG_VERSION);
-	if (mine < 0 || !UPDATE_REPO[0])           // a developer's build, or a project that names no repository to update from
+	if (mine < 0 || !PROJECT_REPO[0])           // a developer's build, or a project that names no repository to update from
 		return;
 	// started by RecompLauncher: it installs this game's releases itself, and two updaters on one folder fight
 	if (const char* rl = std::getenv("RECOMPLAUNCHER"); rl && !std::strcmp(rl, "1"))

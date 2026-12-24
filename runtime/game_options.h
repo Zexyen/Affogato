@@ -1,9 +1,11 @@
-/* What the settings menus show of this game: the panel (runtime/pcmenu.c) and the launcher (launcher/src/app.cpp) both
- * read this file, so a game sets it in one place. Plain C and C++, no includes but string.h and mp_game.h.
+/* What the settings menus show of the game: the panel (pcmenu.c) and the launcher (launcher/src/app.cpp) both read this file.
+ * These are the defaults, each with what it means: a game sets its own in games/<slug>/runtime/project.h, which comes first.
+ * Plain C and C++, no includes but string.h, project.h and mp_game.h.
  * A row that needs a hook in the game stays hidden in both until the game has the hook and says so here. */
 #ifndef GAME_OPTIONS_H
 #define GAME_OPTIONS_H
 #include <string.h>
+#include "project.h"
 #include "mp_game.h"
 
 /* The languages the game takes (its control data, or what its language tables accept): the nn::settings code and the name
@@ -70,6 +72,16 @@
 #define GAME_HAS_XBOX_COLOURED 0
 #endif
 
+/* 0 = the right stick turns no camera: no Invert camera rows. */
+#ifndef GAME_HAS_CAMERA
+#define GAME_HAS_CAMERA 1
+#endif
+
+/* 0 = no Swap confirm row, for a game that has the choice in its own options or where it does nothing useful (Storybook #17). */
+#ifndef GAME_HAS_SWAP_CONFIRM
+#define GAME_HAS_SWAP_CONFIRM 1
+#endif
+
 /* 1 = the game opens a 6-channel output (nn::audio::OpenDefaultAudioOut with 6 channels, "game asks ... 6 channels" in the
  * log) and mixes 5.1 itself: the Audio output row is there. A game that asks the sound settings first gets the channel count
  * from GetActiveAudioDeviceChannelCountForOutput (runtime/b3_imports.c); one that asks through another import needs its own
@@ -92,6 +104,29 @@
     X("model_lod",         "game", "game", "highest", "highest")
 #endif
 
+/* The mouse camera's default (controllers.ini [keyboard] mouse_camera): "on", "stick" or "off". */
+#ifndef GAME_MOUSE_CAMERA_DEFAULT
+#define GAME_MOUSE_CAMERA_DEFAULT "on"
+#endif
+
+/* 0 = no Ray tracing row, for a game whose passes nobody has named yet (runtime/nvn_vk_game_rt.h). */
+#ifndef GAME_HAS_RAY_TRACING
+#define GAME_HAS_RAY_TRACING 1
+#endif
+
+/* A row's name and help in the game's own words: X("key", "name", "help") for a key of runtime/pcmenu.c's k_rows, which the launcher's
+ * settings share. An empty name or help keeps the row's own. */
+#ifndef GAME_ROW_TEXTS
+#define GAME_ROW_TEXTS(X)
+#endif
+static inline const char *game_row_text(const char *key, int help, const char *own) {
+#define GAME_ROW_TEXT_(k, name, text) if (!strcmp(key, k)) { const char *t = help ? text : name; return t[0] ? t : own; }
+    GAME_ROW_TEXTS(GAME_ROW_TEXT_)
+#undef GAME_ROW_TEXT_
+    (void)key; (void)help;
+    return own;
+}
+
 /* 1 = the row is there. The option itself is read and written either way (runtime/gfx_options.c). */
 static inline int game_row(const char *key) {
     if (!strcmp(key, "console_mode")) return GAME_NATIVE_H_DOCKED != GAME_NATIVE_H_HANDHELD;
@@ -109,6 +144,10 @@ static inline int game_row(const char *key) {
     if (!strcmp(key, "multiplayer")) return GAME_MULTIPLAYER;
     if (!strcmp(key, "steam_lobby_privacy")) return GAME_MULTIPLAYER;
     if (!strcmp(key, "xbox_buttons")) return GAME_HAS_XBOX_COLOURED;
+    if (!strcmp(key, "ray_tracing")) return GAME_HAS_RAY_TRACING;
+    if (!strcmp(key, "invert_camera_x")) return GAME_HAS_CAMERA;
+    if (!strcmp(key, "invert_camera_y")) return GAME_HAS_CAMERA;
+    if (!strcmp(key, "swap_confirm")) return GAME_HAS_SWAP_CONFIRM;
     return 1;
 }
 #endif
