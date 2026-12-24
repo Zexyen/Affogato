@@ -52,6 +52,8 @@ if [ "$(uname -m)" = x86_64 ]; then t soft_fmaf -O1 -DSOFT_FMAF_TEST -x c runtim
 t mv_match
 t rs_pyramid
 t fsr_dither
+t scene_step
+t step_whole
 
 failed=0
 for i in ${names[@]+"${!names[@]}"}; do
