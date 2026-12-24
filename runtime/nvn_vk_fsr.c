@@ -421,13 +421,14 @@ static struct {
     VkBuffer ubo; VMem ubo_mem; uint32_t ubo_pos, ubo_al, cb_off[4];
     int w, h, uw, uh, blit, out; FImg img[FI_N];      /* out: FI_OUT or FI_SHARP, the finished picture of the last run */
            /* w, h: the scene's (render) size; uw, uh: the output's; blit: the output is RGBA16F (no storage for the scene's format) */
-    Tex *col; LONG64 up_frame, missed;             /* col: the scene colour of the last run; up_frame: FI_OUT filled from it without FSR (fsr_up_view) */
+    Tex *col; VTex *col_vt; LONG64 up_frame, missed;      /* col, col_vt: the scene colour of the last run (a game may have a second texture over the same storage: fsr_is_col); up_frame: FI_OUT filled from it without FSR (fsr_up_view) */
     FsrConst k; uint32_t res_index; int fresh;    /* fresh: resources just made: clear them, reset */
     double prev_vp[16]; float prev_fwd[3], prev_pos[3]; int have_prev;
     LONG64 frame, ran, depth_frame, cam_frame; LONG64 t_last;
     Tex *depth; float c3[64]; int cam_jit;           /* cam_jit: the c3 kept this frame carries our jitter ([1][2] != 0: Halton(k, 3) - 0.5 never is) */
     VkImageView col_view, depth_view; VkImageLayout col_layout, depth_layout;
-    LONG64 runs, resets;
+    LONG64 runs, resets, why[3];                   /* why: the resets by cause, for the log (fsr_reset) */
+    int ncam, ncam_max; LONG64 ncam_frame; float cams[4][16];      /* distinct perspective view-projections among the frame's scene draws (for the log) */
     LONG64 jit_frame; uint32_t jit_n;              /* jit_frame: draws of that frame had the jittered viewport (fsr_draw); jit_n: the Halton step */
     int ow, oh, luw, luh; float oscale;            /* [issue 245] ow, oh: the output's size held over the game's resolution levels, of the picture's scale oscale; luw, luh: the output's size of the level of the last run (what the output's was before: the tonemap target's) */
     int for_taa, no_fsr3;                          /* [issue 439] for_taa: F.img holds only TAA's subset; no_fsr3: device lacks FSR 3 requirements (TAA/MV may still work) */
@@ -901,7 +902,7 @@ static void fsr1_scene_run(Tex *col, int fx) {
         b.srcOffsets[1].x = uw; b.srcOffsets[1].y = uh; b.dstOffsets[1].x = w; b.dstOffsets[1].y = h; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
         vkCmdBlitImage(R.cmd, out->vt->img, VK_IMAGE_LAYOUT_GENERAL, vc->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
     }
-    F.col = col; F.w = w; F.h = h; F.uw = F.luw = uw; F.uh = F.luh = uh; F.ran = F.frame;
+    F.col = col; F.col_vt = vc; F.w = w; F.h = h; F.uw = F.luw = uw; F.uh = F.luh = uh; F.ran = F.frame;
     F1.scene_out = out; F1.scene_frame = F.frame;
     if (F1.scene_runs++ == 0) printf("nvn_vk_fsr1: first scene pass at %dx%d to %dx%d before a %s draw (sharpness %.0f%%)\n", w, h, uw, uh, fx == FX_DOWN ? "bloom downsample" : "tonemap", gfx_options()->sharpness * 100.0f);
 }
@@ -960,6 +961,23 @@ static int fsr1_present(VTex *src, const int s4[4], VkImage tgt, const VkImageBl
     return 1;
 }
 
+/* does this frame's camera start a new history? Counts why (the 1800-run line) and logs a guessed cut, the first 8 and every 600th
+ * (Moon River #46, #65): a camera that moves like that in ordinary play resets all the time, and GAME_CUT_DISTANCE is too small. */
+static int fsr_reset(const float fwd[3], const float pos[3], int fresh) {
+    int cut = 0, gap = F.ran != F.frame - 1;
+    if (F.have_prev) {
+        float fl = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]), pl = sqrtf(F.prev_fwd[0] * F.prev_fwd[0] + F.prev_fwd[1] * F.prev_fwd[1] + F.prev_fwd[2] * F.prev_fwd[2]);
+        float dot = fl > 0 && pl > 0 ? (fwd[0] * F.prev_fwd[0] + fwd[1] * F.prev_fwd[1] + fwd[2] * F.prev_fwd[2]) / (fl * pl) : 1.0f;
+        float dx = pos[0] - F.prev_pos[0], dy = pos[1] - F.prev_pos[1], dz = pos[2] - F.prev_pos[2], d2 = dx * dx + dy * dy + dz * dz;
+        cut = dot < 0.9f || d2 > GAME_CUT_DISTANCE * GAME_CUT_DISTANCE;      /* shortcut: a camera cut is guessed (25 degrees or that distance in a frame); a game signal would be exact */
+        if (cut && !gap && !fresh && (F.why[2] < 8 || F.why[2] % 600 == 0))
+            printf("nvn_vk_fsr: camera cut guessed at run %lld: turned %.1f degrees (limit 25.8), moved %.2f units (limit %.0f), %d perspective cameras in the frame\n", (long long)F.runs,
+                   (double)(acosf(dot > 1.0f ? 1.0f : dot < -1.0f ? -1.0f : dot) * 57.29578f), (double)sqrtf(d2), (double)GAME_CUT_DISTANCE, F.ncam_frame == F.frame ? F.ncam : 0);
+    }
+    int reset = fresh || !F.have_prev || gap || cut;
+    if (reset) F.why[fresh || !F.have_prev ? 0 : gap ? 1 : 2]++;
+    return reset;
+}
 /* lightweight motion-vector pass without temporal upscaling (for Motion Warp FG with upscaler = off or FSR 1) */
 static void fsr_mv_only(Tex *depth) {
     VTex *vd = vt_get(depth);
@@ -979,14 +997,7 @@ static void fsr_mv_only(Tex *depth) {
     double vp[16], inv[16], mm[16];
     for (int i = 0; i < 16; i++) vp[i] = m[32 + i];
     float fwd[3] = {-m[8], -m[9], -m[10]}, pos[3] = {m[51], m[55], m[59]};
-    int cut = 0;
-    if (F.have_prev) {
-        float fl = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]), pl = sqrtf(F.prev_fwd[0] * F.prev_fwd[0] + F.prev_fwd[1] * F.prev_fwd[1] + F.prev_fwd[2] * F.prev_fwd[2]);
-        float dot = fl > 0 && pl > 0 ? (fwd[0] * F.prev_fwd[0] + fwd[1] * F.prev_fwd[1] + fwd[2] * F.prev_fwd[2]) / (fl * pl) : 1.0f;
-        float dx = pos[0] - F.prev_pos[0], dy = pos[1] - F.prev_pos[1], dz = pos[2] - F.prev_pos[2];
-        cut = dot < 0.9f || dx * dx + dy * dy + dz * dz > 25.0f;
-    }
-    int reset = !F.have_prev || F.ran != F.frame - 1 || cut;
+    int reset = fsr_reset(fwd, pos, 0);
     F.ran = F.frame;
     {   float u[20];
         if (reset) { for (int i = 0; i < 16; i++) mm[i] = i % 5 == 0; }
@@ -1087,7 +1098,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     int lvl_new = luw != F.luw || luh != F.luh;
     F.luw = luw; F.luh = luh;
     if (w != F.w || h != F.h || uw != F.uw || uh != F.uh || lvl_new || F.for_taa != is_taa || !F.img[FI_OUT].vt || (!F.blit && F.img[FI_OUT].vt->fmt != vc->fmt)) fsr_resize(w, h, uw, uh, vc->fmt, is_taa);
-    F.col = col;
+    F.col = col; F.col_vt = vc;
     LONG64 now = tk();
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     double dt = F.t_last ? (double)(now - F.t_last) / (double)fq.QuadPart : 1.0 / 60.0;
@@ -1104,14 +1115,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     double gjx = jx, gjy = jy;                     /* the projection's own */
     if (F.jit_frame == F.frame) { jx += 2.0 * g_fsr_jit[0] / w; jy -= 2.0 * g_fsr_jit[1] / h; }      /* the viewport's move, as the NDC offset it equals (row 0 at y = +1) */
     float fwd[3] = {-m[8], -m[9], -m[10]}, pos[3] = {m[51], m[55], m[59]};
-    int cut = 0;
-    if (F.have_prev) {
-        float fl = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]), pl = sqrtf(F.prev_fwd[0] * F.prev_fwd[0] + F.prev_fwd[1] * F.prev_fwd[1] + F.prev_fwd[2] * F.prev_fwd[2]);
-        float dot = fl > 0 && pl > 0 ? (fwd[0] * F.prev_fwd[0] + fwd[1] * F.prev_fwd[1] + fwd[2] * F.prev_fwd[2]) / (fl * pl) : 1.0f;
-        float dx = pos[0] - F.prev_pos[0], dy = pos[1] - F.prev_pos[1], dz = pos[2] - F.prev_pos[2];
-        cut = dot < 0.9f || dx * dx + dy * dy + dz * dz > 25.0f;      /* shortcut: a camera cut is guessed (25 degrees or 5 units in a frame); a game signal would be exact */
-    }
-    int reset = F.fresh || !F.have_prev || F.ran != F.frame - 1 || cut;
+    int reset = fsr_reset(fwd, pos, F.fresh);
     F.ran = F.frame;
     {   /* our motion vectors: M = previous VP x inverse(VP) (both without jitter), uploaded column major */
         float u[20];
@@ -1248,7 +1252,8 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     game_fsr_w = w; game_fsr_h = h;
     if (F.runs++ == 0) printf("nvn_vk_fsr: first run at %dx%d to %dx%d (%d jitter phases) before a %s draw, jitter %.3f, %.3f px\n", w, h, uw, uh, game_fsr_phases, fx == FX_DOWN ? "bloom downsample" : "tonemap",
                               (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
-    else if (F.runs % 1800 == 0) printf("nvn_vk_fsr: %lld runs, %lld history resets, %lld tonemaps without FSR, jitter %.3f, %.3f px\n", (long long)F.runs, (long long)F.resets, (long long)F.missed, (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
+    else if (F.runs % 1800 == 0) printf("nvn_vk_fsr: %lld runs, %lld history resets (%lld new images, %lld after a frame without a run, %lld camera cuts guessed; up to %d cameras in a frame), %lld tonemaps without FSR, jitter %.3f, %.3f px\n",
+                                        (long long)F.runs, (long long)F.resets, (long long)F.why[0], (long long)F.why[1], (long long)F.why[2], F.ncam_max, (long long)F.missed, (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
 }
 
 /* ---- issue 118, step 2: the dither. The depth pre-pass of fading objects (near the camera, LOD cross-fades: ZMap_*, 492 stages)
@@ -1331,15 +1336,16 @@ static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const Vi
     }
     return d->ph[0] ? d->view[fsr_dither_phase_of(F.frame)] : NULL;
 }
+static int fsr_is_col(const Tex *t, const VTex *vt) { return F.col && (t == F.col || (F.ran == F.frame && vt && vt == F.col_vt)); }
 /* nvn_vk_draw.c resolve_sampler: a tonemap (FX_GRAIN) into a target at the picture's scale (rs_promote) reads FSR's output in place
  * of the scene colour (the 2:1 bloom reads the scene colour at its own size, see fsr_run). In a frame FSR did not run, a linear
  * enlargement of the scene colour (counted: the 1800-run line). NULL: the game's image. */
 static VkImageView fsr_up_view(int s, Tex *t, VTex *vt, const View *view) {
-    if (s != 1 || t != F.col || (F.luw == F.w && F.luh == F.h) || !R.prog[1] || stage_fx(&R.prog[1]->st[1]) != FX_GRAIN || !R.ncol || !R.col[0].tex || !fsr_want()) return NULL;
+    if (s != 1 || !fsr_is_col(t, vt) || (F.luw == F.w && F.luh == F.h) || !R.prog[1] || stage_fx(&R.prog[1]->st[1]) != FX_GRAIN || !R.ncol || !R.col[0].tex || !fsr_want()) return NULL;
     if (fsr_is_fsr1(g_rs_mode)) {
         if (!F1.scene_out || !F1.scene_out->vt) return NULL;
         Tex *c = R.col[0].tex;
-        if (!rs_post_has(c) && !(c->vk && ((VTex *)c->vk)->post)) return NULL;
+        if (!rs_post_has(c) && !(c->vk && ((VTex *)c->vk)->post) && !wintex_is(c)) return NULL;
         EView e;
         eview_of(t, vt, view, &e);
         if (e.format != t->b.format || e.lvl0 != 0 || e.swz[0] != 2 || e.swz[1] != 3 || e.swz[2] != 4 || e.swz[3] != 5) return NULL;
@@ -1347,7 +1353,7 @@ static VkImageView fsr_up_view(int s, Tex *t, VTex *vt, const View *view) {
     }
     if (!F.img[FI_OUT].vt) return NULL;
     Tex *c = R.col[0].tex;
-    if (!rs_post_has(c) && !(c->vk && ((VTex *)c->vk)->post)) return NULL;      /* (a promoted target has no image until its pass) */
+    if (!rs_post_has(c) && !(c->vk && ((VTex *)c->vk)->post) && !wintex_is(c)) return NULL;      /* (a promoted target, or a window texture, has no image until its pass) */
     EView e;
     eview_of(t, vt, view, &e);
     if (e.format != t->b.format || e.lvl0 != 0 || e.swz[0] != 2 || e.swz[1] != 3 || e.swz[2] != 4 || e.swz[3] != 5) return NULL;
@@ -1365,13 +1371,6 @@ static VkImageView fsr_up_view(int s, Tex *t, VTex *vt, const View *view) {
         F.up_frame = F.frame; F.missed++; F.out = fin;
     }
     return F.img[F.out].all;
-}
-static int fsr_reads(VStage *fs, Tex *want) {      /* the fragment stage samples this texture at some unit */
-    for (int i = 0; fs && i < fs->nsmp; i++) {
-        Tex *t = NULL; View view; SamplerParams sp;
-        if (fs->smp[i].unit < 32 && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) && t == want) return 1;
-    }
-    return 0;
 }
 static int fsr_reads_vt(VStage *fs, Tex *want_t, VTex *want_vt) {      /* the fragment stage samples this texture (or an alias sharing its VTex) at some unit */
     for (int i = 0; fs && i < fs->nsmp; i++) {
@@ -1411,6 +1410,12 @@ static void fsr_draw(VStage *fs) {
                 if (u->addr && u->size >= 64 * 4) {
                     const float *q = (const float *)P(u->addr);
                     int jt = q[22] != 0.0f;      /* a perspective camera (projection row 3 = 0, 0, -1, 0); a jittered one wins over another in the frame */
+                    if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f) {      /* counted for the log */
+                        if (F.ncam_frame != F.frame) { F.ncam_frame = F.frame; F.ncam = 0; }
+                        int seen = 0;
+                        for (int i = 0; i < F.ncam && !seen; i++) seen = !memcmp(F.cams[i], q + 32, sizeof F.cams[i]);
+                        if (!seen && F.ncam < 4) { memcpy(F.cams[F.ncam++], q + 32, sizeof F.cams[0]); if (F.ncam > F.ncam_max) F.ncam_max = F.ncam; }
+                    }
                     if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f && (F.cam_frame != F.frame || jt || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jt; }
                 }
             }
@@ -1426,7 +1431,7 @@ static void fsr_draw(VStage *fs) {
             if (t != c && t->b.width == F.depth->b.width && t->b.height == F.depth->b.height && fsr_hdr(t->vk) && ((VTex *)t->vk)->samples == 1) { fsr_run(t, F.depth, fx); break; }
         }
     /* upscaling: the target of a tonemap that reads FSR's scene colour goes to the picture's scale (before this draw's pass) */
-    if (fx == FX_GRAIN && c && !c->dead && c->vk && !((VTex *)c->vk)->post && F.col && (F.luw != F.w || F.luh != F.h) && fsr_reads(fs, F.col)) rs_promote(c);
+    if (fx == FX_GRAIN && c && !c->dead && c->vk && !((VTex *)c->vk)->post && F.col && (F.luw != F.w || F.luh != F.h) && !wintex_is(c) && fsr_reads_vt(fs, F.col, F.ran == F.frame ? F.col_vt : NULL)) rs_promote(c);
 out:
     if (jit != g_fsr_jit_draw) { g_fsr_jit_draw = jit; R.dyn_dirty = 1; }
 }

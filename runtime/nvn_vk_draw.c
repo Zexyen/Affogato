@@ -1392,8 +1392,8 @@ static LONG64 g_rs_bytes;                          /* PR #8 review: device memor
 /* [witchtime] issue 118, FSR quality modes: the scene is drawn at a scale of its own (render) and FSR brings it to the picture's
  * (rs_scale, resolution_scale). The images after FSR (the window's, the tonemap's target: VTex.post) keep the picture's scale.
  * The upscaler mode is latched here with both scales, so a change applies with rs_apply (the PC panel's A_SCALE rows). */
-static float g_rs_r = -1.0f;                        /* render scale: rs_scale() / FSR's ratio, never below 1.0 (fs5548 and fs1693 store kept
-                                                       images at the game's pixels: a raster smaller than the game's leaves texels out) */
+#include "nvn_vk_game_fx.h"                        /* the game's folder: GAME_RS_FLOOR */
+static float g_rs_r = -1.0f;                        /* render scale: rs_scale() / FSR's ratio, never below GAME_RS_FLOOR (or rs_scale(), when that is lower) */
 static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4, 16 .. 20 XeSS, 21 .. 25 FSR 1, 26 .. 30 TAA / TAAU in the same order */
 static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
 __declspec(dllimport) extern volatile float game_rs_sx, game_rs_sy;      /* game_shim_eh.c: the live render scale, for a game's jitter hook */
@@ -1408,7 +1408,9 @@ static float rs_scale(void) {
         if (v > RS_MAX) v = RS_MAX;
         g_rs_mode = gfx_options()->upscaler;
         float r = v / fsr_ratio(g_rs_mode);
-        g_rs_r = r >= 1.0f ? r : v < 1.0f ? v : 1.0f;
+        g_rs_r = r >= GAME_RS_FLOOR ? r : v < GAME_RS_FLOOR ? v : GAME_RS_FLOOR;
+        if (g_rs_r != r)                           /* the log says when a mode is held at the floor (Moon River #65) */
+            printf("nvn_vk_scale: upscaler mode %d asks for the scene at %.0f %% of the game's size: it is drawn at %.0f %%, the smallest this game allows%s\n", g_rs_mode, (double)r * 100.0, (double)g_rs_r * 100.0, g_rs_r == v ? ", which is the internal resolution: the mode only smooths edges here" : "");
         game_rs_sx = game_rs_sy = g_rs_r;
         MemoryBarrier();                            /* the workers read RS_ON: both scales before g_rs says they are made */
         g_rs = v;
