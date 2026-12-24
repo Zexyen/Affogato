@@ -1023,7 +1023,7 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
     if !nso_p.is_file() || !elf.is_file() {
         return Err(Fail("targets/exefs/main / main.elf are missing: run convert first".into()));
     }
-    let settings = pchtxt::read_settings(&cx.root().join("config").join("mods.ini")); // the launcher's Mods window switches
+    let settings = pchtxt::read_settings(&crate::util::mods_ini(&cx.root())); // the launcher's Mods window switches
     let rel = |f: &PathBuf| f.strip_prefix(&folder_p).unwrap_or(f).to_string_lossy().into_owned();
     let mut off: Vec<String> = files
         .iter()
@@ -1284,6 +1284,7 @@ pub fn main(args: &[String]) -> i32 {
         return 0;
     }
     // setup --accept-licenses: the vendors' upscaler files are optional, so a failed download is a warning and the build goes on
+    // (affogato-launcher --prepare knows the line by its start, launcher/src/app.cpp)
     if !cx.a.accept_licenses.is_empty() && crate::runtimes::fetch(Path::new(&repo), &cx.a.accept_licenses, &mut |l| say(l)).is_err() {
         say("runtimes: not downloaded (above), the build goes on; the game runs FSR 3.1 in its place. Prepare again to retry.");
     }

@@ -5,6 +5,7 @@
 #include "update.h"
 #include <algorithm>
 #include <cmath>
+#include <csignal>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -265,12 +266,12 @@ App::~App()
 void App::open_log()
 {
 	std::error_code ec;
-	std::filesystem::create_directories(paths.run, ec);
-	log_path = paths.run + "/launcher.log";
+	std::filesystem::create_directories(paths.logs, ec);
+	log_path = paths.logs + "/launcher.log";
 	log_file = std::fopen(log_path.c_str(), "wb");
 	const int v = SDL_GetVersion();
 	log_line("launcher: %s (SDL %d.%d.%d)", AG_VERSION, SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v));
-	log_line("launcher: repo=%s", paths.repo.c_str());
+	log_line("launcher: repo=%s%s%s", paths.repo.c_str(), paths.data.empty() ? "" : " data=", paths.data.c_str());
 }
 
 void App::close_log()
@@ -312,7 +313,7 @@ void App::fail(const std::string& message)
 
 bool App::init(int argc, char** argv)
 {
-	paths = Paths::find(argv[0]);
+	paths = Paths::find(argc, argv);
 	open_log();
 	for (int i = 1; i < argc; i++)
 		if (!std::strcmp(argv[i], "--returned") && i + 1 < argc)
@@ -1143,7 +1144,7 @@ void App::refresh_title()
 	{
 		status_bad = true;
 		status_title = "THE GAME STOPPED";
-		status_line = "The game stopped with exit code " + std::to_string(returned_code) + ". Its log is in build/run.";
+		status_line = "The game stopped with exit code " + std::to_string(returned_code) + ". Its log is in " + (paths.data.empty() ? "build/run." : paths.logs + ".");
 	}
 	else if (built && us == update::State::available)
 	{
@@ -1846,4 +1847,111 @@ void App::play()
 	if (play_only)
 		running = false;
 	refresh_title();
+}
+
+// ---------------------------------------------------------------------------------------------------- --prepare
+namespace {
+volatile std::sig_atomic_t g_prepare_stop = 0;   // RecompLauncher's Cancel: the build stops, and resumes at the next run
+}
+
+// RecompLauncher's setup step (recomplauncher.json, prepare): the Build screen's build with no window. The arguments after
+// --prepare go to agbuild setup as they are; its steps come out as "progress <0..1> <what>" lines, by the screen's weights.
+// A finished build is marked as this release's and its textures converted, as start_build() and tick() do
+int prepare_main(int argc, char** argv)
+{
+	const Paths paths = Paths::find(argc, argv);
+#ifndef _WIN32
+	std::signal(SIGTERM, [](int) { g_prepare_stop = 1; });
+	std::signal(SIGINT, [](int) { g_prepare_stop = 1; });
+#endif
+	BuildRunner runner;
+	std::string said;
+	double said_at = -1e9;
+	// at most a line a second, and one a minute at least: a step silent for an hour counts as stuck
+	auto say = [&](float f, std::string what, bool now = false) {
+		char l[512];
+		std::snprintf(l, sizeof l, "progress %.3f %s", std::clamp(f, 0.f, 1.f), what.c_str());
+		const double t = now_seconds();
+		if (now || (l != said && t - said_at >= 1) || t - said_at >= 60)
+		{
+			std::printf("%s\n", l);
+			std::fflush(stdout);
+			said = l, said_at = t;
+		}
+	};
+	auto follow = [&](const std::function<void()>& show) {
+		while (runner.running())
+		{
+			if (g_prepare_stop)
+				runner.stop();
+			if (!runner.poll())
+				SDL_Delay(200);
+			show();
+		}
+	};
+	auto output = [&] {
+		for (const std::string& l : runner.lines)
+			std::printf("%s\n", l.c_str());
+		std::fflush(stdout);
+	};
+	std::vector<std::string> setup_args;           // all but --data (Paths::find's), which agbuild does not take
+	for (int i = 2; i < argc; i++)
+		if (!std::strcmp(argv[i], "--data"))
+			i++;
+		else if (std::strncmp(argv[i], "--data=", 7))
+			setup_args.push_back(argv[i]);
+	if (!runner.start(paths.repo, setup_args))
+	{
+		std::printf("%s\n", start_error(paths.repo));
+		return 1;
+	}
+	say(0, "Starting the build", true);
+	follow([&] {
+		const int cur = step_index(runner.current);
+		if (cur < 0)
+			return;
+		float f = 0;
+		for (const std::string& s : BuildRunner::steps())
+			if (step_index(s) < cur)
+				f += weight(s);
+		std::string what = phase_of(runner.current);
+		what[0] = char(std::toupper(static_cast<unsigned char>(what[0])));
+		if ((runner.current == "compile" || runner.current == "convert") && runner.to_compile > 0)
+		{
+			f += weight(runner.current) * float(runner.compiled) / float(runner.to_compile);
+			what += " " + std::to_string(runner.compiled) + " of " + std::to_string(runner.to_compile) + " files";
+		}
+		say(f * .85f, what);
+	});
+	if (runner.exit_code || g_prepare_stop)
+	{
+		output();                                // agbuild's reason, after its FAILED line
+		return runner.exit_code ? runner.exit_code : 1;
+	}
+	for (const std::string& l : runner.runtimes)     // the licence ticks' downloads: a failed one is only a warning, so say it here
+		std::printf("%s\n", l.c_str());
+	std::fflush(stdout);
+	// read now: the textures' run below clears it (agbuild's own words, tools/agbuild/src/setup.rs)
+	const bool runtimes_failed = std::any_of(runner.runtimes.begin(), runner.runtimes.end(),
+		[](const std::string& l) { return l.rfind("runtimes: not downloaded", 0) == 0; });
+	std::ofstream(paths.build + "/" BUILT_VERSION, std::ios::binary) << AG_VERSION;
+#ifndef __APPLE__                                // Apple's GPUs read the game's ASTC textures as they are
+	std::error_code ec;
+	if (TEXTURES && ini_get(paths.config + "/graphics.ini", "", "bc7_textures", "on") == "on" && !file_exists(paths.build + "/cache/bc7/complete") &&
+		double(std::filesystem::space(paths.build, ec).available) + folder_bytes(paths.build + "/cache/bc7") >= TEX_NEED &&
+		runner.start(paths.repo, {}, "textures"))
+	{
+		say(.85f, "Converting textures", true);
+		follow([&] {
+			const float f = runner.to_compile > 0 ? float(runner.compiled) / float(runner.to_compile) : 0;
+			say(.85f + .15f * f, "Converting textures, archive " + std::to_string(runner.compiled) + " of " + std::to_string(runner.to_compile));
+		});
+		if (g_prepare_stop)
+			return 1;
+		if (runner.exit_code)                    // optional: the game decodes the rest as it plays, and Settings goes on with them
+			output();
+	}
+#endif
+	say(1, runtimes_failed ? "Ready to play, but the DLSS / FSR 4 files did not download (the game runs FSR 3.1). Prepare again to retry." : "Ready to play", true);
+	return 0;
 }

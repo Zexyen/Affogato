@@ -96,8 +96,9 @@ std::vector<std::string> build_command(const std::string& repo, const std::strin
 	return {};
 }
 
-Paths Paths::find(const char* argv0)
+Paths Paths::find(int argc, char** argv)
 {
+	const char* argv0 = argv[0];
 	Paths p;
 #ifdef _WIN32
 	std::wstring buf(32768, L'\0');
@@ -126,6 +127,29 @@ Paths Paths::find(const char* argv0)
 	p.config = p.repo + "/config";
 	p.mods = p.repo + "/mods";
 	p.run = p.build + "/run";
+	p.userdata = p.build + "/userdata";
+	p.logs = p.run;
+	p.cache = p.build + "/cache";
+	for (int i = 1; i < argc; i++)
+		if (!std::strcmp(argv[i], "--data") && i + 1 < argc)
+			p.data = argv[++i];
+		else if (!std::strncmp(argv[i], "--data=", 7))
+			p.data = argv[i] + 7;
+	for (const char* v : {"AG_DATA", "RECOMPLAUNCHER_DATA"})    // AG_DATA: the launcher started again after the game keeps it
+		if (const char* e = std::getenv(v); p.data.empty() && e && e[0])
+			p.data = e;
+	if (p.data.empty())
+		return p;
+	std::error_code ec;
+	p.data = std::filesystem::absolute(p.data, ec).string();    // the game runs in build/run
+	std::replace(p.data.begin(), p.data.end(), '\\', '/');
+	p.config = p.data + "/config";
+	p.logs = p.data + "/logs";
+	p.cache = p.data + "/cache";
+	p.userdata = p.data + "/userdata";
+	for (const std::string& d : {p.config, p.logs, p.cache})    // nothing is copied in from build/ or config/ (RecompLauncher's rule): its save backups carry saves over
+		std::filesystem::create_directories(d, ec);
+	set_env("AG_DATA", p.data, true);           // the game's settings files (runtime) and the mods step's mods.ini (agbuild)
 	return p;
 }
 
