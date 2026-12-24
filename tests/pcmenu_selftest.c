@@ -239,13 +239,19 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 5; i++) change(up, 1, 0);      /* XeSS (16 .. 20) */
     assert(gfx_options()->upscaler == 20 && !strcmp(val_name(up), "XeSS Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "xess_ultra_performance"));
-    change(up, 1, 0);                                  /* FSR 1 (21 .. 25): the last of the 26 values */
+    change(up, 1, 0);                                  /* FSR 1 (21 .. 25) */
     assert(gfx_options()->upscaler == 21 && !strcmp(val_name(up), "FSR 1"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr1"));
     for (int i = 0; i < 4; i++) change(up, 1, 0);
     assert(gfx_options()->upscaler == 25 && !strcmp(val_name(up), "FSR 1 Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr1_ultra_performance"));
-    for (int k = 0; k < 25; k++) change(up, -1, 0);
+    change(up, 1, 0);                                   /* TAA / TAAU (26 .. 30): the last of the 31 values */
+    assert(gfx_options()->upscaler == 26 && !strcmp(val_name(up), "TAA"));
+    assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "taa"));
+    for (int i = 0; i < 4; i++) change(up, 1, 0);
+    assert(gfx_options()->upscaler == 30 && !strcmp(val_name(up), "TAA Ultra Performance"));
+    assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "taa_ultra_performance"));
+    for (int k = 0; k < 30; k++) change(up, -1, 0);
     assert(!gfx_options()->upscaler);
     int shr = row_of("sharpness"); assert(shr >= 0);
     assert(gfx_options()->sharpness == 0.0f && g_cur[shr] == 0);      /* issue 119: not in the file: off */
