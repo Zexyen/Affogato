@@ -1502,6 +1502,7 @@ static int rs_fine_on(void) {
 }
 static Tex *g_rs_post[64];                         /* [witchtime] issue 118: tonemap targets made at the picture's scale (rs_promote) */
 static int g_rs_npost;
+static LONG64 g_rs_scene;                          /* colour targets put back at the scene's scale (rs_scene_target) */
 static int rs_post_has(const Tex *t) { for (int i = 0; i < g_rs_npost; i++) if (g_rs_post[i] == t) return 1; return 0; }
 static void rs_post_forget(const Tex *t) { for (int i = 0; i < g_rs_npost; i++) if (g_rs_post[i] == t) { g_rs_post[i] = g_rs_post[--g_rs_npost]; return; } }
 static int rs_keep_has(const Tex *t) { for (int i = 0; i < g_rs_nkeep; i++) if (g_rs_keep[i] == t) return 1; return 0; }
@@ -1771,6 +1772,7 @@ static void vk_drop(int kind, void *host) {
     lr_forget(t);                                  /* [Recomps#1] finding 118 */
     if (g_rs_nkeep && !g_rs_demoting) rs_keep_forget(t);      /* [witchtime] finalized: a later texture at this address starts over */
     if (g_rs_npost && !g_rs_demoting) rs_post_forget(t);      /* [witchtime] issue 118: the same for a tonemap target */
+    if (!g_rs_demoting) t->rs_scene = 0;
     if (!g_rs_demoting && (t == g_rs_fine_kept || t == g_rs_fine_full)) g_rs_fine_kept = g_rs_fine_full = NULL;      /* [witchtime] issue 126 */
     if (g_hdr_tm == t && !g_rs_demoting) g_hdr_tm = NULL;
     VTex *vt = t->vk;
@@ -1784,6 +1786,22 @@ static void vk_drop(int kind, void *host) {
 static void rs_demote(Tex *t) {                     /* [witchtime] made again at the game's size at its next use (g_rs_keep) */
     g_rs_keep[g_rs_nkeep++] = t; g_rs_demoted++;
     g_rs_demoting = 1; vk_drop(K_TEX, t); g_rs_demoting = 0;
+}
+/* A window-sized colour target drawn with the scene's depth of its size is a buffer of the scene (RGBA8 material and shadow
+ * buffers, RGB10A2 normals, R8 masks), not of the picture as its format made vt_get2 take it: at the picture's scale a pass that
+ * also has the scene's colour filled only its corner (an outline pass drew at half size and place with FSR performance), and a
+ * pass with it alone lost its depth test. Made again at the scene's scale, before the pass (Storybook #42).
+ * shortcut: what an earlier pass left in it is lost that one time; copy it over if a first frame shows it. */
+static VTex *vt_get(Tex *t);
+static void rs_scene_target(int i) {
+    Tex *c = R.col[i].tex, *d = R.depth.tex;
+    if (!c || !d || c->dead || d->dead || wintex_is(c) || rs_post_has(c) || c->b.width != d->b.width || c->b.height != d->b.height) return;
+    VTex *vc = vt_get(c), *vd = vt_get(d);
+    if (!vc->rs || !vc->post || !vd->rs || vd->post) return;
+    c->rs_scene = 1;
+    g_rs_demoting = 1; vk_drop(K_TEX, c); g_rs_demoting = 0;
+    R.col[i].tex = c; R.dyn_dirty = 1;
+    if (g_rs_scene++ == 0) printf("nvn_vk_scale: a %dx%d target of format 0x%x is drawn with the scene's depth: at the scene's scale\n", c->b.width, c->b.height, c->b.format);
 }
 static int lvl_(int v, int l) { v >>= l; return v > 0 ? v : 1; }
 /* Track O. A temporary image of w x h (one level, one layer, the format of `like`) for an upload into, or a read-back from,
@@ -1970,7 +1988,10 @@ static VTex *vt_get2(Tex *t, int sync) {
         else ci.imageType = vt->is3d ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
         if (rs_wants(t, vt, vt->w, vt->h, f.kind)) {      /* track O: a screen-class target */
             int gw = vt->w, gh = vt->h, lv = 1;
-            vt->post = (gw == g_rs_bw && gh == g_rs_bh) || rs_post_has(t);      /* [witchtime] issue 118: the window's size (window textures, UI captures, a movie's Y plane) and the tonemap's targets */
+            /* [witchtime] issue 118: the window's size (window textures, UI captures, a movie's Y plane) and the tonemap's targets.
+             * A game may draw its scene at the window's size too: an HDR colour (fsr_hdr's formats) and a depth of that size are of
+             * the scene's scale unless the image is a window texture, or an upscaler mode would draw nothing smaller (Storybook #21) */
+            vt->post = !t->rs_scene && ((gw == g_rs_bw && gh == g_rs_bh && (wintex_is(t) || !(vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT || (vt->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)))) || rs_post_has(t));
             rs_size(gw, gh, vt->post, &vt->w, &vt->h);
             vt->rs = 1; vt->sx = (float)vt->w / (float)gw; vt->sy = (float)vt->h / (float)gh;
             while ((vt->w >> lv) || (vt->h >> lv)) lv++;
@@ -2795,6 +2816,7 @@ static int pass_begin(void) {
             }
         }
     }
+    if (rs_render_scale() != rs_scale()) for (int i = 0; i < R.ncol; i++) rs_scene_target(i);
     R.pass_rs = 0;
     memset(ca, 0, sizeof ca); memset(&da, 0, sizeof da);
     for (int i = 0; i < R.ncol; i++) {
@@ -2836,7 +2858,7 @@ static int pass_begin(void) {
             else { if (lw < w) w = lw; if (lh < h) h = lh; }
         }
     }
-    if (w && rs_render_scale() != rs_scale()) {      /* [witchtime] issue 118: attachments of the two scales in one pass (none known): the area all of them hold, counted */
+    if (w && rs_render_scale() != rs_scale()) {      /* [witchtime] issue 118: attachments of the two scales in one pass (none known since rs_scene_target): the area all of them hold, counted */
         int mw = w, mh = h, cls = -1, mixed = 0;
         for (int i = 0; i <= R.ncol; i++) {
             TargetRef *r = i < R.ncol ? &R.col[i] : &R.depth;
@@ -3094,6 +3116,7 @@ static uint32_t stage_fnv(Stage *st) {
     return st->code_fnv;
 }
 static int g_filter_draw;
+static int g_fsr_jit_draw; static float g_fsr_jit[2];      /* this draw is of the 3D scene while a temporal upscaler runs and the game has no jitter of its own: its viewport is moved by the frame's jitter, in image pixels (nvn_vk_fsr.c fsr_draw, fsr_present) */
 /* [witchtime] The game's dither (objects near the camera fade through a screen-door pattern): the fragment stage samples a
  * small tiled texture at gl_FragCoord / its size and discards against it. On a scaled image gl_FragCoord is given in the
  * game's pixels (mx_fcs), so at a ratio that is not a whole number (21:9: 1600 game pixels over 2100) neighbouring pixels
@@ -3323,6 +3346,7 @@ static void set_dynamic_state(void) {
     if (sx > R.pass_w) sx = R.pass_w; if (sy > R.pass_h) sy = R.pass_h;
     if (sw > R.pass_w - sx) sw = R.pass_w - sx; if (sh > R.pass_h - sy) sh = R.pass_h - sy;
     n.sc.offset.x = sx; n.sc.offset.y = sy; n.sc.extent.width = (uint32_t)(sw > 0 ? sw : 0); n.sc.extent.height = (uint32_t)(sh > 0 ? sh : 0);
+    if (g_fsr_jit_draw) { n.vp.x += g_fsr_jit[0]; n.vp.y += g_fsr_jit[1]; }      /* the same as a jittered projection, with no hook in the game (Storybook #21) */
     if (g_filter_draw) {      /* [witchtime] the screen filter (stage_fnv): as much wider, or narrower than 16:9 as much taller (the taller camera) */
         float k = rs_xstretch();
         if (k > 1.0f) { n.vp.x -= n.vp.width * (k - 1.0f) * 0.5f; n.vp.width *= k; }
@@ -3354,7 +3378,7 @@ static void set_dynamic_state(void) {
       if ((g_vk_test & 64) && (d & 1)) { static LONG64 nop[8]; if (nop[op & 7]++ == 0) printf("nvn_vk: TEST: depth compare op %d in use (0 never, 1 less, 2 equal, 3 less-or-equal, 4 greater, 5 not equal, 6 greater-or-equal, 7 always), depth write %d\n", (int)op, (int)((d >> 1) & 1)); }
       n.dop = (uint32_t)op; }
     n.ste = (uint32_t)((d >> 2) & 1);
-    if (!R.depth.tex) n.dte = n.dwe = n.ste = 0;   /* [witchtime] no depth/stencil attachment: the tests do nothing (Vulkan), and some drivers lose the device on them */
+    if (!R.depth.tex || (R.in_pass && !R.pass_has_depth)) n.dte = n.dwe = n.ste = 0;   /* [witchtime] no depth/stencil attachment (or pass_begin left it out): the tests do nothing (Vulkan), and some drivers lose the device on them */
     {   static const uint8_t op[9] = {VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_ZERO, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_INCREMENT_AND_CLAMP, VK_STENCIL_OP_DECREMENT_AND_CLAMP, VK_STENCIL_OP_INVERT,
                                       VK_STENCIL_OP_INCREMENT_AND_WRAP, VK_STENCIL_OP_DECREMENT_AND_WRAP};
 #define SOP(sh) ((uint32_t)op[((d >> (sh)) & 15) < 9 ? ((d >> (sh)) & 15) : 1])
@@ -5677,7 +5701,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
         (g_hdr_tm_frame != nvn_front_frame_next() || !g_hdr_tm || R.col[0].tex->b.width >= g_hdr_tm->b.width)) { g_hdr_tm = R.col[0].tex; g_hdr_tm_frame = nvn_front_frame_next(); }      /* [witchtime] HDR: hdr_tm_view; the widest of the frame (not a screen inside the scene) */
     rt_draw(fs, g_dp_potential);                   /* [affogato] AG_RAY_TRACING=1: frame AS, shadows, AO, GI and reflections (may end the pass) */
     if (!g_dp_potential) fg_draw(fs);              /* [witchtime] issue 119: the window texture before its second draw of a scene frame = the picture without the HUD (may end the pass) */
-    if (!g_dp_potential) fsr_draw(fs);             /* [witchtime] issue 118: FSR before the first draw that reads the finished scene (may end the pass); not from a draw the GPU may cull (g_dp_potential) */
+    fsr_draw(fs);                                  /* [witchtime] issue 118: FSR before the first draw that reads the finished scene (may end the pass); from a draw the GPU may cull (g_dp_potential) only the jitter */
     /* 1. textures (may upload, change layouts, end the pass) */
     g_ndtex = 0;
     g_movie_y = 0; g_fs_screen = g_fs_small = 0;
@@ -8640,6 +8664,7 @@ static void vkd_shutdown(void) {
     frstat_report();
     if (g_rs_twoscale) printf("nvn_vk_scale: %lld passes had attachments of both scales (the scene's %.3f, the picture's %.3f): each drawn in the area all of them hold, or without the scene's depth\n", (long long)g_rs_twoscale, (double)rs_render_scale(), (double)rs_scale());
     if (RS_ON && rs_ui_native()) printf("nvn_vk_scale: AG_VK_UI_NATIVE=1: the window's textures are kept at the game's size; passes with such a colour target and a SCALED depth target (drawn without depth): %lld\n", (long long)g_rs_mixed);
+    if (g_rs_scene) printf("nvn_vk_scale: %lld colour targets put at the scene's scale: drawn with its depth\n", (long long)g_rs_scene);
     if (RS_ON && g_rs_demoted) printf("nvn_vk_scale: %lld textures kept at the game's size: storage images and the depth levels made from them (g_rs_keep)\n", (long long)g_rs_demoted);      /* [witchtime] */
     if (RS_ON && g_rs_fine_draws) printf("nvn_vk_scale: %lld texture reads of the mist's draws given the scaled depth instead of the half-size one kept at the game's size (issue 126; AG_VK_MISTDEPTH=0 off)\n", (long long)g_rs_fine_draws);      /* [witchtime] */
     if (RS_ON && g_sf_draws) printf("nvn_vk_scale: %lld draws below 1.0 that store into kept images drawn again at the game's size (issue 147; AG_VK_STOREFULL=0 off)\n", (long long)g_sf_draws);      /* [witchtime] */

@@ -4,7 +4,9 @@
  * The engine has no motion vectors it draws (its velocity passes are loaded but never bound: Witch Time's docs/STATUS.md "FSR 3.1"),
  * so the inputs are made here:
  *  - jitter: game_shim_eh.c h_cam_upload shifts the main camera's GPU copy (c3[16..47]) by a Halton(2,3) step of
- *    game_fsr_w x game_fsr_h pixels; the shift is read back from that c3 here, so the render thread never guesses a frame;
+ *    game_fsr_w x game_fsr_h pixels; the shift is read back from that c3 here, so the render thread never guesses a frame.
+ *    In a game without such a hook every draw into the scene's depth gets its viewport moved by a Halton(2,3) step in the
+ *    scene's pixels instead (fsr_present, nvn_vk_draw.c set_dynamic_state): the same as a jittered projection;
  *  - camera motion vectors: one compute pass at the scene's size, from its depth (0..1, not reversed) and this frame's
  *    and the last frame's view-projection without jitter (c3[32..47] of the scene's draws). Things that move on their own
  *    (characters, effects) get the camera's motion only.
@@ -426,6 +428,7 @@ static struct {
     Tex *depth; float c3[64]; int cam_jit;           /* cam_jit: the c3 kept this frame carries our jitter ([1][2] != 0: Halton(k, 3) - 0.5 never is) */
     VkImageView col_view, depth_view; VkImageLayout col_layout, depth_layout;
     LONG64 runs, resets;
+    LONG64 jit_frame; uint32_t jit_n;              /* jit_frame: draws of that frame had the jittered viewport (fsr_draw); jit_n: the Halton step */
     int ow, oh, luw, luh; float oscale;            /* [issue 245] ow, oh: the output's size held over the game's resolution levels, of the picture's scale oscale; luw, luh: the output's size of the level of the last run (what the output's was before: the tonemap target's) */
     int for_taa, no_fsr3;                          /* [issue 439] for_taa: F.img holds only TAA's subset; no_fsr3: device lacks FSR 3 requirements (TAA/MV may still work) */
 } F;
@@ -436,6 +439,7 @@ static struct {
     VkBuffer ubo; VMem ubo_mem; uint32_t ubo_pos, ubo_al;
     FImg s_out, s_sharp, p_out, p_sharp;           /* scene-pass (HDR) and present-pass (SDR/window) outputs */
     FImg *scene_out; LONG64 scene_frame, scene_runs, pres_runs;
+    int no_scene;                                  /* the scene pass never ran (fsr_present): the scene is drawn at the picture's scale */
 } F1;
 
 static struct {
@@ -463,10 +467,11 @@ static float fsr_ratio(int mode) {
     static const float k[6] = {1.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
     int is1 = fsr_is_fsr1(mode), is_taa = fsr_is_taa(mode);
     if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [witchtime] 6..10 DLSS, 11..15 FSR 4, 16..20 XeSS, 21..25 FSR 1, 26..30 TAA share the same 5 quality ranks */
-    if (mode < 2 || mode > 5 || (is1 ? F1.ok < 0 : is_taa ? (F.ok < 0 || T.ok < 0) : (F.ok < 0 || F.no_fsr3))) return 1.0f;
+    if (mode < 2 || mode > 5 || (is1 ? F1.ok < 0 || F1.no_scene : is_taa ? (F.ok < 0 || T.ok < 0) : (F.ok < 0 || F.no_fsr3))) return 1.0f;
     if (V.device && (is1 ? fsr1_unable() : is_taa ? fsr_mv_unable() : fsr_unable())) return 1.0f;
     return k[mode];
 }
+static int g_fsr_rescale;                          /* fsr_present gave the scene pass up: fsr_draw applies the scales again */
 static int fsr_hdr(const VTex *vt) { return vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT; }
 static void fsr_off(const char *why) { if (F.ok >= 0) printf("nvn_vk_fsr: FSR is off: %s\n", why); F.ok = -1; game_fsr_w = game_fsr_h = 0; }
 
@@ -1096,6 +1101,8 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     double vp[16], inv[16], mm[16];
     for (int i = 0; i < 16; i++) vp[i] = m[32 + i];
     for (int c = 0; c < 4; c++) { vp[c] -= jx * vp[12 + c]; vp[4 + c] -= jy * vp[12 + c]; }      /* without the jitter: row 0 / 1 -= j * row 3 */
+    double gjx = jx, gjy = jy;                     /* the projection's own */
+    if (F.jit_frame == F.frame) { jx += 2.0 * g_fsr_jit[0] / w; jy -= 2.0 * g_fsr_jit[1] / h; }      /* the viewport's move, as the NDC offset it equals (row 0 at y = +1) */
     float fwd[3] = {-m[8], -m[9], -m[10]}, pos[3] = {m[51], m[55], m[59]};
     int cut = 0;
     if (F.have_prev) {
@@ -1184,7 +1191,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     uint32_t spd_x = (uint32_t)(w - 1) / 64 + 1, spd_y = (uint32_t)(h - 1) / 64 + 1;
     fsr_dispatch(P_MV, src_x, src_y);
     if (!reset) fsr_mv_dump(depth, vd, w, h);      /* motion vectors, step 3: the objects' own over the camera's (fsr_mv_pass) */
-    fg_scene(vd, w, h, reset, mm, jx, jy);          /* [witchtime] issue 119: frame generation takes this frame's depth, vectors and camera (nvn_vk_fg.c) */
+    fg_scene(vd, w, h, reset, mm, gjx, gjy);          /* [witchtime] issue 119: frame generation takes this frame's depth, vectors and camera (nvn_vk_fg.c) */
     if (is_taa) {
         if (!taa_run(w, h, uw, uh, reset)) { if (rs_render_scale() != rs_scale()) rs_apply(); return; }
     } else if (g_rs_mode < 6 || !(g_rs_mode < 11 ? dlss_run(vc, vd, w, h, uw, uh, reset) : g_rs_mode < 16 ? fsr4_run(vc, vd, w, h, uw, uh, reset) : xess_run(vc, vd, w, h, uw, uh, reset))) {      /* [witchtime] issue 190: DLSS, FSR 4 or XeSS writes FI_OUT from the same inputs (nvn_vk_dlss.c, nvn_vk_fsr4.c, nvn_vk_xess.c) */
@@ -1378,7 +1385,15 @@ static int fsr_reads_vt(VStage *fs, Tex *want_t, VTex *want_vt) {      /* the fr
 /* nvn_vk_draw.c draw_prepare, before its textures: notes the scene's draws (depth and camera), runs FSR at the first draw that
  * reads the finished scene (the first bloom downsample, or the tonemap) */
 static void fsr_draw(VStage *fs) {
-    if (!fsr_want() && !fg_is_warp()) return;
+    int jit = 0;
+    Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex;
+    if (g_fsr_rescale && !g_dp_potential) { g_fsr_rescale = 0; if (rs_render_scale() != rs_scale()) rs_apply(); }
+    if (!fsr_want() && !fg_is_warp()) goto out;
+    /* the jitter without a game hook: every draw into last frame's scene depth, with no colour or a colour of its size that is
+     * not the window's. Any colour format: a draw tested against the jittered depth must be jittered too */
+    if ((g_fsr_jit[0] != 0.0f || g_fsr_jit[1] != 0.0f) && d && d == F.depth && F.depth_frame >= F.frame - 1 && !d->dead &&
+        (!c || (!c->dead && c->b.width == d->b.width && c->b.height == d->b.height && !wintex_is(c)))) { jit = 1; F.jit_frame = F.frame; }
+    if (g_dp_potential) goto out;                  /* a draw the GPU may cull: the jitter only, nothing that ends the pass */
     if (R.cam_seq && F.cam_frame != F.frame) {      /* [affogato] camera latched per submission from game_cam_ring */
         GameCam cam = game_cam_ring[R.cam_seq & 15u];
         if (cam.m[28] == 0.0f && cam.m[29] == 0.0f && cam.m[30] < -0.5f && cam.m[31] == 0.0f) {
@@ -1387,7 +1402,6 @@ static void fsr_draw(VStage *fs) {
             F.cam_jit = cam.m[22] != 0.0f;
         }
     }
-    Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex;
     if (c && d && !c->dead && !d->dead && c->vk && d->vk && c->b.width == d->b.width && c->b.height == d->b.height && c->b.width >= 640 && !wintex_is(c)) {
         VTex *vc = c->vk, *vd = d->vk;
         if (fsr_hdr(vc) && (vd->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && vc->samples == 1 && vd->samples == 1) {      /* a draw of the scene (opaque or transparent) */
@@ -1396,11 +1410,11 @@ static void fsr_draw(VStage *fs) {
                 const Range *u = &R.ubo[0][0];
                 if (u->addr && u->size >= 64 * 4) {
                     const float *q = (const float *)P(u->addr);
-                    int jit = q[22] != 0.0f;      /* a perspective camera (projection row 3 = 0, 0, -1, 0); a jittered one wins over another in the frame */
-                    if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f && (F.cam_frame != F.frame || jit || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jit; }
+                    int jt = q[22] != 0.0f;      /* a perspective camera (projection row 3 = 0, 0, -1, 0); a jittered one wins over another in the frame */
+                    if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f && (F.cam_frame != F.frame || jt || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jt; }
                 }
             }
-            return;
+            goto out;
         }
     }
     int fx = fs && R.prog[1] ? stage_fx(&R.prog[1]->st[1]) : 0;
@@ -1413,6 +1427,8 @@ static void fsr_draw(VStage *fs) {
         }
     /* upscaling: the target of a tonemap that reads FSR's scene colour goes to the picture's scale (before this draw's pass) */
     if (fx == FX_GRAIN && c && !c->dead && c->vk && !((VTex *)c->vk)->post && F.col && (F.luw != F.w || F.luh != F.h) && fsr_reads(fs, F.col)) rs_promote(c);
+out:
+    if (jit != g_fsr_jit_draw) { g_fsr_jit_draw = jit; R.dyn_dirty = 1; }
 }
 /* Motion vectors, step 2 (mv_match.h). nvn_vk_draw.c draw_prepare: a draw of the depth pre-pass (the scene's depth, no colour)
  * whose vertex stage reads constant buffer 14, the object's bone palette or instance records: the block is kept for the next
@@ -1651,6 +1667,7 @@ static int fsr_mv_pass(Tex *depth, VTex *vd, int w, int h) {
     if (!n || !(F.img[FI_MV].vt->storage & 2)) return 0;
     float pc[6] = {(float)w, (float)h, 0, 0, 0, 0};
     mv_jitter(cam->b, w, h, &pc[2]); mv_jitter(pcam->b, w, h, &pc[4]);
+    if (F.jit_frame == F.frame) { pc[2] += 2.0f * g_fsr_jit[0] / (float)w; pc[3] -= 2.0f * g_fsr_jit[1] / (float)h; }      /* this frame's viewport jitter (the replayed draws have it); last frame's position comes without any */
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
     vt_layout(vd, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, da = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -1767,6 +1784,16 @@ static void fsr_shutdown(void) {
 /* nvn_vk_draw.c vk_present2: a frame ends */
 static void fsr_present(void) {
     if (F.ran != F.frame || !fsr_temporal()) game_fsr_w = game_fsr_h = 0;      /* a frame without temporal FSR: the game stops jittering */
+    {   /* a mode that draws the scene smaller but never finds its place in the frame (no tonemap stage named in nvn_vk_game_fx.h,
+         * no camera, a scene colour and depth of two sizes) must not leave the scene small: given up, fsr_draw applies the scales */
+        static int unrun;
+        if (F.depth && F.depth_frame == F.frame && rs_render_scale() < rs_scale() && !(fsr_is_fsr1(g_rs_mode) ? F1.scene_runs : F.runs)) {
+            if (++unrun == 600) {
+                unrun = 0; g_fsr_rescale = 1;
+                if (fsr_is_fsr1(g_rs_mode)) { F1.no_scene = 1; printf("nvn_vk_fsr1: 600 frames of the scene and no tonemap found: the scene is drawn at the picture's scale\n"); }
+                else fsr_off("600 frames of the scene and it never ran (no tonemap or camera found, or the scene's colour and depth differ in size): the scene is drawn at the picture's scale");
+            }
+        } }
     if (!fsr_temporal() && (F.img[FI_OUT].vt || T.prev.vt)) {                  /* turned off or switched to FSR 1: temporal images go (keep FI_MV if Motion Warp needs it) */
         int keep_mv = fsr_need_mv();
         for (int i = 0; i < FI_N; i++) if (F.img[i].vt && !(keep_mv && i == FI_MV)) { vt_garbage(F.img[i].vt); memset(&F.img[i], 0, sizeof F.img[i]); }
@@ -1790,6 +1817,13 @@ static void fsr_present(void) {
                                        (long long)F.frame, g_mvlog.draws, g_mvlog.blocks, g_mvlog.paired, g_mvlog.moved, g_mvlog.unnamed, g_mvlog.gone, g_mvlog.cb_draws, g_mvlog.ssbo_draws, g_mvlog.replayed, g_mvd.pipes, g_mvd.pipe_ms, g_mvd.bad);
         g_mvlog.draws = g_mvlog.blocks = g_mvlog.paired = g_mvlog.unnamed = g_mvlog.gone = g_mvlog.moved = g_mvlog.cb_draws = g_mvlog.ssbo_draws = g_mvlog.replayed = 0;
     }
+    if (F.ran == F.frame && fsr_temporal() && !F.cam_jit) {      /* the next frame's jitter where the game has none: AMD's Halton(2, 3) sequence (ffxFsr3UpscalerGetJitterOffset), in pixels of the scene's image */
+        int k = (int)(F.jit_n++ % (uint32_t)(game_fsr_phases > 0 ? game_fsr_phases : 8)) + 1;
+        float h2 = 0.0f, h3 = 0.0f, f = 1.0f;
+        for (int i = k; i > 0; i /= 2) { f /= 2.0f; h2 += f * (float)(i % 2); }
+        f = 1.0f; for (int i = k; i > 0; i /= 3) { f /= 3.0f; h3 += f * (float)(i % 3); }
+        g_fsr_jit[0] = h2 - 0.5f; g_fsr_jit[1] = h3 - 0.5f;
+    } else g_fsr_jit[0] = g_fsr_jit[1] = 0.0f;
     rt_present();
     dlss_present(); fsr4_present(); xess_present();
     mv_flip(&g_mv);
