@@ -1,6 +1,6 @@
 # agbuild
 
-The Affogato build pipeline in one program: from your own dump to `build/affogato-game`. It began as a port of the Python
+The Affogato build pipeline in one program: from your own dump to `build/<slug>-game`. It began as a port of the Python
 build (`scripts/setup.py` and the scripts it ran, removed from the repository on 2026-11-02):
 
 | step | was (Python, removed) | here |
@@ -59,7 +59,7 @@ Every step derives its files from the dump into `targets/` and `build/`
 | tables | `runtime/gen/` from your sdk and main (layout, imports, lifted SDK functions, SDK constants), plus the copies of `runtime/gen_static/` |
 | lift | your main.elf -> `build/gen_eh` (C) |
 | compile | `build/gen_eh` -> `build/obj` (clang -O2; the longest step). For this PC's own processor: `-march=x86-64-v3` with AVX2 and FMA, `-march=x86-64-v2` with SSE4.2, neither on an older one (`Target::cpu_level`; `AG_CPU_LEVEL=1\|2\|3` forces one). A build copied to an older processor must be compiled again there |
-| link | `build/game.so` with the runtime (prebuilt, or built here); `game.dll` and `affogato-game.exe` on Windows |
+| link | `build/game.so` with the runtime (prebuilt, or built here); `game.dll` and `<slug>-game.exe` on Windows |
 | check | skipped: the lifter's check against Unicorn is `tools/lifter-check` ("Regression tests" below) |
 
 ## Other commands
@@ -82,7 +82,7 @@ Mostly for developers; `--repo <folder>` names the checkout (default: the curren
 - `sha256 <file>` (the launcher's updater).
 - `runtimes --accept-licenses <nvidia,amd,intel>`: the vendors' upscaler files (`src/runtimes.rs`), downloaded once the
   player accepted that vendor's licence: NVIDIA DLSS (Windows and Linux), AMD FSR 4 and Intel XeSS (Windows), each from the
-  vendor's GitHub at one pinned commit, checked against its SHA-256 and put beside `affogato-launcher(.exe)`. The launcher's Get
+  vendor's GitHub at one pinned commit, checked against its SHA-256 and put beside `<slug>-launcher(.exe)`. The launcher's Get
   DLSS / Get FSR 4 / Get XeSS run it, and `setup --accept-licenses` does the same before the build. A file already there
   with the pinned SHA-256 is kept; a vendor whose files are there in another version (the player's own) is left alone.
 - `textures [--romfs <dir>] [--out <dir>]`: converts the game's ASTC textures to BC7 once, with the runtime's own decoder
@@ -91,7 +91,7 @@ Mostly for developers; `--repo <folder>` names the checkout (default: the curren
   the pieces `texture_pieces` / `texture_unpack` of `games/<slug>/agbuild/mod.rs` give it: every RomFS file as it is until a
   game says how to open its archives. A run that was stopped starts again. Once it finds the game's textures, set `TEXTURES`
   and `TEX_NEED` in `launcher/src/app.cpp`, which then runs it after a build.
-- `nvn-procs [<sdk.elf>] [name...]`: the sdk's NVN entry points, for `games/standin/lifter/sdklift_roots.txt`.
+- `nvn-procs [<sdk.elf>] [name...]`: the sdk's NVN entry points, for `games/<slug>/lifter/sdklift_roots.txt`.
 - `fps-census <census at 60> <census above 60> [<fps_sites.txt>] [--all]` (`Witch Time's docs/STATUS.md`, "Frame rates above 60").
 - `lprof <lprof.txt> [threads (6)] [functions per list (25)]`: an `AG_LPROF` sample file (Linux).
 
@@ -136,26 +136,26 @@ IPSwitch text patches (`.pchtxt`) and IPS / IPS32 patches (`.ips`), the formats 
 
 ## Prebuilt runtime
 
-The runtime (`libaffogato.so`, which the launcher loads, `affogato-game`, which runs it as a program of its own,
+The runtime (`libaffogato.so`, which the launcher loads, `<slug>-game`, which runs it as a program of its own,
 and `libag_glslang.so`) holds nothing from the dump: the numbers it needs from the player's `main.elf` and `sdk.elf`
 are `extern const` variables there (`runtime/split`), defined in `game.so` by `runtime/ag_tables.c` together with the
 dump's sdk tables (`runtime/gen/sdkdata.c`, `sdklift_gen.c`). So the release workflow builds it once
 (`agbuild runtime --out prebuilt`, against its own SDL3, FFmpeg 7.1 and a static glslang) and ships it in `prebuilt/`
 with a `manifest.json` that records the hash of the sources it was built from (`runtime/` but `gen/`, and
-`games/standin/lifter/sdklift_install.txt`). The link step copies it into `build/` when that hash matches and builds the runtime
+`games/<slug>/lifter/sdklift_install.txt`). The link step copies it into `build/` when that hash matches and builds the runtime
 itself otherwise (a checkout, or a release whose `runtime/` was edited), so changing the runtime works as before.
 
 What the player's PC compiles (the lifted code and those three files) uses only `runtime/freestanding` and clang's own
 headers, and `game.so` links with `-nostdlib` and the compiler's builtins: no libc development package, no system
 libraries. With the bundled compiler (`deps/llvm`, clang 23 and lld from LLVM's release, found before the system's)
 a player installs nothing to build. `agbuild smoke` runs the tables, lift, compile and link steps on the stand-in
-modules (`testdata/fake_main`), checks that every symbol resolves (the game functions `games/standin/runtime/game_shim_eh.c` declares
-may stay undefined) and runs `affogato-game` until it has mapped the image; the release workflow runs it on the
+modules (`testdata/fake_main`), checks that every symbol resolves (the game functions `games/<slug>/runtime/game_shim_eh.c` declares
+may stay undefined) and runs `<slug>-game` until it has mapped the image; the release workflow runs it on the
 runtime it ships.
 
 ### Windows
 
-The same split, with Windows' files: the runtime is one program, `affogato-game.exe`, built with llvm-mingw
+The same split, with Windows' files: the runtime is one program, `<slug>-game.exe`, built with llvm-mingw
 (`agbuild runtime --target windows --out prebuilt`, which CI runs on Linux), and the player's PC links `game.dll`. The
 program imports the tables from `game.dll` through `libgame.dll.a` (made by llvm-dlltool from the export list,
 `GAME_EXPORTS` in `src/link.rs`); `game.dll` imports nothing from the program, and its calls back into the runtime go

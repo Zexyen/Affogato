@@ -217,7 +217,7 @@ pub fn run(root: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
     ));
 
     // the dump-independent vectors (quad, eh, sdktest, audit lists)
-    let st = root.join("runtime").join("gen_static");
+    let st = crate::layout::shared(root).join("runtime").join("gen_static");
     for n in STATIC {
         wr(n, &rd(&st.join(n))?)?;
     }
@@ -490,7 +490,7 @@ impl Sdk<'_> {
     }
 }
 
-/// runtime/gen/sdklift_install.h from games/standin/lifter/sdklift_install.txt (no dump needed: the prebuilt runtime has it too)
+/// runtime/gen/sdklift_install.h from games/<slug>/lifter/sdklift_install.txt (no dump needed: the prebuilt runtime has it too)
 pub fn install_header(root: &Path) -> Result<Vec<u8>, String> {
     let txt = fs::read(crate::layout::game(root).join("lifter").join("sdklift_install.txt")).map_err(|e| format!("sdklift_install.txt: {}", e))?;
     let txt = String::from_utf8_lossy(&txt);
@@ -542,7 +542,7 @@ mod tests {
         put("targets/exefs/main.elf", &nso::nso2elf(&fs::read(fake.join("main.nso")).unwrap()).unwrap().elf);
         put("targets/exefs/sdk", &fs::read(fake.join("sdk.nso")).unwrap());
         let g = crate::game::NAME;
-        put(&format!("games/{}/lifter/sdklift_install.txt", g), &fs::read(repo.join(format!("games/{}/lifter/sdklift_install.txt", g))).unwrap());
+        put(&format!("games/{}/lifter/sdklift_install.txt", g), &fs::read(Path::new(env!("AG_GAME_DIR")).join("lifter/sdklift_install.txt")).unwrap());
         put(&format!("games/{}/lifter/sdklift_roots.txt", g), &fs::read(fake.join("roots.txt")).unwrap());
         for n in STATIC {
             put(&format!("runtime/gen_static/{}", n), &fs::read(st.join(n)).unwrap());

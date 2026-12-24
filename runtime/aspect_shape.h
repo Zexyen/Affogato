@@ -1,6 +1,6 @@
 /* Another picture shape than 16:9, the arithmetic of it, for a game's host overrides (from Storybook #6, #33). graphics.ini's
  * aspect_ratio arrives as RECOMPS_ASPECT, the screen's width / height, before the game starts; a game that takes it says how in
- * games/<slug>/runtime/game_options.h (GAME_HAS_ASPECT). Wider than 16:9 shows more at the sides, narrower more above and below.
+ * games/<slug>/runtime/project.h (GAME_HAS_ASPECT). Wider than 16:9 shows more at the sides, narrower more above and below.
  * Pure functions with no libm call: the game library links none. */
 #ifndef ASPECT_SHAPE_H
 #define ASPECT_SHAPE_H

@@ -1,4 +1,4 @@
-/* Unit tests for games/standin/runtime/language_pick.h: the regional names and what a shorter list falls back to.
+/* Unit tests for runtime/language_pick.h: the regional names and what a shorter list falls back to.
  *   clang -O2 -Wall -I games/standin/runtime tests/language_pick_test.c -o /tmp/language_pick_test && /tmp/language_pick_test
  * With -DSHORT_LIST the game takes few languages. Both lists are the test's own, so a game's list may change. */
 #ifdef SHORT_LIST

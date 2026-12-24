@@ -469,7 +469,7 @@ pub fn run_step(repo: &str, clang: &str, t: Target, jobs: usize, env: &(dyn Fn(&
         "" => format!("{}/build/gen_eh", root),
         p => format!("{}/build/{}/gen_eh", root, p), // [witchtime] program N (crate::layout)
     };
-    let inc = format!("{}/runtime", root);
+    let inc = format!("{}/{}runtime", root, crate::layout::shared_rel(Path::new(repo)));
     let free = format!("{}/freestanding", inc); // no system headers: runtime/freestanding/README.md
     let mut flags = t.clang_flags();
     flags.extend(lifted_flags(t));

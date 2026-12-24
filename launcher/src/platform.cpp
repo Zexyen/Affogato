@@ -173,7 +173,7 @@ void ChildProcess::stop()
 
 bool create_shortcut(const std::string& desktop, const std::string& program, const std::string&, std::string* said)
 {
-	std::wstring exe = widen(program), lnk = widen(desktop + APP_NAME ".lnk");
+	std::wstring exe = widen(program), lnk = widen(desktop + PROJECT_NAME ".lnk");
 	std::replace(exe.begin(), exe.end(), L'/', L'\\');
 	std::replace(lnk.begin(), lnk.end(), L'/', L'\\');
 	HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);    // S_FALSE where SDL already did; both are undone below
@@ -221,9 +221,9 @@ bool create_shortcut(const std::string& desktop, const std::string& program, con
 	std::string quoted;
 	for (char c : program)
 		quoted += c == '\'' ? std::string("'\\''") : std::string(1, c);
-	const std::string path = desktop + APP_NAME ".command";
+	const std::string path = desktop + PROJECT_NAME ".command";
 	FILE* f = desktop.empty() ? nullptr : std::fopen(path.c_str(), "w");
-	bool ok = f && std::fprintf(f, "#!/bin/sh\n# " APP_NAME ", without the launcher's screens\nexec '%s' --play\n", quoted.c_str()) > 0;
+	bool ok = f && std::fprintf(f, "#!/bin/sh\n# " PROJECT_NAME ", without the launcher's screens\nexec '%s' --play\n", quoted.c_str()) > 0;
 	ok = f && std::fclose(f) == 0 && ok && chmod(path.c_str(), 0755) == 0;
 	*said = ok ? "On your desktop now" : desktop.empty() ? "macOS names no desktop folder" : "Could not write to the desktop folder";
 	return ok;
@@ -247,9 +247,9 @@ bool create_shortcut(const std::string& desktop, const std::string& program, con
 		}
 		return o;
 	};
-	const std::string entry = "[Desktop Entry]\nType=Application\nName=" APP_NAME "\nComment=The game, without the launcher's screens\n"
+	const std::string entry = "[Desktop Entry]\nType=Application\nName=" PROJECT_NAME "\nComment=The game, without the launcher's screens\n"
 		"Exec=\"" + value(program, true) + "\" --play\nPath=" + value(program.substr(0, program.find_last_of('/')), false) +
-		"\nIcon=" + value(icon, false) + "\nTerminal=false\nCategories=Game;\nStartupWMClass=" APP_ID "\n";   // the windows' app id
+		"\nIcon=" + value(icon, false) + "\nTerminal=false\nCategories=Game;\nStartupWMClass=" PROJECT_SLUG "\n";   // the windows' app id
 	auto write = [&entry](const std::string& path) {
 		FILE* f = std::fopen(path.c_str(), "w");
 		if (!f)
@@ -263,7 +263,7 @@ bool create_shortcut(const std::string& desktop, const std::string& program, con
 		return *said = "The game folder's name has a line break", false;
 	for (const std::string& dir : {share.substr(0, share.find_last_of('/')), share, share + "/applications"})    // ~/.local first
 		make_dir(dir);
-	bool menu = write(share + "/applications/" APP_ID ".desktop"), desk = !desktop.empty() && write(desktop + APP_ID ".desktop");
+	bool menu = write(share + "/applications/" PROJECT_SLUG ".desktop"), desk = !desktop.empty() && write(desktop + PROJECT_SLUG ".desktop");
 	*said = menu && desk ? "In your app menu and on your desktop now" : menu ? "In your app menu now" :
 		desk ? "On your desktop now" : "Could not write to the app menu's folder";
 	return menu || desk;

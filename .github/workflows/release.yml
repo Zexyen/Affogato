@@ -1,28 +1,33 @@
-# Builds the Affogato launcher for Linux (x86-64 and AArch64), Windows and macOS (Apple silicon) and publishes them as a
-# release.
+# Builds a project's launcher for Linux (x86-64 and AArch64), Windows and macOS (Apple silicon) and publishes them as a
+# release. A project that has Affogato in affogato/ calls this file from a workflow of its own (README.md, "Releases"):
+#
+#   jobs: { release: { uses: Zexyen/Affogato/.github/workflows/release.yml@<the version affogato/ is at> } }
+#
+# and releases with it; in Affogato itself it builds the stand-in game, as a check. The names (<slug>, <name>) come from the
+# game's project.h (scripts/release-env.sh); $AG below is the shared code's folder: affogato, or . in Affogato itself.
 #
 #   git tag v0.1.0 && git push origin v0.1.0     -> builds, then makes the v0.1.0 release with every archive attached
 #   Actions > Release > Run workflow, or a PR    -> builds only; the archives are kept as workflow artifacts
 #
 # The archive is the part of this repository a player's PC reads (runtime, lifter tables, launcher screens; env TRIM) with:
-#   build/affogato-launcher, libSDL3.so.0   the launcher and the SDL3 it was built with
+#   build/<slug>-launcher, libSDL3.so.0   the launcher and the SDL3 it was built with
 #   build/agbuild                    the build tool (tools/agbuild: no Python needed to build the game)
-#   prebuilt/                        the runtime, built here (libaffogato.so, affogato-game, libag_glslang.so with a
+#   prebuilt/                        the runtime, built here (libaffogato.so, <slug>-game, libag_glslang.so with a
 #                                    static glslang, game_shim_eh.o) and the FFmpeg it uses; nothing in it comes from a
 #                                    dump (runtime/split), so the player's PC only builds game.so
 #   deps/llvm/                       clang + lld (LLVM_VERSION, trimmed from LLVM's own release), which agbuild uses:
 #                                    the game's code compiles without system headers (runtime/freestanding)
 #   licenses/                        the licences of the libraries and tools above
 #   recomplauncher.json              how RecompLauncher sets the game up and starts it (from the repository's top)
-#   AppRun, affogato-launcher.desktop/.png  the folder as an AppDir: the same folder is also the release's AppImage (Linux)
+#   AppRun, <slug>-launcher.desktop/.png  the folder as an AppDir: the same folder is also the release's AppImage (Linux)
 # Nothing derived from the game is in it: the player builds that from their own dump.
 #
 # Windows (job windows, cross-built on Ubuntu with llvm-mingw; job windows-test then runs it on Windows): a .zip with
-#   affogato-launcher.exe                   starts build/affogato-launcher.exe
-#   build/affogato-launcher.exe, SDL3.dll   the launcher (C++ runtime linked in) and SDL3, built here with llvm-mingw
+#   <slug>-launcher.exe                   starts build/<slug>-launcher.exe
+#   build/<slug>-launcher.exe, SDL3.dll   the launcher (C++ runtime linked in) and SDL3, built here with llvm-mingw
 #   build/libusb-1.0.dll                loaded by SDL3 when present: Switch 2 controllers and GameCube adapters need it
 #   build/agbuild.exe                the build tool
-#   prebuilt/                        the runtime: affogato-game.exe (+ .pdb), ag_glslang.dll (static glslang),
+#   prebuilt/                        the runtime: <slug>-game.exe (+ .pdb), ag_glslang.dll (static glslang),
 #                                    game_shim_eh.o, libucrtbase.a (game.dll's C functions come from the UCRT, part of
 #                                    Windows 10 and 11) and the FFmpeg DLLs: movies must not depend on the PC's codecs (#68)
 #   deps/llvm/                       clang.exe and ld.lld.exe (LLVM_VERSION, trimmed from LLVM's release), clang's headers
@@ -35,9 +40,10 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+  workflow_call:
   # a pull request that changes what the archive is built from builds it too, as a check
   pull_request:
-    paths: ['launcher/**', 'runtime/**', 'tools/agbuild/**', 'games/**', 'tests/build_runner_test.cpp', 'recomplauncher.json', '.gitattributes', '.github/workflows/release.yml']
+    paths: ['launcher/**', 'runtime/**', 'tools/agbuild/**', 'games/**', 'scripts/release-env.sh', 'tests/build_runner_test.cpp', 'recomplauncher.json', '.gitattributes', '.github/workflows/release.yml']
 
 permissions:
   contents: write
@@ -47,8 +53,13 @@ env:
   # whole: the prebuilt runtime is used only while its sources hash as built (agbuild link.rs), and a Mac builds from them.
   # Removed here and not by export-ignore, which would take them out of GitHub's source archives too.
   TRIM: >-
-    .github .mcp.json AGENTS.md CLAUDE.md .gitattributes .gitignore docs scripts tests tools
+    .github .claude .mcp.json AGENTS.md CLAUDE.md .gitattributes .gitignore .gitmodules docs scripts tests tools
     launcher/src launcher/CMakeLists.txt launcher/macos launcher/win32 launcher/linux launcher/README.md lifter/README.md
+    games/*/launcher/launcher_art.h games/*/launcher/launcher.ico
+    affogato/.github affogato/.mcp.json affogato/AGENTS.md affogato/CLAUDE.md affogato/README.md affogato/.gitattributes
+    affogato/.gitignore affogato/docs affogato/scripts affogato/tests affogato/tools affogato/config affogato/games
+    affogato/recomplauncher.json affogato/launcher/src affogato/launcher/CMakeLists.txt affogato/launcher/macos
+    affogato/launcher/win32 affogato/launcher/linux affogato/launcher/README.md affogato/lifter/README.md
   SDL_TAG: release-3.4.18
   FFMPEG_TAG: n7.1.5
   GLSLANG_TAG: 16.6.0
@@ -75,13 +86,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
-      - name: Version
-        id: version
+      - name: Names (scripts/release-env.sh)
+        shell: bash
         run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then v="$GITHUB_REF_NAME"; else v="dev-${GITHUB_SHA::7}"; fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "name=Affogato-$v-linux-${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
+          s=scripts/release-env.sh; [ -f affogato/$s ] && s=affogato/$s
+          bash "$s" | tee -a "$GITHUB_ENV"
 
       - name: Packages
         run: |
@@ -169,16 +181,16 @@ jobs:
 
       - name: Launcher
         run: |
-          cmake -S launcher -B build/launcher -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/sdl3" -DAG_VERSION="${{ steps.version.outputs.version }}"
+          cmake -S "$AG/launcher" -B build/launcher -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/sdl3" -DAG_VERSION="$VERSION"
           cmake --build build/launcher
           # only $ORIGIN: the libSDL3.so.0 shipped beside it, which libaffogato.so then shares
-          patchelf --set-rpath '$ORIGIN' build/affogato-launcher
+          patchelf --set-rpath '$ORIGIN' build/$SLUG-launcher
 
       - name: The launcher's build runner (tests/build_runner_test.cpp)
         run: |
-          c++ -std=c++17 -Ilauncher/src -I"$RUNNER_TEMP/sdl3/include" tests/build_runner_test.cpp launcher/src/build_runner.cpp \
-            launcher/src/config.cpp launcher/src/platform.cpp -L"$RUNNER_TEMP/sdl3/lib" -lSDL3 -Wl,-rpath,"$RUNNER_TEMP/sdl3/lib" \
+          c++ -std=c++17 -I"$AG/launcher/src" -I"$GAME/runtime" -I"$RUNNER_TEMP/sdl3/include" '-DAG_SHARED_DIR=""' '-DAG_UI_DIR="launcher/ui"' \
+            "$AG"/tests/build_runner_test.cpp "$AG"/launcher/src/{build_runner,config,platform}.cpp -L"$RUNNER_TEMP/sdl3/lib" -lSDL3 -Wl,-rpath,"$RUNNER_TEMP/sdl3/lib" \
             -o "$RUNNER_TEMP/build_runner_test"
           "$RUNNER_TEMP/build_runner_test" "$(mktemp -d)"
 
@@ -186,12 +198,12 @@ jobs:
       - name: C tests of the pads and the PC settings panel
         run: |
           export CC="$PWD/deps/llvm/bin/clang" CPATH="$RUNNER_TEMP/sdl3/include" LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib"
-          tests/run.sh kb_rebind renhdrum pcmenu_selftest
+          "$AG/tests/run.sh" kb_rebind renhdrum pcmenu_selftest
 
       - name: agbuild
         run: |
-          cargo build --release --locked --manifest-path tools/agbuild/Cargo.toml
-          cargo test --release --locked --manifest-path tools/agbuild/Cargo.toml
+          cargo build --release --locked --manifest-path $AG/tools/agbuild/Cargo.toml
+          cargo test --release --locked --manifest-path $AG/tools/agbuild/Cargo.toml
 
       # the Vulkan headers the runtime is written against (Ubuntu 22.04's libvulkan-dev is 1.3.204, too old for it)
       - name: Vulkan-Headers
@@ -224,51 +236,52 @@ jobs:
           export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include"
           export LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib:$RUNNER_TEMP/ffmpeg/lib"
           export AGBUILD_GLSLANG_LIBS="-Wl,--start-group $(echo "$RUNNER_TEMP"/glslang/lib/*.a) -Wl,--end-group -Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -lm -lpthread -Wl,--exclude-libs,ALL"
-          AG_VERSION="${{ steps.version.outputs.version }}" tools/agbuild/target/release/agbuild runtime --out prebuilt
+          AG_VERSION="$VERSION" $AG/tools/agbuild/target/release/agbuild runtime --out prebuilt
           strip prebuilt/libag_glslang.so
           readelf -d prebuilt/libaffogato.so | grep -E 'NEEDED|RUNPATH'
           ls -la prebuilt
 
       # the link step on stand-in modules, with this prebuilt runtime and the bundled compiler, run until the image is mapped
       - name: Smoke test of the link step
-        run: LLVM_ROOT="$PWD/deps/llvm" tools/agbuild/target/release/agbuild smoke --prebuilt prebuilt --lib "$RUNNER_TEMP/sdl3/lib/libSDL3.so.0"
+        run: LLVM_ROOT="$PWD/deps/llvm" $AG/tools/agbuild/target/release/agbuild smoke --prebuilt prebuilt --lib "$RUNNER_TEMP/sdl3/lib/libSDL3.so.0"
 
       - name: Package
         run: |
-          name="${{ steps.version.outputs.name }}"
+          name="$APP-$VERSION-linux-${{ matrix.arch }}"
           mkdir -p "dist/$name/build" "dist/$name/deps" "dist/$name/licenses"
           git archive HEAD | tar -x -C "dist/$name"
+          [ "$AG" = . ] || git -C "$AG" archive --prefix="$AG/" HEAD | tar -x -C "dist/$name"
           (cd "dist/$name" && rm -rf $TRIM)
-          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside affogato-launcher
-          cp build/affogato-launcher "dist/$name/build/"
-          cp tools/agbuild/target/release/agbuild "dist/$name/build/"
+          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside $SLUG-launcher
+          cp build/$SLUG-launcher "dist/$name/build/"
+          cp $AG/tools/agbuild/target/release/agbuild "dist/$name/build/"
           cp -L "$RUNNER_TEMP/sdl3/lib/libSDL3.so.0" "dist/$name/build/"
           cp "$RUNNER_TEMP/renhdrum/librenhdrum.so" "dist/$name/build/"
-          strip "dist/$name/build/affogato-launcher" "dist/$name/build/libSDL3.so.0"
+          strip "dist/$name/build/$SLUG-launcher" "dist/$name/build/libSDL3.so.0"
           cp -a prebuilt "dist/$name/prebuilt"
           cp -a deps/llvm "dist/$name/deps/llvm"
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "dist/$name/licenses/SDL3.txt"
-          cp runtime/third_party/LICENSE-RenHDrum-MIT.txt "dist/$name/licenses/RenHDrum-MIT.txt"
+          cp "$AG/runtime/third_party/LICENSE-RenHDrum-MIT.txt" "dist/$name/licenses/RenHDrum-MIT.txt"
           cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "dist/$name/licenses/FFmpeg-LGPL-2.1.txt"
           cp "$RUNNER_TEMP/glslang/LICENSE.txt" "dist/$name/licenses/glslang.txt"
           cp deps/llvm/LICENSE.TXT "dist/$name/licenses/LLVM.txt"
-          ln -s build/affogato-launcher "dist/$name/affogato-launcher"
+          ln -s build/$SLUG-launcher "dist/$name/$SLUG-launcher"
           # what makes the folder an AppDir too (the AppImage step), in the tarball as well, so both are the same folder
-          cp launcher/linux/AppRun launcher/linux/affogato-launcher.desktop "dist/$name/"
-          cp launcher/ui/img/icon.png "dist/$name/affogato-launcher.png"
-          LD_LIBRARY_PATH= ldd "dist/$name/build/affogato-launcher" | tee /dev/stderr | grep -q "dist/$name/build/libSDL3.so.0"
+          cp build/launcher/linux/AppRun build/launcher/linux/$SLUG-launcher.desktop "dist/$name/"
+          cp "$UI/img/icon.png" "dist/$name/$SLUG-launcher.png"
+          LD_LIBRARY_PATH= ldd "dist/$name/build/$SLUG-launcher" | tee /dev/stderr | grep -q "dist/$name/build/libSDL3.so.0"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
           ls -la dist
 
       # the same folder as one file, for RecompLauncher (which unpacks it at install and plays it from that folder,
-      # recomplauncher.json at its top) and players who keep one file: run as one file it copies itself into an Affogato
-      # folder beside it and starts from there, as Affogato builds the game into its own folder (launcher/linux/AppRun)
+      # recomplauncher.json at its top) and players who keep one file: run as one file it copies itself into a <name>
+      # folder beside it and starts from there, as the launcher builds the game into its own folder (launcher/linux/AppRun.in)
       - name: AppImage
         run: |
           arch="${{ matrix.arch }}"
-          name="${{ steps.version.outputs.name }}"
-          app="Affogato-${{ steps.version.outputs.version }}-$arch.AppImage"   # no "linux" in it: every AppImage is (the AppImage catalog's rule)
+          name="$APP-$VERSION-linux-${{ matrix.arch }}"
+          app="$APP-$VERSION-$arch.AppImage"   # no "linux" in it: every AppImage is (the AppImage catalog's rule)
           curl -sSfL -o "$RUNNER_TEMP/appimagetool" "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_TAG/appimagetool-$arch.AppImage"
           curl -sSfL -o "$RUNNER_TEMP/runtime-$arch" "https://github.com/AppImage/type2-runtime/releases/download/$APPIMAGE_RUNTIME_TAG/runtime-$arch"
           chmod +x "$RUNNER_TEMP/appimagetool"
@@ -278,15 +291,15 @@ jobs:
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$app" --appimage-extract >/dev/null)
           x="$RUNNER_TEMP/squashfs-root"
           diff <(cd "dist/$name" && find . ! -name .DirIcon | sort) <(cd "$x" && find . ! -name .DirIcon | sort)
-          test -f "$x/recomplauncher.json" && test -x "$x/AppRun" && test -x "$x/build/affogato-launcher" && test -x "$x/build/agbuild"
+          test -f "$x/recomplauncher.json" && test -x "$x/AppRun" && test -x "$x/build/$SLUG-launcher" && test -x "$x/build/agbuild"
           test -x "$x/deps/llvm/bin/clang" && "$x/deps/llvm/bin/clang" --version
-          LD_LIBRARY_PATH= ldd "$x/build/affogato-launcher" | grep -q "$x/build/libSDL3.so.0"
+          LD_LIBRARY_PATH= ldd "$x/build/$SLUG-launcher" | grep -q "$x/build/libSDL3.so.0"
           (cd dist && sha256sum "$app" > "$app.sha256")
           ls -la dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.version.outputs.name }}
+          name: ${{ env.APP }}-${{ env.VERSION }}-linux-${{ matrix.arch }}
           path: |
             dist/*.tar.gz
             dist/*.AppImage
@@ -296,7 +309,7 @@ jobs:
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          name: ${{ github.event.repository.name }} ${{ steps.version.outputs.version }}
+          name: ${{ github.event.repository.name }} ${{ env.VERSION }}
           # notes from one job only (x86-64): every job that asks for them adds another copy to the release
           generate_release_notes: ${{ matrix.arch == 'x86_64' }}
           files: |
@@ -307,13 +320,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
-      - name: Version
-        id: version
+      - name: Names (scripts/release-env.sh)
+        shell: bash
         run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then v="$GITHUB_REF_NAME"; else v="dev-${GITHUB_SHA::7}"; fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "name=Affogato-$v-windows-x86_64" >> "$GITHUB_OUTPUT"
+          s=scripts/release-env.sh; [ -f affogato/$s ] && s=affogato/$s
+          bash "$s" | tee -a "$GITHUB_ENV"
 
       - name: Packages
         run: |
@@ -469,11 +483,11 @@ jobs:
 
       - name: Launcher
         run: |
-          cmake -S launcher -B build/launcher -G Ninja -DCMAKE_TOOLCHAIN_FILE="$RUNNER_TEMP/mingw.cmake" -DCMAKE_BUILD_TYPE=Release \
+          cmake -S "$AG/launcher" -B build/launcher -G Ninja -DCMAKE_TOOLCHAIN_FILE="$RUNNER_TEMP/mingw.cmake" -DCMAKE_BUILD_TYPE=Release \
             -DSDL3_DIR="$RUNNER_TEMP/sdl3/lib/cmake/SDL3" -DFREETYPE_LIBRARY="$RUNNER_TEMP/freetype/lib/libfreetype.a" \
-            -DFREETYPE_INCLUDE_DIRS="$RUNNER_TEMP/freetype/include/freetype2" -DAG_VERSION="${{ steps.version.outputs.version }}"
+            -DFREETYPE_INCLUDE_DIRS="$RUNNER_TEMP/freetype/include/freetype2" -DAG_VERSION="$VERSION"
           cmake --build build/launcher
-          ls -la build/affogato-launcher.exe affogato-launcher.exe
+          ls -la build/$SLUG-launcher.exe $SLUG-launcher.exe
 
       # agbuild twice: for this runner (it builds the Windows runtime below) and for Windows (what players run)
       - name: agbuild
@@ -483,7 +497,7 @@ jobs:
           AR_x86_64_pc_windows_gnullvm: llvm-ar
         run: |
           rustup target add x86_64-pc-windows-gnullvm
-          cargo build --release --locked --manifest-path tools/agbuild/Cargo.toml
+          cargo build --release --locked --manifest-path $AG/tools/agbuild/Cargo.toml
           # intel_tex_2 (when present) packs its encoder for MSVC only: alias its archives for gnullvm
           rustflags="-C target-feature=+crt-static"
           ispc="$(ls -d ~/.cargo/registry/src/*/intel_tex_2-*/src/ispc 2>/dev/null || true)"
@@ -494,7 +508,7 @@ jobs:
             rustflags="$rustflags -L native=$libs"
           fi
           export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="$rustflags"
-          cargo build --release --locked --manifest-path tools/agbuild/Cargo.toml --target x86_64-pc-windows-gnullvm
+          cargo build --release --locked --manifest-path $AG/tools/agbuild/Cargo.toml --target x86_64-pc-windows-gnullvm
 
       # FFmpeg for the movies, as in the Linux job: shared and LGPL, nothing found on the runner (--disable-autodetect), so
       # its decoders are the software ones (nasm: their assembly) and the DLLs need only Windows
@@ -536,28 +550,29 @@ jobs:
           export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include:$RUNNER_TEMP/spirv-tools/include"
           export LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib:$RUNNER_TEMP/ffmpeg/lib"
           export AGBUILD_GLSLANG_LIBS="-DAG_HAVE_SPVOPT -Wl,--start-group $(echo "$RUNNER_TEMP"/glslang/lib/*.a) $(echo "$RUNNER_TEMP"/spirv-tools/lib/*.a) -Wl,--end-group -static -lc++"
-          AG_VERSION="${{ steps.version.outputs.version }}" tools/agbuild/target/release/agbuild runtime --out prebuilt --target windows
+          AG_VERSION="$VERSION" $AG/tools/agbuild/target/release/agbuild runtime --out prebuilt --target windows
           llvm-strip prebuilt/ag_glslang.dll
-          llvm-readobj --coff-imports prebuilt/affogato-game.exe | grep 'Name:' | sort -u
+          llvm-readobj --coff-imports prebuilt/$SLUG-game.exe | grep 'Name:' | sort -u
           ls -la prebuilt
 
       - name: Package
         run: |
-          name="${{ steps.version.outputs.name }}"
+          name="$APP-$VERSION-windows-x86_64"
           p="dist/$name"
           mkdir -p "$p/build" "$p/deps" "$p/licenses"
           git archive HEAD | tar -x -C "$p"
+          [ "$AG" = . ] || git -C "$AG" archive --prefix="$AG/" HEAD | tar -x -C "$p"
           (cd "$p" && rm -rf $TRIM)
-          test -f "$p/recomplauncher.json"            # RecompLauncher reads it at the archive's top, beside affogato-launcher.exe
-          cp affogato-launcher.exe "$p/"
-          cp build/affogato-launcher.exe "$RUNNER_TEMP/sdl3/bin/SDL3.dll" "$RUNNER_TEMP/libusb/bin/libusb-1.0.dll" "$RUNNER_TEMP/renhdrum/renhdrum.dll" "$p/build/"
-          cp tools/agbuild/target/x86_64-pc-windows-gnullvm/release/agbuild.exe "$p/build/"
-          llvm-strip "$p/build/affogato-launcher.exe" "$p/build/SDL3.dll" "$p/build/libusb-1.0.dll" "$p/affogato-launcher.exe"
+          test -f "$p/recomplauncher.json"            # RecompLauncher reads it at the archive's top, beside $SLUG-launcher.exe
+          cp $SLUG-launcher.exe "$p/"
+          cp build/$SLUG-launcher.exe "$RUNNER_TEMP/sdl3/bin/SDL3.dll" "$RUNNER_TEMP/libusb/bin/libusb-1.0.dll" "$RUNNER_TEMP/renhdrum/renhdrum.dll" "$p/build/"
+          cp $AG/tools/agbuild/target/x86_64-pc-windows-gnullvm/release/agbuild.exe "$p/build/"
+          llvm-strip "$p/build/$SLUG-launcher.exe" "$p/build/SDL3.dll" "$p/build/libusb-1.0.dll" "$p/$SLUG-launcher.exe"
           cp -a prebuilt "$p/prebuilt"
           cp -a "$RUNNER_TEMP/llvm-win" "$p/deps/llvm"
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "$p/licenses/SDL3.txt"
           cp "$RUNNER_TEMP/libusb/COPYING" "$p/licenses/libusb-LGPL-2.1.txt"
-          cp runtime/third_party/LICENSE-RenHDrum-MIT.txt "$p/licenses/RenHDrum-MIT.txt"
+          cp "$AG/runtime/third_party/LICENSE-RenHDrum-MIT.txt" "$p/licenses/RenHDrum-MIT.txt"
           cp "$RUNNER_TEMP/glslang/LICENSE.txt" "$p/licenses/glslang.txt"
           cp "$RUNNER_TEMP/spirv-tools/LICENSE" "$p/licenses/SPIRV-Tools.txt"
           cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "$p/licenses/FFmpeg-LGPL-2.1.txt"
@@ -570,50 +585,50 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.version.outputs.name }}
+          name: ${{ env.APP }}-${{ env.VERSION }}-windows-x86_64
           path: |
             dist/*.zip
             dist/*.sha256
 
   # the archive as a player unpacks it, on Windows: the link step on stand-in modules with the bundled clang.exe and
-  # ld.lld.exe and the prebuilt runtime, run until affogato-game.exe has mapped the image
+  # ld.lld.exe and the prebuilt runtime, run until <slug>-game.exe has mapped the image
   windows-test:
     needs: windows
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
-      - name: Version
-        id: version
+      - name: Names (scripts/release-env.sh)
         shell: bash
         run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then v="$GITHUB_REF_NAME"; else v="dev-${GITHUB_SHA::7}"; fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "name=Affogato-$v-windows-x86_64" >> "$GITHUB_OUTPUT"
+          s=scripts/release-env.sh; [ -f affogato/$s ] && s=affogato/$s
+          bash "$s" | tee -a "$GITHUB_ENV"
 
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ steps.version.outputs.name }}
+          name: ${{ env.APP }}-${{ env.VERSION }}-windows-x86_64
           path: dist
 
       - name: Smoke test of the link step
         shell: bash
         run: |
-          name="${{ steps.version.outputs.name }}"
+          name="$APP-$VERSION-windows-x86_64"
           (cd dist && sha256sum -c "$name.zip.sha256" && "$SYSTEMROOT/System32/tar.exe" -xf "$name.zip")
           p="$PWD/dist/$name"
-          mkdir -p "$p/tools/agbuild" && cp -r tools/agbuild/testdata "$p/tools/agbuild/"  # the smoke test's stand-in modules, not shipped
+          mkdir -p "$p/$AG/tools/agbuild" && cp -r $AG/tools/agbuild/testdata "$p/$AG/tools/agbuild/"  # the smoke test's stand-in modules, not shipped
           "$p/build/agbuild.exe" smoke --repo "$p" --prebuilt "$p/prebuilt" --lib "$p/build/SDL3.dll"
 
       - name: Release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          name: ${{ github.event.repository.name }} ${{ steps.version.outputs.version }}
+          name: ${{ github.event.repository.name }} ${{ env.VERSION }}
           files: dist/*.zip
 
   # macOS (experimental, Apple silicon): the launcher, its bundle and the build tool, attached to the release as
-  # Affogato-<tag>-macos-arm64.tar.gz (the name the launcher on a Mac looks for). No prebuilt/ and no deps/llvm: the player's Mac builds the runtime
+  # <name>-<tag>-macos-arm64.tar.gz (the name the launcher on a Mac looks for). No prebuilt/ and no deps/llvm: the player's Mac builds the runtime
   # too, with Apple's Command Line Tools against its own Homebrew libraries (README, "Build (macOS)"; Homebrew's FFmpeg is a
   # GPL build with versioned names, so it is neither shipped nor linked against here for the player).
   macos:
@@ -621,30 +636,31 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
-      - name: Version
-        id: version
+      - name: Names (scripts/release-env.sh)
+        shell: bash
         run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then v="$GITHUB_REF_NAME"; else v="dev-${GITHUB_SHA::7}"; fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "name=Affogato-$v-macos-arm64" >> "$GITHUB_OUTPUT"
+          s=scripts/release-env.sh; [ -f affogato/$s ] && s=affogato/$s
+          bash "$s" | tee -a "$GITHUB_ENV"
 
       - name: Packages
         run: brew install ninja freetype sdl3 molten-vk vulkan-loader vulkan-headers glslang spirv-tools ffmpeg
 
       - name: agbuild
         run: |
-          cargo build --release --locked --manifest-path tools/agbuild/Cargo.toml
-          cargo test --release --locked --manifest-path tools/agbuild/Cargo.toml
+          cargo build --release --locked --manifest-path $AG/tools/agbuild/Cargo.toml
+          cargo test --release --locked --manifest-path $AG/tools/agbuild/Cargo.toml
 
-      # build/affogato-launcher and build/Affogato.app (launcher/macos/make_app.sh)
+      # build/<slug>-launcher and build/<name>.app (launcher/macos/make_app.sh)
       - name: Launcher
         run: |
-          cmake -S launcher -B build/launcher -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DAG_VERSION="${{ steps.version.outputs.version }}"
+          cmake -S "$AG/launcher" -B build/launcher -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DAG_VERSION="$VERSION"
           cmake --build build/launcher
-          otool -L build/affogato-launcher
-          codesign --verify --verbose "build/Affogato.app"
+          otool -L build/$SLUG-launcher
+          codesign --verify --verbose "build/$APP.app"
 
       # RenHDrum (DualSense HD Rumble translation, MIT OR Apache-2.0), loaded at run time when present
       - name: RenHDrum
@@ -656,16 +672,17 @@ jobs:
       # nothing is stripped: that would break the ad hoc signatures, without which Apple silicon starts no program
       - name: Package
         run: |
-          name="${{ steps.version.outputs.name }}"
+          name="$APP-$VERSION-macos-arm64"
           mkdir -p "dist/$name/build" "dist/$name/licenses"
           git archive HEAD | tar -x -C "dist/$name"
+          [ "$AG" = . ] || git -C "$AG" archive --prefix="$AG/" HEAD | tar -x -C "dist/$name"
           (cd "dist/$name" && rm -rf $TRIM)
-          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside affogato-launcher
-          cp build/affogato-launcher tools/agbuild/target/release/agbuild "$RUNNER_TEMP/renhdrum/librenhdrum.dylib" "dist/$name/build/"
-          cp -R "build/Affogato.app" "dist/$name/build/"
+          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside $SLUG-launcher
+          cp build/$SLUG-launcher $AG/tools/agbuild/target/release/agbuild "$RUNNER_TEMP/renhdrum/librenhdrum.dylib" "dist/$name/build/"
+          cp -R "build/$APP.app" "dist/$name/build/"
           cp build/launcher/_deps/rmlui-src/LICENSE.txt "dist/$name/licenses/RmlUi.txt"
-          cp runtime/third_party/LICENSE-RenHDrum-MIT.txt "dist/$name/licenses/RenHDrum-MIT.txt"
-          ln -s build/affogato-launcher "dist/$name/affogato-launcher"
+          cp "$AG/runtime/third_party/LICENSE-RenHDrum-MIT.txt" "dist/$name/licenses/RenHDrum-MIT.txt"
+          ln -s build/$SLUG-launcher "dist/$name/$SLUG-launcher"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -la dist
 
@@ -673,18 +690,18 @@ jobs:
       # clang against Homebrew's libraries, run until the image is mapped
       - name: Smoke test of the link step
         run: |
-          p="$PWD/dist/${{ steps.version.outputs.name }}"
-          mkdir -p "$p/tools/agbuild" && cp -r tools/agbuild/testdata "$p/tools/agbuild/"  # the stand-in modules, not shipped (the archive is already made)
+          p="$PWD/dist/$APP-$VERSION-macos-arm64"
+          mkdir -p "$p/$AG/tools/agbuild" && cp -r $AG/tools/agbuild/testdata "$p/$AG/tools/agbuild/"  # the stand-in modules, not shipped (the archive is already made)
           "$p/build/agbuild" smoke --repo "$p"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.version.outputs.name }}
+          name: ${{ env.APP }}-${{ env.VERSION }}-macos-arm64
           path: dist/*.tar.gz
 
       - name: Release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          name: ${{ github.event.repository.name }} ${{ steps.version.outputs.version }}
+          name: ${{ github.event.repository.name }} ${{ env.VERSION }}
           files: dist/*.tar.gz

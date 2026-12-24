@@ -2,9 +2,8 @@ mod compile;
 mod fake;
 mod fps_census;
 mod freestanding_check;
-// the one game this checkout builds: a project made from this template points this at its own folder (and NAME in it)
-#[path = "../../../games/standin/agbuild/mod.rs"]
-mod game;
+// `mod game`, the one game this project builds: games/<slug>/agbuild/mod.rs, found by ../build.rs
+include!(concat!(env!("OUT_DIR"), "/game.rs"));
 #[cfg(test)]
 mod golden;
 mod layout;
@@ -54,7 +53,20 @@ fn print_all(lines: Result<Vec<String>, String>) {
     }
 }
 
+/// the player's variables under the project's prefix (SB_ROMFS) are read as AG_ROMFS, as runtime/project_env.h does
+fn project_env() {
+    let pre = concat!(env!("PROJECT_ENV"), "_");
+    for (k, v) in std::env::vars_os() {
+        if let Some(n) = k.to_str().and_then(|k| k.strip_prefix(pre)).map(|n| format!("AG_{}", n)) {
+            if std::env::var_os(&n).is_none() {
+                std::env::set_var(n, v);
+            }
+        }
+    }
+}
+
 fn main() {
+    project_env();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // [witchtime] --program N: the tables, compile and link commands work on program N's folders (layout.rs)
     if let Some(i) = args.iter().position(|a| a == "--program") {

@@ -90,7 +90,7 @@ bool file_exists(const std::string& path)
 
 std::vector<std::string> build_command(const std::string& repo, const std::string& command)
 {
-	for (const std::string& exe : {repo + "/build/agbuild" AG_EXE, repo + "/tools/agbuild/target/release/agbuild" AG_EXE})
+	for (const std::string& exe : {repo + "/build/agbuild" AG_EXE, repo + "/" AG_SHARED_DIR "tools/agbuild/target/release/agbuild" AG_EXE})
 		if (is_program(exe))
 			return {exe, command, "--repo", repo};
 	return {};
@@ -123,7 +123,7 @@ Paths Paths::find(int argc, char** argv)
 #endif
 	p.repo = env && env[0] ? env : dirname(dirname(place));
 	p.build = p.repo + "/build";
-	p.ui = p.repo + "/launcher/ui";
+	p.ui = p.repo + "/" AG_UI_DIR;
 	p.config = p.repo + "/config";
 	p.mods = p.repo + "/mods";
 	p.run = p.build + "/run";

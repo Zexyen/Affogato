@@ -1,21 +1,21 @@
 #!/bin/sh
-# Affogato.app (APP_NAME, src/platform.h; the names are also in Info.plist.in) beside the launcher it was built with (launcher/CMakeLists.txt, macOS): Finder and the Dock start a
-# bundle, not a bare program. The program inside is a copy of build/affogato-launcher, which finds the repository from
+# <name>.app beside the launcher it was built with (launcher/CMakeLists.txt, macOS): Finder and the Dock start a
+# bundle, not a bare program. The program inside is a copy of build/<slug>-launcher, which finds the repository from
 # the bundle's place (Paths::find), so the bundle stays in build/; drag it to the Dock, or make an alias of it.
-#     make_app.sh <build/affogato-launcher> <Info.plist> <icon.png> <build/Affogato.app>
+#     make_app.sh <build/<slug>-launcher> <Info.plist> <icon.png> <build/<name>.app>
 set -e
-exe=$1 plist=$2 icon=$3 app=$4
+exe=$1 plist=$2 icon=$3 app=$4 name=$(basename "$1")
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$exe" "$app/Contents/MacOS/affogato-launcher"
+cp "$exe" "$app/Contents/MacOS/$name"
 cp "$plist" "$app/Contents/Info.plist"
-set="$app/Contents/Resources/affogato-launcher.iconset"
+set="$app/Contents/Resources/$name.iconset"
 mkdir -p "$set"
 for s in 16 32 128 256; do
 	sips -z $s $s "$icon" --out "$set/icon_${s}x${s}.png" >/dev/null
 	d=$((s * 2))
 	[ $d -le 256 ] && sips -z $d $d "$icon" --out "$set/icon_${s}x${s}@2x.png" >/dev/null
 done
-iconutil -c icns "$set" -o "$app/Contents/Resources/affogato-launcher.icns"
+iconutil -c icns "$set" -o "$app/Contents/Resources/$name.icns"
 rm -rf "$set"
 codesign --force --sign - "$app" >/dev/null 2>&1 || true    # ad hoc, as the linker signed the program itself

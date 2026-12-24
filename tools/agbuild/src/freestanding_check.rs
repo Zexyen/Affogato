@@ -103,7 +103,7 @@ fn check(repo: &Path, clang: &str, t: Target, args: &[String], tmp: &Path, log: 
         num("--seed", 1),
         num("--jobs", util::default_jobs() as u64).max(1) as usize,
     );
-    let rt = repo.join("runtime");
+    let rt = crate::layout::shared(repo).join("runtime");
     fs::create_dir_all(tmp).map_err(|e| format!("{}: {}", tmp.display(), e))?;
     let (gen, files) = match opt("--gen") {
         Some(g) => {

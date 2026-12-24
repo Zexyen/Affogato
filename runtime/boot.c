@@ -9,6 +9,7 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
+#include "project_env.h"
 #include "plat.h"
 #include "runtime.h"
 #include "hostrt.h"
@@ -285,6 +286,7 @@ static DWORD WINAPI guest_main(LPVOID arg) {
 }
 
 static int b3_main(int argc, char **argv) {
+    project_env();
     g_elf = argc > 1 ? argv[1] : "main.elf";        /* [Recomps#1] path of our main.elf; sdk.elf must sit beside it */
     setvbuf(stdout, NULL, _IONBF, 0);
 #ifdef __APPLE__
@@ -293,17 +295,17 @@ static int b3_main(int argc, char **argv) {
     if (argc <= 1) {    /* started by hand with no path (issues #17, #20): say how it is started instead of "cannot open main.elf" */
         FILE *f = fopen(g_elf, "rb");
         if (!f) {
-            fprintf(stderr, "affogato-game: no main.elf given. Start the game with the launcher (affogato-launcher, its Play button): it passes\n"
+            fprintf(stderr, PROJECT_SLUG "-game: no main.elf given. Start the game with the launcher (" PROJECT_SLUG "-launcher, its Play button): it passes\n"
                             "the path of targets/exefs/main.elf and the game's folders and settings. By hand, as the launcher does, from build/run:\n"
-                            "  AG_ROMFS=<Affogato folder>/targets/romfs ../affogato-game ../../targets/exefs/main.elf\n");
+                            "  AG_ROMFS=<" PROJECT_NAME " folder>/targets/romfs ../" PROJECT_SLUG "-game ../../targets/exefs/main.elf\n");
             return 1;
         }
         fclose(f);
     }
 #ifdef __linux__
-    prctl(PR_SET_NAME, "Affogato");          /* [witchtime] process name (B2recomp's is also game_native); threads made later inherit it */
+    prctl(PR_SET_NAME, PROJECT_NAME);          /* [witchtime] process name (B2recomp's is also game_native); threads made later inherit it */
 #endif
-    SDL_SetAppMetadata("Affogato", NULL, "affogato");   /* [witchtime] window / audio stream / taskbar name; app id witchtime */
+    SDL_SetAppMetadata(PROJECT_NAME, NULL, PROJECT_SLUG);   /* [witchtime] window / audio stream / taskbar name; app id witchtime */
     {   /* pad tools and their self-test (nnpad_sdl.c): no game is started */
         int nnhid_pad_selftest(void), nnpad_tool(int, char **);
         int tool;
@@ -350,6 +352,9 @@ static int b3_main(int argc, char **argv) {
     { void program_switch_take(void); program_switch_take(); }   /* [witchtime] a launch parameter left by the other program (issue 115) */
     register_sdk2_imports();                 /* SDK families (lifted sdk.elf code + offline service answers): fills only; after the C runtime because its self-test needs every handler */
     { void audit_startup(void); audit_startup(); }   /* hostrt.c: fake audit / AG_STRICT (plan\FAKE_AUDIT.md) */
+#ifdef GAME_COMMANDS                         /* project.h: the game's own `<main.elf> --command ...`, without a window: int f(int argc, char **argv), its exit code */
+    if (argc > 2 && !strncmp(argv[2], "--", 2)) { int GAME_COMMANDS(int, char **); return GAME_COMMANDS(argc, argv); }
+#endif
     display_init();
     int seconds = argc > 2 ? atoi(argv[2]) : 0;      /* no number = no time limit (a player's launch); tests pass theirs */
 #ifdef __APPLE__

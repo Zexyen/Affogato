@@ -38,6 +38,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <time.h>
+#include "project.h"
 #include "gfx_options.h"
 #include "game_options.h"               /* the game's: its languages, which rows it has */
 #include "nnpad.h"
@@ -146,7 +147,7 @@ static const Row k_rows[] = {
      {"docked", "handheld"}, {"Docked", "Handheld"}, PG_GRAPHICS},
     {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces direct lighting with ray-traced light, bounce GI and reflections; Hybrid adds RT occlusion, shadows, GI and reflections. Press F6 to cycle live. Applies at the next start.", "AG_RAY_TRACING", "off", A_RESTART, 0,
      {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}, PG_GRAPHICS},
-    {"upscaler", "Upscaling", "TAA and FSR 1: built in and light, for any GPU; FSR 1 works on single frames. FSR 3.1, DLSS, FSR 4 and XeSS (experimental) smooth edges over frames and upscale a scene drawn smaller. DLAA / DLSS (Windows, Linux), FSR 4 and XeSS (Windows) need their vendor's files beside affogato-launcher (see the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "AG_UPSCALER", "off", A_SCALE, 0,
+    {"upscaler", "Upscaling", "TAA and FSR 1: built in and light, for any GPU; FSR 1 works on single frames. FSR 3.1, DLSS, FSR 4 and XeSS (experimental) smooth edges over frames and upscale a scene drawn smaller. DLAA / DLSS (Windows, Linux), FSR 4 and XeSS (Windows) need their vendor's files beside " PROJECT_SLUG "-launcher (see the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "AG_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
       "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",
       "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance",
@@ -157,9 +158,9 @@ static const Row k_rows[] = {
       "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance"}, PG_GRAPHICS},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
     {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 1, FSR 3, DLSS, FSR 4, XeSS or TAA alike). Needs Upscaling on. High values can show bright outlines and more noise.", "AG_SHARPNESS", "0", A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
-    {"frame_generation", "Frame generation", "Experimental. Doubles the on-screen frame rate (needs 2x display refresh, e.g. 60 Hz for 30 fps / 120 Hz for 60 fps, or vsync off). Motion Warp is built in (all platforms, any upscaler, 0 added latency). FSR and DLSS (Windows) need a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and their DLLs beside affogato-launcher.exe.", "AG_FRAMEGEN", "off", A_LIVE, 0,
+    {"frame_generation", "Frame generation", "Experimental. Doubles the on-screen frame rate (needs 2x display refresh, e.g. 60 Hz for 30 fps / 120 Hz for 60 fps, or vsync off). Motion Warp is built in (all platforms, any upscaler, 0 added latency). FSR and DLSS (Windows) need a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and their DLLs beside " PROJECT_SLUG "-launcher.exe.", "AG_FRAMEGEN", "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fg.c) */
-    {"frame_generator", "Frame generation: type", "Motion Warp: built-in lightweight extrapolation (works on all GPUs/platforms with any upscaler, including FSR 1 and Off, no extra files). FSR / DLSS (Windows): vendor DLLs beside affogato-launcher.exe (Get FSR 4 and Get DLSS in the launcher's Upscaling settings).", NULL, "fsr", A_LIVE, 0,
+    {"frame_generator", "Frame generation: type", "Motion Warp: built-in lightweight extrapolation (works on all GPUs/platforms with any upscaler, including FSR 1 and Off, no extra files). FSR / DLSS (Windows): vendor DLLs beside " PROJECT_SLUG "-launcher.exe (Get FSR 4 and Get DLSS in the launcher's Upscaling settings).", NULL, "fsr", A_LIVE, 0,
      {"fsr", "dlss", "warp"}, {"FSR", "DLSS", "Motion Warp"}, PG_GRAPHICS},
     {"frame_generation_hud", "Frame generation: HUD", "On: the generator also gets each frame without the HUD, so health bars and prompts stay sharp on generated pictures. Off: the finished frame only (the HUD can smear). Try Off if the HUD flickers.", "AG_FG_HUD", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
@@ -217,7 +218,7 @@ static const Row k_rows[] = {
      {"stereo", "surround"}, {"Stereo", "Surround (5.1)"}, PG_GENERAL},
     {"volume", "Volume", "The game's loudness. 100 % is the game's own level; above it the loudest passages can distort.", NULL, "100", A_LIVE, 0,
      {"0", "25", "50", "75", "100", "125", "150", "175", "200"}, {"Muted", "25 %", "50 %", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %"}, PG_GENERAL},
-    /* ---- Multiplayer: there with the game's GAME_MULTIPLAYER (games/<slug>/runtime/mp_game.h) ---- */
+    /* ---- Multiplayer: there with the game's GAME_MULTIPLAYER (games/<slug>/runtime/project.h) ---- */
     {"mp_status", "Status", "What the connection does now. Rooms are made and joined in the game itself: open its " GAME_MP_WHERE ".", NULL, "", A_MP_STATUS, 0,
      {"status"}, {""}, PG_MP},
     {"multiplayer", "Play over", "The game's " GAME_MP_WHERE " with other players. Steam: rooms are Steam lobbies, no port forwarding; Steam must be running. LAN: this network. Off: nobody is nearby.", "AG_MULTIPLAYER", "off", A_MP_LIVE, 0,
@@ -242,7 +243,7 @@ static const Row k_rows[] = {
      {"quit"}, {"Quit"}, PG_ALL},      /* issues 212, 277: a pad-only player in fullscreen had no way out */
 
     /* ---- PG_KB: Keyboard & Mouse remapping ---- */
-    {"mouse_camera", "Mouse camera", "The mouse turns the camera once you click the game window. Right stick: as a stick, with its dead zone and top speed.", NULL, "on", A_MCAM, 0,
+    {"mouse_camera", "Mouse camera", "The mouse turns the camera once you click the game window. Right stick: as a stick, with its dead zone and top speed.", NULL, GAME_MOUSE_CAMERA_DEFAULT, A_MCAM, 0,
      {"off", "stick", "on"}, {"Off", "Right stick", "On"}, PG_KB},
     {"mouse_sensitivity", "Mouse sensitivity", "How far the mouse turns the camera. 1.0 \xC3\x97: about 0.06 degrees a count.", NULL, "1.0", A_MSENS, 0,
      {"0.4", "0.6", "0.8", "1.0", "1.25", "1.5", "2.0", "3.0"}, {"0.4 \xC3\x97", "0.6 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.25 \xC3\x97", "1.5 \xC3\x97", "2.0 \xC3\x97", "3.0 \xC3\x97"}, PG_KB},
@@ -511,28 +512,6 @@ static void layer_blend(int x, int y, float b, float g, float r, float a) {
 static unsigned g_drawn_ver = ~0u, g_gen;
 static int g_row_y[NROW], g_row_h, g_row_x0[NROW], g_row_x1[NROW], g_val_x0[NROW], g_val_x1[NROW], g_close_r[4], g_sb_r[4];      /* sb_r: the scrollbar's click zone (w 0: none) */
 typedef struct { uint8_t b, g, r; } Rgb;                   /* BGRA byte order */
-static const Rgb C_BG       = {26, 20, 18};                /* #12141a */
-static const Rgb C_BG_LO    = {22, 16, 14};                /* #0e1016 */
-static const Rgb C_PANEL    = {36, 28, 24};                /* #181c24 */
-static const Rgb C_PANEL_LO = {30, 23, 20};                /* #14171e */
-static const Rgb C_ROW_SEL  = {58, 43, 37};                /* #252b3a */
-static const Rgb C_ROW_CAP  = {66, 38, 92};                /* warm capture highlight */
-static const Rgb C_BORDER   = {64, 49, 42};                /* #2a3140 */
-static const Rgb C_DIVIDER  = {55, 42, 36};                /* #242a37 */
-static const Rgb C_TRACK    = {27, 20, 17};                /* #11141b */
-static const Rgb C_TEXT     = {248, 243, 240};             /* #f0f3f8 */
-static const Rgb C_MUTED    = {169, 150, 140};             /* #8c96a9 */
-static const Rgb C_ACCENT   = {78, 154, 217};              /* #d99a4e */
-static const Rgb C_ACCENT_HI= {107, 176, 230};             /* #e6b06b */
-static const Rgb C_WHITE    = {255, 255, 255};
-static const Rgb C_RED      = {96, 82, 224};               /* #e05260 */
-static const Rgb C_BAND     = {32, 23, 20};                /* #141720 */
-static const Rgb C_FOOT     = {24, 18, 16};                /* #101218 */
-
-static int fonts_init(void) {
-    return stbtt_InitFont(&g_f_ui, k_font_ui, stbtt_GetFontOffsetForIndex(k_font_ui, 0)) &&
-           stbtt_InitFont(&g_f_uib, k_font_uib, stbtt_GetFontOffsetForIndex(k_font_uib, 0));
-}
 static void put(int x, int y, Rgb c, float a) {
     if (x < 0 || y < 0 || x >= g_pw || y >= g_ph || a <= 0) return;
     if (g_to) { if (a > 1) a = 1; layer_blend(x, y, c.b * a, c.g * a, c.r * a, a); return; }
@@ -640,6 +619,128 @@ static int wrap(const stbtt_fontinfo *f, char lines[][160], int maxl, const char
     }
     return n;
 }
+static void alloc_panel(int pw, int ph) {
+    if (pw * ph != g_pw * g_ph) { free(g_px); g_px = malloc((size_t)pw * ph * 4); }
+    g_pw = pw; g_ph = ph;
+}
+static float scale_of(int W, int H) { float s = (float)W / 1280.0f < (float)H / 720.0f ? (float)W / 1280.0f : (float)H / 720.0f; return s < 0.45f ? 0.45f : s; }
+static struct { int on, pct, eta, reading; long long done, total; char info[96]; } g_prep;
+static uint8_t *g_bg; static int g_bg_w, g_bg_h;
+/* The panel's look: the shared one below, or the game's (game_panel.h in its folder, which replaces all of this: the colours by
+ * role, the PANEL_* sizes and fonts, and the functions panel_ground, panel_sel, panel_row, panel_foot and draw_prep). */
+#if __has_include("game_panel.h")
+#include "game_panel.h"
+#else
+static const Rgb C_BG       = {26, 20, 18};                /* #12141a */
+static const Rgb C_BG_LO    = {22, 16, 14};                /* #0e1016 */
+static const Rgb C_PANEL    = {36, 28, 24};                /* #181c24 */
+static const Rgb C_PANEL_LO = {30, 23, 20};                /* #14171e */
+static const Rgb C_ROW_SEL  = {58, 43, 37};                /* #252b3a */
+static const Rgb C_ROW_CAP  = {66, 38, 92};                /* warm capture highlight */
+static const Rgb C_BORDER   = {64, 49, 42};                /* #2a3140 */
+static const Rgb C_DIVIDER  = {55, 42, 36};                /* #242a37 */
+static const Rgb C_TRACK    = {27, 20, 17};                /* #11141b */
+static const Rgb C_TEXT     = {248, 243, 240};             /* #f0f3f8 */
+static const Rgb C_MUTED    = {169, 150, 140};             /* #8c96a9 */
+static const Rgb C_ACCENT   = {78, 154, 217};              /* #d99a4e */
+static const Rgb C_ACCENT_HI= {107, 176, 230};             /* #e6b06b */
+static const Rgb C_WHITE    = {255, 255, 255};
+static const Rgb C_RED      = {96, 82, 224};               /* #e05260 */
+static const Rgb C_BAND     = {32, 23, 20};                /* #141720 */
+static const Rgb C_FOOT     = {24, 18, 16};                /* #101218 */
+/* the roles that are one of the colours above in this look */
+#define C_TAB_ON    C_WHITE                                /* the tab shown */
+#define C_SEL_TEXT  C_WHITE                                /* on the chosen row (panel_sel): its label and arrows, its value, an empty key */
+#define C_SEL_VALUE C_ACCENT_HI
+#define C_SEL_MUTED C_MUTED
+#define C_SEL_KEY2  C_ACCENT                               /* the key of the chosen row that Enter does not act on; the line under the other one */
+#define C_SEL_LINE  C_ACCENT
+#define C_SEL_LINE_CAP C_RED
+#define C_NOTE      C_ACCENT_HI                            /* the status line */
+#define PANEL_LEFT 34                                      /* the rows' distance from the panel's edge, a label's from its row's */
+#define PANEL_LABEL_X 16
+#define PANEL_HEAD (&g_f_uib)                              /* the title's and the tabs' font */
+#define PANEL_LABEL(sel) ((sel) ? &g_f_uib : &g_f_ui)
+#define PANEL_ROWS_SLIDE 0                                 /* 1: the rows come in one after the other as the panel opens */
+static int panel_fonts(void) { return 1; }
+static void panel_ground(int W, int H, float s, float edge) {
+    int ex = (int)edge, bw = (int)(3 * s) < 2 ? 2 : (int)(3 * s);
+    for (int y = 0; y < H; y++) rect(0, y, ex, 1, mix(C_BG, C_BG_LO, (float)y / H), 1);
+    for (int y = 0; y < H; y++) rect(ex, y, W - ex, 1, mix(C_PANEL, C_PANEL_LO, (float)y / H), 1);
+    rect(ex, 0, bw, H, C_ACCENT, 0.9f);
+    rect(ex + bw, 0, 1, H, C_BORDER, 1);
+}
+static void panel_sel(float left, float y, float width, float rowh, float s, int cap, int row) {      /* under the chosen row; cap: it waits for a key */
+    (void)row;
+    rrect(left, y + 2 * s, width, rowh - 4 * s, 6 * s, cap ? C_ROW_CAP : C_ROW_SEL, 1);
+    rrect(left, y + 6 * s, 4 * s, rowh - 12 * s, 2 * s, cap ? C_RED : C_ACCENT, 1);
+}
+static void panel_row(float left, float y, float width, float rowh, float s) {      /* under the other rows */
+    (void)s;
+    rect((int)left, (int)y + (int)rowh - 1, (int)width, 1, C_DIVIDER, 0.85f);
+}
+static void panel_foot(int ex, int W, int H, float band_y, float s) {      /* under the help text and the button hints */
+    rect(ex, (int)band_y, W - ex, (int)(54 * s), C_BAND, 1);
+    rect(ex, (int)band_y, W - ex, 1, C_BORDER, 1);
+    rect(ex, (int)(H - 64 * s), W - ex, (int)(64 * s), C_FOOT, 1);
+    rect(ex, (int)(H - 64 * s), W - ex, 1, C_DIVIDER, 1);
+}
+/* The first-start screen (nvn_vk_draw.c prep_first_hold): holds the first frame while shaders are prepared */
+static void draw_prep(int W, int H) {
+    float s = scale_of(W, H);
+    alloc_panel(W, H);
+    if (!g_px) return;
+    g_rect[0] = 0; g_rect[1] = 0; g_rect[2] = W; g_rect[3] = H;
+    if (g_bg && (g_bg_w != W || g_bg_h != H)) { free(g_bg); g_bg = NULL; }
+    if (!g_bg) {
+        for (int y = 0; y < H; y++) rect(0, y, W, 1, mix(C_BG, C_BG_LO, (float)y / H), 1);
+        soft_disc(W * 0.78f, H * 0.24f, H * 0.75f, C_ACCENT, 0.12f);
+
+        float lx = 72 * s;
+        int pb = (int)(56 * s);
+        float x = text(&g_f_uib, lx, pb, PROJECT_NAME, 15 * s, C_ACCENT, 2 * s) + 12 * s;
+        x = text(&g_f_ui, x, pb, "/", 15 * s, C_MUTED, 0) + 12 * s;
+        text(&g_f_uib, x, pb, "FIRST START", 15 * s, C_TEXT, 1.5f * s);
+        rect((int)lx, (int)(74 * s), (int)(W - 2 * lx), 1, C_BORDER, 0.9f);
+
+        float ttl = 48 * s;
+        text(&g_f_uib, lx, (int)(168 * s + ttl * 0.8f), "Preparing shaders", ttl, C_TEXT, 0.5f * s);
+        rrect(lx, 168 * s + ttl * 1.15f, 88 * s, 3 * s, 1.5f * s, C_ACCENT, 1);
+        text(&g_f_ui, lx, (int)(548 * s), "First start only  \xC2\xB7  Closing the window preserves progress", 15 * s, C_MUTED, 0.4f * s);
+
+        rect(0, (int)(H - 64 * s), W, (int)(64 * s), C_FOOT, 1);
+        rect(0, (int)(H - 64 * s), W, 1, C_DIVIDER, 1);
+        text(&g_f_ui, lx, (int)(H - 26 * s), g_prep.info, 14 * s, C_MUTED, 0.4f * s);
+
+        g_bg = malloc((size_t)W * H * 4); g_bg_w = W; g_bg_h = H;
+        if (g_bg) memcpy(g_bg, g_px, (size_t)W * H * 4);
+    } else memcpy(g_px, g_bg, (size_t)W * H * 4);
+
+    char t[64];
+    float lx = 72 * s, big = 76 * s;
+    int pb = (int)(380 * s + big * 0.78f);
+    snprintf(t, sizeof t, "%d", g_prep.pct);
+    float x = text(&g_f_uib, lx, pb, t, big, C_WHITE, 0);
+    x = text(&g_f_uib, x + 4 * s, pb, "%", 32 * s, C_ACCENT, 0) + 22 * s;
+    if (g_prep.reading) snprintf(t, sizeof t, "Reading game shader data");
+    else snprintf(t, sizeof t, "%lld of about %lld stages", g_prep.done, g_prep.total);
+    text(&g_f_ui, x, pb - (int)(26 * s), t, 18 * s, C_TEXT, 0.4f * s);
+    if (g_prep.eta >= 0) snprintf(t, sizeof t, "About %d:%02d remaining", g_prep.eta / 60, g_prep.eta % 60);
+    else snprintf(t, sizeof t, "Estimating time remaining");
+    text(&g_f_ui, x, pb, t, 16 * s, C_MUTED, 0.4f * s);
+
+    float bar_w = (float)W - 2 * lx;
+    if (bar_w > 720 * s) bar_w = 720 * s;
+    rrect(lx, 496 * s, bar_w, 12 * s, 6 * s, C_TRACK, 1);
+    rrect(lx, 496 * s, bar_w, 12 * s, 6 * s, C_BORDER, 0.4f);
+    float f = g_prep.pct / 100.0f;
+    if (f > 0.005f) rrect(lx, 496 * s, bar_w * (f > 1 ? 1 : f), 12 * s, 6 * s, C_ACCENT, 1);
+}
+#endif
+static int fonts_init(void) {
+    return stbtt_InitFont(&g_f_ui, k_font_ui, stbtt_GetFontOffsetForIndex(k_font_ui, 0)) &&
+           stbtt_InitFont(&g_f_uib, k_font_uib, stbtt_GetFontOffsetForIndex(k_font_uib, 0)) && panel_fonts();
+}
 static const char *pad_name(int b) {                       /* the button on a pad of the family in use: by position, its Pro name's place */
     static const char *const sw[16] = {"A", "B", "X", "Y", "L3", "R3", "L", "R", "ZL", "ZR", "Plus", "Minus", "D-Left", "D-Up", "D-Right", "D-Down"};
     static const char *const face[2][2][4] = {{{"Circle", "Cross", "Triangle", "Square"}, {"Cross", "Circle", "Square", "Triangle"}}, {{"B", "A", "Y", "X"}, {"A", "B", "X", "Y"}}};
@@ -654,7 +755,7 @@ static const char *pad_name(int b) {                       /* the button on a pa
 }
 static const char *row_label(int i) {
     const char *n = k_rows[i].apply == A_MOD ? mod_switch_mod_name(k_rows[i].slot) : "";
-    return n && *n ? n : k_rows[i].label;
+    return n && *n ? n : game_row_text(k_rows[i].key, 0, k_rows[i].label);
 }
 static const char *val_name(int i) {
     static char buf[64];
@@ -733,14 +834,9 @@ static float hint_btn(float x, int base, float px, int b, const char *what, Rgb 
     if (draw) text(&g_f_ui, x + gw + px * 0.4f, base, what, px, text_c, 0);
     return gw + px * 0.4f + text_w(&g_f_ui, what, px, 0);
 }
-static void alloc_panel(int pw, int ph) {
-    if (pw * ph != g_pw * g_ph) { free(g_px); g_px = malloc((size_t)pw * ph * 4); }
-    g_pw = pw; g_ph = ph;
-}
 static void draw_panel_words(int W, int H, float s);
 static uint8_t *g_pbg; static int g_pbg_w, g_pbg_h; static unsigned g_pbg_ver = ~0u;
 static Layer g_words;
-static float scale_of(int W, int H) { float s = (float)W / 1280.0f < (float)H / 720.0f ? (float)W / 1280.0f : (float)H / 720.0f; return s < 0.45f ? 0.45f : s; }
 /* straight vertical left edge of the settings drawer */
 static float drawer_edge(int W, float s) {
     float dw = 640 * s;
@@ -759,11 +855,7 @@ static void draw_panel(int W, int H) {
         memcpy(g_px, g_pbg, (size_t)W * H * 4);
     } else {
         if (!g_pbg) {
-            int ex = (int)edge, bw = (int)(3 * s) < 2 ? 2 : (int)(3 * s);
-            for (int y = 0; y < H; y++) rect(0, y, ex, 1, mix(C_BG, C_BG_LO, (float)y / H), 1);
-            for (int y = 0; y < H; y++) rect(ex, y, W - ex, 1, mix(C_PANEL, C_PANEL_LO, (float)y / H), 1);
-            rect(ex, 0, bw, H, C_ACCENT, 0.9f);
-            rect(ex + bw, 0, 1, H, C_BORDER, 1);
+            panel_ground(W, H, s, edge);
             g_pbg = malloc((size_t)W * H * 4); g_pbg_w = W; g_pbg_h = H;
             if (g_pbg) memcpy(g_pbg, g_px, (size_t)W * H * 4);
         } else memcpy(g_px, g_pbg, (size_t)W * H * 4);
@@ -781,15 +873,14 @@ static void draw_panel_words(int W, int H, float s) {
     ensure_visible();
     int vis = total <= PCM_MAX_VIS ? total : PCM_MAX_VIS;
     float edge = drawer_edge(W, s);
-    float pad_x = 34 * s;
-    float left = edge + pad_x;
-    float width = (float)W - left - pad_x;
+    float left = edge + PANEL_LEFT * s;
+    float width = (float)W - left - 34 * s;
     if (width < 260 * s) width = 260 * s;
 
     int ty = (int)(30 * s);
     float ttl = 28 * s;
     const char *title = g_page == PG_KB ? "Keyboard & Mouse" : g_page == PG_PAD ? "Controller Buttons" : "PC Settings";
-    text(&g_f_uib, left, ty + (int)(ttl * 0.8f), title, ttl, C_TEXT, 0.4f * s);
+    text(PANEL_HEAD, left, ty + (int)(ttl * 0.8f), title, ttl, C_TEXT, 0.4f * s);
     if (g_page >= PG_TABS) rrect(left, ty + ttl * 1.05f, 64 * s, 3 * s, 1.5f * s, C_ACCENT, 1);
     char sub[128] = "";
     if (g_page < PG_TABS) {                                /* the tabs, the one shown underlined */
@@ -799,8 +890,8 @@ static void draw_panel_words(int W, int H, float s) {
         for (int t = 0; t < PG_TABS; t++) {
             g_tab_x[t][0] = g_tab_x[t][1] = 0;
             if (!tab_on(t)) continue;
-            float w = text_w(&g_f_uib, k_tabs[t], px, 0.3f * s);
-            text(&g_f_uib, x, tb, k_tabs[t], px, t == g_page ? C_WHITE : C_MUTED, 0.3f * s);
+            float w = text_w(PANEL_HEAD, k_tabs[t], px, 0.3f * s);
+            text(PANEL_HEAD, x, tb, k_tabs[t], px, t == g_page ? C_TAB_ON : C_MUTED, 0.3f * s);
             if (t == g_page) rrect(x, tb + 6 * s, w, 3 * s, 1.5f * s, C_ACCENT, 1);
             g_tab_x[t][0] = (int)(x - 12 * s); g_tab_x[t][1] = (int)(x + w + 12 * s);
             x += w + 28 * s;
@@ -826,17 +917,13 @@ static void draw_panel_words(int W, int H, float s) {
         float vx1 = left + width - 16 * s, vx0 = vx1 - vspan;
         g_val_x0[i] = (int)vx0; g_val_x1[i] = (int)vx1;
         int sel = i == g_sel, cap = i == g_cap, base = y + (int)(rowh * 0.66f);
-        if (sel) {
-            rrect(left, (float)y + 2 * s, width, rowh - 4 * s, 6 * s, cap ? C_ROW_CAP : C_ROW_SEL, 1);
-            rrect(left, (float)y + 6 * s, 4 * s, rowh - 12 * s, 2 * s, cap ? C_RED : C_ACCENT, 1);
-        } else {
-            rect((int)left, y + (int)rowh - 1, (int)width, 1, C_DIVIDER, 0.85f);
-        }
-        Rgb tc = g_lock_why[i] ? C_MUTED : sel ? C_WHITE : C_TEXT;
-        const stbtt_fontinfo *lf = sel ? &g_f_uib : &g_f_ui;
+        if (sel) panel_sel(left, (float)y, width, rowh, s, cap, i);
+        else panel_row(left, (float)y, width, rowh, s);
+        Rgb tc = g_lock_why[i] ? sel ? C_SEL_MUTED : C_MUTED : sel ? C_SEL_TEXT : C_TEXT;
+        const stbtt_fontinfo *lf = PANEL_LABEL(sel);
         const char *lab = row_label(i);
         char cut[64];
-        float lw = vx0 - 16 * s - (left + 16 * s);
+        float lw = vx0 - 16 * s - (left + PANEL_LABEL_X * s);
         if (r->apply == A_MOD && text_w(lf, lab, rpx, 0.2f * s) > lw) {      /* a long mod folder name: cut with an ellipsis before the value */
             size_t n = strlen(lab) < sizeof cut - 4 ? strlen(lab) : sizeof cut - 4;
             for (;; n--) {
@@ -846,7 +933,7 @@ static void draw_panel_words(int W, int H, float s) {
             }
             lab = cut;
         }
-        text(lf, left + 16 * s, base, lab, rpx, tc, 0.2f * s);
+        text(lf, left + PANEL_LABEL_X * s, base, lab, rpx, tc, 0.2f * s);
         if (r->apply == A_KB_BIND) {                       /* the two keys side by side, the one Enter and Del act on underlined */
             int p = nnpad_kb_vk(r->slot);
             for (int c = 0; c < 2; c++) {
@@ -854,8 +941,8 @@ static void draw_panel_words(int W, int H, float s) {
                 if (on && cap) snprintf(kn, sizeof kn, "Press..."); else if (vk || (!p && !c)) nnpad_vk_label(vk, kn, sizeof kn); else snprintf(kn, sizeof kn, "\xC2\xB7");
                 float cw = vspan / 2, cx = vx0 + cw * (c + 0.5f), kpx = vpx, w = text_w(&g_f_uib, kn, kpx, 0);
                 if (w > cw - 10 * s) { kpx *= (cw - 10 * s) / w; w = cw - 10 * s; }
-                text(&g_f_uib, cx - w / 2, base, kn, kpx, on && cap ? C_WHITE : !vk ? C_MUTED : on ? C_ACCENT_HI : C_ACCENT, 0);
-                if (on) rrect(cx - cw / 2 + 5 * s, y + rowh - 7 * s, cw - 10 * s, 2 * s, s, cap ? C_RED : C_ACCENT, 1);
+                text(&g_f_uib, cx - w / 2, base, kn, kpx, on && cap ? C_SEL_TEXT : !vk ? sel ? C_SEL_MUTED : C_MUTED : on ? C_SEL_VALUE : sel ? C_SEL_KEY2 : C_ACCENT, 0);
+                if (on) rrect(cx - cw / 2 + 5 * s, y + rowh - 7 * s, cw - 10 * s, 2 * s, s, cap ? C_SEL_LINE_CAP : C_SEL_LINE, 1);
             }
             y += (int)rowh;
             continue;
@@ -864,13 +951,13 @@ static void draw_panel_words(int W, int H, float s) {
         float vw = text_w(&g_f_uib, v, vpx, 0);
         float dvpx = vpx;
         if (vw > vspan - 24 * s && vw > 1) { dvpx = vpx * (vspan - 24 * s) / vw; vw = text_w(&g_f_uib, v, dvpx, 0); }
-        Rgb vc = g_lock_why[i] ? C_MUTED : cap ? C_WHITE : (!strcmp(v, "Unbound") ? C_MUTED : sel ? C_ACCENT_HI : C_ACCENT);
+        Rgb vc = g_lock_why[i] || !strcmp(v, "Unbound") ? sel ? C_SEL_MUTED : C_MUTED : cap ? C_SEL_TEXT : sel ? C_SEL_VALUE : C_ACCENT;
         text(&g_f_uib, (vx0 + vx1) / 2 - vw / 2, base, v, dvpx, vc, 0);
         int arrows = !g_lock_why[i] && !cap && r->apply != A_PAGE_KB && r->apply != A_PAGE_PAD &&
                      r->apply != A_QUIT && r->apply != A_KB_RESET && r->apply != A_PAD_RESET && r->apply < A_MP_STATUS;
         if (arrows) {
-            text_a(&g_f_ui, vx0, base, "\xE2\x80\xB9", vpx * 1.2f, sel ? C_WHITE : C_MUTED, 0, sel ? 1 : 0.7f);
-            text_a(&g_f_ui, vx1 - text_w(&g_f_ui, "\xE2\x80\xBA", vpx * 1.2f, 0), base, "\xE2\x80\xBA", vpx * 1.2f, sel ? C_WHITE : C_MUTED, 0, sel ? 1 : 0.7f);
+            text_a(&g_f_ui, vx0, base, "\xE2\x80\xB9", vpx * 1.2f, sel ? C_SEL_TEXT : C_MUTED, 0, sel ? 1 : 0.7f);
+            text_a(&g_f_ui, vx1 - text_w(&g_f_ui, "\xE2\x80\xBA", vpx * 1.2f, 0), base, "\xE2\x80\xBA", vpx * 1.2f, sel ? C_SEL_TEXT : C_MUTED, 0, sel ? 1 : 0.7f);
         }
         if (row_restart(i)) disc(vx0 - 12 * s, base - rpx * 0.3f, 4.5f * s, C_RED, 0);
         y += (int)rowh;
@@ -886,13 +973,13 @@ static void draw_panel_words(int W, int H, float s) {
     }
     char st_txt[160] = "";
     Rgb sc = C_MUTED; int dot = 0;
-    if (g_cap >= 0) { snprintf(st_txt, sizeof st_txt, "Waiting for input... (Esc cancels)"); sc = C_ACCENT_HI; }
-    else if (g_status[0]) { snprintf(st_txt, sizeof st_txt, "%s", g_status); sc = C_ACCENT_HI; }
+    if (g_cap >= 0) { snprintf(st_txt, sizeof st_txt, "Waiting for input... (Esc cancels)"); sc = C_NOTE; }
+    else if (g_status[0]) { snprintf(st_txt, sizeof st_txt, "%s", g_status); sc = C_NOTE; }
     else if (g_lock_why[g_sel] == 1) { snprintf(st_txt, sizeof st_txt, "Set by environment variable %s", k_rows[g_sel].env); }
     else if (g_lock_why[g_sel] == 3) { snprintf(st_txt, sizeof st_txt, "Borderless and fullscreen use the monitor's size"); }
     else if (g_lock_why[g_sel] == 4) { snprintf(st_txt, sizeof st_txt, "Only with an Aspect ratio other than 16:9"); }
     else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "Saved; applies %s", k_rows[g_sel].apply == A_SCALE || k_rows[g_sel].apply == A_GFX_PRESET ? "when this panel closes" : "at the next start"); sc = C_TEXT; dot = 1; }
-    else if (g_cur[g_sel] != g_start[g_sel]) { snprintf(st_txt, sizeof st_txt, "Applied and saved"); sc = C_ACCENT_HI; }
+    else if (g_cur[g_sel] != g_start[g_sel]) { snprintf(st_txt, sizeof st_txt, "Applied and saved"); sc = C_NOTE; }
     if (st_txt[0]) {
         float px = 14 * s, w = text_w(&g_f_ui, st_txt, px, 0.2f * s);
         int sb = (int)(band_y - 10 * s);
@@ -901,14 +988,11 @@ static void draw_panel_words(int W, int H, float s) {
     }
 
     int ex = (int)edge;
-    rect(ex, (int)band_y, W - ex, (int)(54 * s), C_BAND, 1);
-    rect(ex, (int)band_y, W - ex, 1, C_BORDER, 1);
-    rect(ex, (int)(H - 64 * s), W - ex, (int)(64 * s), C_FOOT, 1);
-    rect(ex, (int)(H - 64 * s), W - ex, 1, C_DIVIDER, 1);
+    panel_foot(ex, W, H, band_y, s);
 
     const char *help = g_cap >= 0
         ? (k_rows[g_cap].apply == A_KB_BIND ? "Press any key or mouse button to bind it. Press Esc to cancel." : "Press any controller button to bind it. Press Esc to cancel.")
-        : k_rows[g_sel].help;
+        : game_row_text(k_rows[g_sel].key, 1, k_rows[g_sel].help);
     float hpx = 15 * s, hw = text_w(&g_f_ui, help, hpx, 0.2f * s);
     if (hw <= width) {
         text(&g_f_ui, left, (int)(band_y + 27 * s + hpx * 0.35f), help, hpx, C_TEXT, 0.2f * s);
@@ -941,59 +1025,6 @@ static void draw_panel_words(int W, int H, float s) {
 }
 
 
-/* The first-start screen (nvn_vk_draw.c prep_first_hold): holds the first frame while shaders are prepared */
-static struct { int on, pct, eta, reading; long long done, total; char info[96]; } g_prep;
-static uint8_t *g_bg; static int g_bg_w, g_bg_h;
-static void draw_prep(int W, int H) {
-    float s = scale_of(W, H);
-    alloc_panel(W, H);
-    if (!g_px) return;
-    g_rect[0] = 0; g_rect[1] = 0; g_rect[2] = W; g_rect[3] = H;
-    if (g_bg && (g_bg_w != W || g_bg_h != H)) { free(g_bg); g_bg = NULL; }
-    if (!g_bg) {
-        for (int y = 0; y < H; y++) rect(0, y, W, 1, mix(C_BG, C_BG_LO, (float)y / H), 1);
-        soft_disc(W * 0.78f, H * 0.24f, H * 0.75f, C_ACCENT, 0.12f);
-
-        float lx = 72 * s;
-        int pb = (int)(56 * s);
-        float x = text(&g_f_uib, lx, pb, "AFFOGATO", 15 * s, C_ACCENT, 2 * s) + 12 * s;
-        x = text(&g_f_ui, x, pb, "/", 15 * s, C_MUTED, 0) + 12 * s;
-        text(&g_f_uib, x, pb, "FIRST START", 15 * s, C_TEXT, 1.5f * s);
-        rect((int)lx, (int)(74 * s), (int)(W - 2 * lx), 1, C_BORDER, 0.9f);
-
-        float ttl = 48 * s;
-        text(&g_f_uib, lx, (int)(168 * s + ttl * 0.8f), "Preparing shaders", ttl, C_TEXT, 0.5f * s);
-        rrect(lx, 168 * s + ttl * 1.15f, 88 * s, 3 * s, 1.5f * s, C_ACCENT, 1);
-        text(&g_f_ui, lx, (int)(548 * s), "First start only  \xC2\xB7  Closing the window preserves progress", 15 * s, C_MUTED, 0.4f * s);
-
-        rect(0, (int)(H - 64 * s), W, (int)(64 * s), C_FOOT, 1);
-        rect(0, (int)(H - 64 * s), W, 1, C_DIVIDER, 1);
-        text(&g_f_ui, lx, (int)(H - 26 * s), g_prep.info, 14 * s, C_MUTED, 0.4f * s);
-
-        g_bg = malloc((size_t)W * H * 4); g_bg_w = W; g_bg_h = H;
-        if (g_bg) memcpy(g_bg, g_px, (size_t)W * H * 4);
-    } else memcpy(g_px, g_bg, (size_t)W * H * 4);
-
-    char t[64];
-    float lx = 72 * s, big = 76 * s;
-    int pb = (int)(380 * s + big * 0.78f);
-    snprintf(t, sizeof t, "%d", g_prep.pct);
-    float x = text(&g_f_uib, lx, pb, t, big, C_WHITE, 0);
-    x = text(&g_f_uib, x + 4 * s, pb, "%", 32 * s, C_ACCENT, 0) + 22 * s;
-    if (g_prep.reading) snprintf(t, sizeof t, "Reading game shader data");
-    else snprintf(t, sizeof t, "%lld of about %lld stages", g_prep.done, g_prep.total);
-    text(&g_f_ui, x, pb - (int)(26 * s), t, 18 * s, C_TEXT, 0.4f * s);
-    if (g_prep.eta >= 0) snprintf(t, sizeof t, "About %d:%02d remaining", g_prep.eta / 60, g_prep.eta % 60);
-    else snprintf(t, sizeof t, "Estimating time remaining");
-    text(&g_f_ui, x, pb, t, 16 * s, C_MUTED, 0.4f * s);
-
-    float bar_w = (float)W - 2 * lx;
-    if (bar_w > 720 * s) bar_w = 720 * s;
-    rrect(lx, 496 * s, bar_w, 12 * s, 6 * s, C_TRACK, 1);
-    rrect(lx, 496 * s, bar_w, 12 * s, 6 * s, C_BORDER, 0.4f);
-    float f = g_prep.pct / 100.0f;
-    if (f > 0.005f) rrect(lx, 496 * s, bar_w * (f > 1 ? 1 : f), 12 * s, 6 * s, C_ACCENT, 1);
-}
 void pcmenu_prep_show(int pct, long long done, long long total, int eta, int reading, const char *info) {
     AcquireSRWLockExclusive(&g_lock);
     if (!g_inited && fonts_init()) menu_init();
@@ -1050,7 +1081,7 @@ static void draw_debug(int W, int H) {
     for (int i = 0; i < g_dbg.n; i++) {
         int y = pad + rh * (i + 1);
         if (i == g_dbg.sel) rect(bt, y, w - 2 * bt, rh, C_ROW_SEL, 1);
-        text(&g_f_ui, (float)pad, y + (int)(rh * 0.72f), g_dbg.row[i], px, C_WHITE, 0);
+        text(&g_f_ui, (float)pad, y + (int)(rh * 0.72f), g_dbg.row[i], px, i == g_dbg.sel ? C_SEL_TEXT : C_TEXT, 0);
     }
     text(&g_f_ui, (float)pad, pad + rh * (g_dbg.n + 1) + (int)(rh * 0.72f), g_dbg.foot, 14 * s, C_MUTED, 0);
 }
@@ -1087,12 +1118,12 @@ static void draw_perf(int W, int H, int show) {      /* show: 1 the note, 2 the 
     if (!g_px) return;
     g_rect[0] = W - w - pad; g_rect[1] = pad; g_rect[2] = w; g_rect[3] = h;
     rect(0, 0, w, h, C_PANEL, 1);                          /* opaque: a reused buffer holds old digits */
-    text(&g_f_uib, (float)pad, (int)(h * 0.72f), t, px, C_ACCENT_HI, 0);
+    text(&g_f_uib, (float)pad, (int)(h * 0.72f), t, px, C_NOTE, 0);
 }
 
 int pcmenu_is_open(void) { return g_open != 0; }
 int pcmenu_kind(void) { return g_open ? 1 : g_prep.on ? 3 : g_dbg.on || perf_on() || note_on() ? 2 : 0; }      /* what is shown: the menu, the first-start screen, a debug list or the performance overlay */
-int pcmenu_settled(void) { return pcmenu_kind() != 1 || (!g_close_at && GetTickCount64() - g_open_at >= 500); }
+int pcmenu_settled(void) { return pcmenu_kind() != 1 || (!g_close_at && GetTickCount64() - g_open_at >= (PANEL_ROWS_SLIDE ? 1000 : 500)); }
 int pcmenu_visible(void) { return pcmenu_kind() != 0; }
 int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen) {
     static int drawn_kind = -1;
@@ -1136,7 +1167,25 @@ int pcmenu_gpu_scene(int W, int H, PcmSprite *out, int max, int *over_game) {
         float open = g_close_at ? 1 - ease_out((float)(now - g_close_at) / PCM_CLOSE_MS) : ease_out((float)(now - g_open_at) / PCM_OPEN_MS);
         float dx = (1 - open) * ((float)W - edge), ex = edge + dx;
         if (n < max) { PcmSprite e = {-3, dx, 0, (float)W, (float)H, 0, 1, 0, 0, ex, 1, NOCLIP, 0, 0, 0}; out[n++] = e; }
-        if (n < max) { PcmSprite e = {-2, dx, 0, (float)W, (float)H, 0, 1, 0, 0, ex, 1, NOCLIP, 0, 0, 0}; out[n++] = e; }
+        float rows_top = (float)H, rows_bot = 0;
+        if (PANEL_ROWS_SLIDE && (open < 1 || g_close_at)) {      /* each row a strip of the words layer, a little later than the one above */
+            int k = 0, shown = 0;
+            for (int i = 0; i < NROW; i++) shown += g_row_y[i] >= 0;
+            float stag = shown > 1 ? (0.18f / (shown - 1) < 0.035f ? 0.18f / (shown - 1) : 0.035f) : 0;
+            for (int i = 0; i < NROW; i++) {
+                if (g_row_y[i] < 0) continue;
+                float y0 = (float)g_row_y[i], y1 = y0 + g_row_h;
+                if (y0 < rows_top) rows_top = y0;
+                if (y1 > rows_bot) rows_bot = y1;
+                float p = g_close_at ? open : ease_out(((float)(now - g_open_at) / 1000 - 0.05f - k++ * stag) / 0.22f);
+                if (n < max && p > 0) { PcmSprite e = {-2, dx + (1 - p) * 48 * s, 0, (float)W, (float)H, 0, p, 0, 0, ex, 1, NOCLIP, 0, y0, y1}; out[n++] = e; }
+            }
+        }
+        if (rows_top >= rows_bot) { if (n < max) { PcmSprite e = {-2, dx, 0, (float)W, (float)H, 0, 1, 0, 0, ex, 1, NOCLIP, 0, 0, 0}; out[n++] = e; } }
+        else {
+            if (n < max) { PcmSprite e = {-2, dx, 0, (float)W, (float)H, 0, 1, 0, 0, ex, 1, NOCLIP, 0, 0, rows_top}; out[n++] = e; }
+            if (n < max) { PcmSprite e = {-2, dx, 0, (float)W, (float)H, 0, 1, 0, 0, ex, 1, NOCLIP, 0, rows_bot, (float)H}; out[n++] = e; }
+        }
     }
     ReleaseSRWLockExclusive(&g_lock);
     return n;

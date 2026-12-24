@@ -2,11 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleName</key><string>Affogato</string>
-	<key>CFBundleDisplayName</key><string>Affogato</string>
-	<key>CFBundleIdentifier</key><string>affogato</string>
-	<key>CFBundleExecutable</key><string>affogato-launcher</string>
-	<key>CFBundleIconFile</key><string>affogato-launcher</string>
+	<key>CFBundleName</key><string>@AG_NAME@</string>
+	<key>CFBundleDisplayName</key><string>@AG_NAME@</string>
+	<key>CFBundleIdentifier</key><string>@AG_SLUG@</string>
+	<key>CFBundleExecutable</key><string>@AG_SLUG@-launcher</string>
+	<key>CFBundleIconFile</key><string>@AG_SLUG@-launcher</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>@AG_VERSION@</string>
 	<key>CFBundleVersion</key><string>@AG_VERSION@</string>

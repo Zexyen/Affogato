@@ -1,5 +1,36 @@
-// `agbuild textures` converts with the runtime's own decoder and BC7 encoder, so the pack holds the blocks the game would make.
+use std::path::{Path, PathBuf};
+use std::{env, fs};
+
+/// the game this build is for: games/<slug> of the project that depends on Affogato (this checkout is then its affogato/
+/// folder, beside its games/), else Affogato's own stand-in. launcher/CMakeLists.txt and tests/run.sh find it the same way
+fn game_dir(ag: &Path) -> PathBuf {
+    let games = ag.join("../games");
+    if ag.file_name().is_some_and(|n| n == "affogato") && games.is_dir() {
+        println!("cargo:rerun-if-changed={}", games.display());
+        let found: Vec<PathBuf> = fs::read_dir(&games).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("runtime/project.h").is_file()).collect();
+        assert!(found.len() == 1, "{}: one folder with a runtime/project.h is needed, found {:?}", games.display(), found);
+        return found[0].canonicalize().unwrap();
+    }
+    ag.join("games/standin")
+}
+
 fn main() {
+    let ag = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..").canonicalize().unwrap();
+    let game = game_dir(&ag);
+    let plain = |p: &Path| p.to_str().unwrap().trim_start_matches(r"\\?\").replace('\\', "/"); // Windows' canonical spelling
+    let out = Path::new(&env::var("OUT_DIR").unwrap()).join("game.rs");
+    fs::write(out, format!("#[path = {:?}]\nmod game;\n", plain(&game.join("agbuild/mod.rs")))).unwrap();
+    println!("cargo:rustc-env=AG_GAME_DIR={}", plain(&game));
+    // the project's names (games/<slug>/runtime/project.h) as env!("PROJECT_NAME") and so on
+    let h = game.join("runtime/project.h");
+    println!("cargo:rerun-if-changed={}", h.display());
+    let text = fs::read_to_string(&h).unwrap();
+    for k in ["PROJECT_NAME", "PROJECT_SLUG", "PROJECT_ENV"] {
+        let v = text.lines().find_map(|l| l.strip_prefix(&format!("#define {} \"", k))?.split('"').next());
+        println!("cargo:rustc-env={}={}", k, v.unwrap_or_else(|| panic!("{}: no {}", h.display(), k)));
+    }
+
+    // `agbuild textures` converts with the runtime's own decoder and BC7 encoder, so the pack holds the blocks the game would make.
     println!("cargo:rerun-if-changed=../../runtime/tex_decode.c");
     println!("cargo:rerun-if-changed=../../runtime/tex_decode.h");
     println!("cargo:rerun-if-changed=src/tex_shim.c");

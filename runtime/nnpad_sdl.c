@@ -13,6 +13,8 @@
 #include <math.h>
 #include <windows.h>
 #include <SDL3/SDL.h>
+#include "project.h"
+#include "game_options.h"
 #include "nnpad.h"
 #include "nnpad_renhdrum.h"
 
@@ -39,7 +41,7 @@ typedef struct {
     int kb_player;                      /* -2 auto, -1 none, 0..7 */
     int kb_vk[KB_N];                    /* [Recomps#1] up to two keys per binding: vk | vk2 << 8 */
     uint16_t pad_map[16];               /* [controller] logical button remap: bitmask of physical Pro buttons 0..15 driving game button b; 0 = unbound */
-    int mouse_cam, mouse_inv;           /* [Recomps#1] [keyboard] mouse_camera (default on), mouse_invert_y */
+    int mouse_cam, mouse_inv;           /* [Recomps#1] [keyboard] mouse_camera, mouse_invert_y */
     float mouse_sens;                   /* [Recomps#1] [keyboard] mouse_sensitivity (default 1.0) */
     int prompts;                        /* [Recomps#1] [general] button_prompts: 0 auto, 1 switch, 2 playstation, 3 xbox */
     int menu_swap;                      /* [affogato] [general] swap_confirm */
@@ -73,16 +75,30 @@ static const char *const g_gpax[6] = {"leftx", "lefty", "rightx", "righty", "lef
 static const char *const g_stk[4] = {"LX", "LY", "RX", "RY"};
 static const char *const g_kbn[KB_N] = {"A", "B", "X", "Y", "STICK_L", "STICK_R", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LEFT", "UP", "RIGHT", "DOWN",
     "LSTICK_LEFT", "LSTICK_UP", "LSTICK_RIGHT", "LSTICK_DOWN", "RSTICK_LEFT", "RSTICK_UP", "RSTICK_RIGHT", "RSTICK_DOWN", "WALK"};
+#define KB2(a, b) ((a) | (b) << 8)
+/* the default keys: the game's (games/<slug>/runtime/game_keys.h), else the standard ones, which the self-test always takes */
+#if __has_include("game_keys.h")
+#include "game_keys.h"
+#endif
 /* the default layout, made for an action game (Bayonetta 3's Type A): X punch,
  * A kick / confirm, B jump / back, Y shoot, ZL Demon Slave, L weapon switch, ZR dodge, R stance change, right stick press
  * camera / lock-on, left stick press waypoint, D-pad left / up / right Demon Select, down taunt, Minus subscreen, Plus pause.
  * X = left mouse, A = right mouse or Enter, B = Space or Backspace, Y = E, ZL = Q or mouse 4, L = R, ZR = left Shift, R = F,
  * STICK_R = middle mouse or V, STICK_L = C, D-pad = the arrows or 1 2 3 (demons) and T (taunt), Minus = Tab, Plus = Esc,
  * left stick = W A S D (walk: left Ctrl), right stick = I J K L and the mouse */
-#define KB2(a, b) ((a) | (b) << 8)
-static const int g_kb_default[KB_N] = {KB2(VK_RBUTTON, VK_RETURN), KB2(VK_SPACE, VK_BACK), VK_LBUTTON, 'E', 'C', KB2(VK_MBUTTON, 'V'),
+static const int k_kb_standard[KB_N] = {KB2(VK_RBUTTON, VK_RETURN), KB2(VK_SPACE, VK_BACK), VK_LBUTTON, 'E', 'C', KB2(VK_MBUTTON, 'V'),
     'R', 'F', KB2('Q', VK_XBUTTON1), VK_LSHIFT, VK_ESCAPE, VK_TAB, KB2(VK_LEFT, '1'), KB2(VK_UP, '2'), KB2(VK_RIGHT, '3'), KB2(VK_DOWN, 'T'),
     'A', 'W', 'D', 'S', 'J', 'I', 'L', 'K', VK_LCONTROL};
+#ifdef GAME_KB_KEYS
+static const int k_kb_game[KB_N] = GAME_KB_KEYS;
+#else
+#define k_kb_game k_kb_standard
+#endif
+static int g_kb_std;                         /* 1: the self-test's standard keys */
+#define g_kb_default (g_kb_std ? k_kb_standard : k_kb_game)
+/* [keyboard] mouse_camera's default: "off", "stick" or "on" (game_options.h) */
+static const char *mouse_cam_default(void) { return g_kb_std ? "on" : GAME_MOUSE_CAMERA_DEFAULT; }
+static int mouse_cam_value(const char *v) { return !_stricmp(v, "stick") ? 2 : !_stricmp(v, "on"); }
 
 static CRITICAL_SECTION g_cs;
 static volatile LONG g_cs_ready;
@@ -151,12 +167,12 @@ static int src_parse(const char *t, Src *s) {
 }
 
 /* ================================================================ configuration */
-static const char *const g_default_ini =
+static const char *const k_ini_head =
 "; controllers.ini: pads and keyboard for the native build (read by nnpad_sdl.c; reloaded within a second of being saved).\r\n"
 "; Lines starting with ; or # are comments. Names are not case sensitive. Delete this file to get it written again.\r\n"
 ";\r\n"
-"; Find out what SDL sees:       affogato-game --pad-test       (devices, GUIDs, live button names)\r\n"
-"; Map a pad by pressing keys:   affogato-game --pad-map 1      (player 1; writes a [device <GUID>] section below)\r\n"
+"; Find out what SDL sees:       " PROJECT_SLUG "-game --pad-test       (devices, GUIDs, live button names)\r\n"
+"; Map a pad by pressing keys:   " PROJECT_SLUG "-game --pad-map 1      (player 1; writes a [device <GUID>] section below)\r\n"
 ";\r\n"
 "; Pro Controller buttons: A B X Y STICK_L STICK_R L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN\r\n"
 "; Sources on a pad SDL has a mapping for: south east west north back guide start leftstick rightstick leftshoulder\r\n"
@@ -190,10 +206,12 @@ static const char *const g_default_ini =
 "; How Xbox prompts look, in a game that has both: plain (white, in the shape of the game's own) or coloured (the green A, red B,\r\n"
 ";   blue X and yellow Y, with sticks, bumpers and triggers as on the pad)\r\n"
 "xbox_buttons = plain\r\n"
+#if GAME_HAS_SWAP_CONFIRM
 "; Menus confirm with B and go back with A, and their button prompts show it: on / off. Gameplay keeps its buttons, and the\r\n"
 ";   keyboard its keys. Which button is B depends on layout above: with positional, the bottom one (A on an Xbox pad); where A is\r\n"
 ";   the bottom button already (labels), nothing changes.\r\n"
 "swap_confirm = off\r\n"
+#endif
 "; Where a game asks for a button to be pressed again and again, holding it does it (in a game that has this): on / off\r\n"
 "mash_assist = off\r\n"
 "; Which input the game takes: both (pads and the keyboard + mouse, merged), keyboard (pads are ignored), controller (the\r\n"
@@ -210,11 +228,13 @@ static const char *const g_default_ini =
 "[keyboard]\r\n"
 "; auto = player 1, together with player 1's pad (a one-player game reads only player 1); 1..8 = that\r\n"
 "; player (merged with the pad of that player); none = no keyboard.\r\n"
-"; The environment variable AG_KEYBOARD_PLAYER (0 = none, 1..8) overrides this line. The keyboard counts only while the game window has the focus.\r\n"
+"; The environment variable " PROJECT_ENV "_KEYBOARD_PLAYER (0 = none, 1..8) overrides this line. The keyboard counts only while the game window has the focus.\r\n"
 "player = auto\r\n"
 "; Keys: a letter or digit, LEFT UP RIGHT DOWN ENTER BACKSPACE SPACE TAB ESC SHIFT CTRL ALT LSHIFT RSHIFT LCTRL RCTRL LALT RALT F1..F12,\r\n"
 "; PGUP PGDN HOME END INS DEL CAPSLOCK, NUM0..NUM9 NUMPLUS NUMMINUS NUMMUL NUMDIV NUMDOT, punctuation (; [ / ... or SEMICOLON COMMA MINUS ...),\r\n"
-"; MOUSE1..MOUSE5 (left, right, middle, back, forward), or 0x<virtual key code>; none = unbound.\r\n"
+"; MOUSE1..MOUSE5 (left, right, middle, back, forward), or 0x<virtual key code>; none = unbound.\r\n";
+/* from the keys to mouse_camera (default_ini writes that line): GAME_KB_TEXT replaces it */
+static const char *const k_ini_keys =
 "; Two keys for one button: separated by a comma (A = MOUSE2, ENTER). Pad and keyboard work at the same time (no switch needed).\r\n"
 "; The Pro buttons and what the first game built on this runtime did with them (change the comments with the keys for yours):\r\n"
 "; punch\r\n"
@@ -252,8 +272,9 @@ static const char *const g_default_ini =
 "; mouse_camera: on = the mouse turns the camera itself, as far as it moves; stick = the mouse is the right stick (the camera's\r\n"
 "; dead zone and top speed apply); off. Where the game has no free camera, on is the right stick too.\r\n"
 "; mouse_sensitivity: 1.0 = about 0.06 degrees a count (as the stick: full stick at 1200 counts a second); mouse_invert_y = on:\r\n"
-"; mouse up = camera down.\r\n"
-"mouse_camera = on\r\nmouse_sensitivity = 1.0\r\nmouse_invert_y = off\r\n"
+"; mouse up = camera down.\r\n";
+static const char *const k_ini_tail =
+"\r\nmouse_sensitivity = 1.0\r\nmouse_invert_y = off\r\n"
 "; mouse_spin = on: circling the mouse turns the left stick round (in a game that asks for that; needs mouse_camera on or stick)\r\n"
 "mouse_spin = on\r\n"
 "\r\n"
@@ -285,6 +306,15 @@ static const char *const g_default_ini =
 "; axis.LX = leftx             ; which axis feeds a Pro stick axis (LX LY RX RY)\r\n"
 "; invert.LY = on              ; flip it (up is already handled: SDL's y axis is down-positive)\r\n";
 
+#ifndef GAME_KB_TEXT
+#define GAME_KB_TEXT k_ini_keys
+#endif
+static const char *default_ini(void) {       /* the file as it is written; lock held */
+    static char t[32768];
+    snprintf(t, sizeof t, "%s%smouse_camera = %s%s", k_ini_head, g_kb_std ? k_ini_keys : GAME_KB_TEXT, mouse_cam_default(), k_ini_tail);
+    return t;
+}
+
 static const char *const g_prompts_name[5] = {"auto", "switch", "playstation", "xbox", "keyboard"};
 static int prompts_value(const char *val) { for (int i = 1; i < 5; i++) if (!_stricmp(val, g_prompts_name[i])) return i; return 0; }
 static void cfg_init_dev(DevCfg *d) {
@@ -301,7 +331,7 @@ static void cfg_defaults(Cfg *c) {
     c->kb_player = -2;
     memcpy(c->kb_vk, g_kb_default, sizeof c->kb_vk);
     for (int i = 0; i < 16; i++) c->pad_map[i] = (uint16_t)(1u << i);
-    c->mouse_cam = 1; c->mouse_sens = 1.0f; c->mouse_spin = 1;
+    c->mouse_cam = mouse_cam_value(mouse_cam_default()); c->mouse_sens = 1.0f; c->mouse_spin = 1;
 }
 static int parse_vk1(const char *t) {
     char b[24];
@@ -561,7 +591,7 @@ static void cfg_parse(Cfg *c, char *text) {
             c->input = !_stricmp(val, "keyboard") ? 1 : !_stricmp(val, "controller") ? 2 : 0;
         else if (sect == 1 && !_stricmp(key, "button_prompts"))                                /* [Recomps#1] */
             c->prompts = prompts_value(val);
-        else if (sect == 1 && !_stricmp(key, "swap_confirm")) c->menu_swap = !_stricmp(val, "on");
+        else if (sect == 1 && !_stricmp(key, "swap_confirm")) c->menu_swap = GAME_HAS_SWAP_CONFIRM && !_stricmp(val, "on");
         else if (sect == 1 && !_stricmp(key, "mash_assist")) c->mash_assist = parse_bool(val);
         else if (sect == 1 && !_stricmp(key, "xbox_buttons")) c->xbox_coloured = !_stricmp(val, "coloured");
         else if (sect == 1 && !_stricmp(key, "ignore")) { if (c->nignore < 16) snprintf(c->ignore[c->nignore++], sizeof c->ignore[0], "%s", val); }
@@ -648,7 +678,7 @@ static void cfg_ensure_keyboard_section(const char *path) {      /* a partial fi
                 char head[24];
                 if (has_section(text, k_sec[k])) continue;
                 snprintf(head, sizeof head, "\r\n[%s]\r\n", k_sec[k]);
-                const char *sec = strstr(g_default_ini, head), *end = strstr(sec + 2, "\r\n[");
+                const char *sec = strstr(default_ini(), head), *end = strstr(sec + 2, "\r\n[");
                 fwrite(sec, 1, end ? (size_t)(end - sec) : strlen(sec), f);
             }
             fclose(f);
@@ -665,7 +695,7 @@ static void cfg_load(int first) {                 /* lock held */
     if (first && !file_mtime(g_cfg.path)) {
         make_dirs(g_cfg.path);
         FILE *f = fopen(g_cfg.path, "wb");
-        if (f) { fwrite(g_default_ini, 1, strlen(g_default_ini), f); fclose(f); say("nn::pad: wrote the default %s\n", g_cfg.path); }
+        if (f) { fwrite(default_ini(), 1, strlen(default_ini()), f); fclose(f); say("nn::pad: wrote the default %s\n", g_cfg.path); }
     } else if (first && !getenv("AG_CONFIG")) {
         cfg_ensure_keyboard_section(g_cfg.path);
     }
@@ -2151,11 +2181,11 @@ int nnpad_kb_reset(void) {
     lock(); if (!g_cfg.path[0]) cfg_load(1);
     int ok = 1;
     for (int i = 0; i < KB_N; i++) ok &= kb_set_locked(i, g_kb_default[i]);
-    ok &= cfg_section_key_set("keyboard", "mouse_camera", "on");
+    ok &= cfg_section_key_set("keyboard", "mouse_camera", mouse_cam_default());
     ok &= cfg_section_key_set("keyboard", "mouse_sensitivity", "1.0");
     ok &= cfg_section_key_set("keyboard", "mouse_invert_y", "off");
     ok &= cfg_section_key_set("keyboard", "mouse_spin", "on");
-    if (ok) { g_cfg.mouse_spin = 1; g_cfg.mouse_cam = 1; g_cfg.mouse_sens = 1.0f; g_cfg.mouse_inv = 0; g_bind_gen++; }
+    if (ok) { g_cfg.mouse_spin = 1; g_cfg.mouse_cam = mouse_cam_value(mouse_cam_default()); g_cfg.mouse_sens = 1.0f; g_cfg.mouse_inv = 0; g_bind_gen++; }
     unlock();
     return ok;
 }
@@ -2163,7 +2193,7 @@ int nnpad_key_vk(const char *name) { return parse_vk1(name); }
 int nnpad_kb_is_default(void) {
     lock();
     if (!g_cfg.path[0]) cfg_load(1);
-    int def = g_cfg.mouse_cam == 1 && g_cfg.mouse_spin && !g_cfg.mouse_inv && fabsf(g_cfg.mouse_sens - 1.0f) < 0.01f;
+    int def = g_cfg.mouse_cam == mouse_cam_value(mouse_cam_default()) && g_cfg.mouse_spin && !g_cfg.mouse_inv && fabsf(g_cfg.mouse_sens - 1.0f) < 0.01f;
     for (int i = 0; def && i < KB_N; i++) if (g_cfg.kb_vk[i] != g_kb_default[i]) def = 0;
     unlock();
     return def;
@@ -2766,11 +2796,15 @@ int nnpad_selftest(const NnHidHooks *h) {
         int ok = 1;
         vj_clear(js[0], SDL_GAMEPAD_BUTTON_COUNT, 6); settle();
         h->kb(1);
+        for (int std = 0; std < 2; std++) {        /* the game's own keys, then the standard ones the checks below name */
+        if (std) { g_kb_std = 1; ok = ok && nnpad_kb_reset(); }
+        else check(nnpad_kb_is_default() && !strcmp(nnpad_mouse_cam_setting(), GAME_MOUSE_CAMERA_DEFAULT), "the file written at the first start has the game's default keys");
         for (int b = 0; b < 16; b++) for (int k = 0; k < 2; k++) {        /* every bound key of every Pro button, one at a time */
             int vk = nnpad_kb_vk(b) >> (8 * k) & 0xff;
             if (!vk) continue;
             h->key(vk, 1); h->state(0, &btn, st, &attr); h->key(vk, 0);
             if ((btn & 0xffff) != 1ull << b) { ok = 0; printf("    %s key %d: got %llx\n", g_kbn[b], k + 1, (unsigned long long)btn); }
+        }
         }
         check(ok && (nnpad_kb_vk(2) & 0xff) == VK_LBUTTON && (nnpad_kb_vk(0) & 0xff) == VK_RBUTTON && (nnpad_kb_vk(1) & 0xff) == VK_SPACE && nnpad_kb_vk(6) == 'R',
               "default keys (controllers.ini): each bound key / mouse button gives exactly its Pro bit; X = LMB, A = RMB/Enter, B = Space/Backspace, L = R");

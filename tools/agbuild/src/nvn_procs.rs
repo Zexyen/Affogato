@@ -125,7 +125,7 @@ pub fn procs(d: &[u8]) -> Result<BTreeMap<String, i64>, String> {
     Err("sdk.elf: no NVN proc table found (not nnSdk 13.3.2?)".into())
 }
 
-/// `agbuild nvn-procs`: "addr <offset> <name>" per name (every entry point when none is given), for games/standin/lifter/sdklift_roots.txt
+/// `agbuild nvn-procs`: "addr <offset> <name>" per name (every entry point when none is given), for games/<slug>/lifter/sdklift_roots.txt
 pub fn listing(table: &BTreeMap<String, i64>, names: &[&str]) -> Vec<String> {
     let all: Vec<&str> = table.keys().map(String::as_str).collect();
     let names = if names.is_empty() { &all[..] } else { names };

@@ -11,7 +11,7 @@
  *   - Offline fallback when multiplayer = off or Steam is unavailable.
  *
  * What is the game's own (the lobbies' id, the packets' magic, the code prefix, port, app id, texts) comes from
- * games/standin/runtime/mp_game.h; while it says GAME_MULTIPLAYER 0 the mode stays off here, whatever is asked. */
+ * games/<slug>/runtime/project.h; while it says GAME_MULTIPLAYER 0 the mode stays off here, whatever is asked. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +25,7 @@
 #include <sys/stat.h>
 #endif
 
+#include "project.h"
 #include "mp_net.h"
 #include "mp_game.h"
 #include "steam_flat.h"
@@ -1099,7 +1100,7 @@ static int steam_discover_and_bind(SteamFlatApi *out_api, char *loaded_path, siz
 #endif
         } else if (found_old_sdk > 0) {
             snprintf(err_buf, err_cap, "Found %d older %s copy(s) missing SDK 1.50+ flat-C exports; place a newer %s in %s",
-                     found_old_sdk, lib_name, lib_name, hint_dir[0] ? hint_dir : "the Affogato folder");
+                     found_old_sdk, lib_name, lib_name, hint_dir[0] ? hint_dir : "the " PROJECT_NAME " folder");
         } else if (hint_dir[0]) {
             snprintf(err_buf, err_cap, "%s not found in %s or local Steam libraries", lib_name, hint_dir);
         } else {

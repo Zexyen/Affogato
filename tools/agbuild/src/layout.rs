@@ -32,10 +32,28 @@ fn sub_of(p: u32) -> String {
     }
 }
 
+/// the folder a project that depends on Affogato holds it in (a git submodule)
+pub const DEPENDENCY: &str = "affogato";
+
+/// where the shared runtime/, lifter/ and tools/ are, from the repository: "affogato/" in a project that depends on
+/// Affogato, "" in Affogato itself. affogato/ is asked first: an install updated from a release before the split still
+/// has the old runtime/ at the top
+pub fn shared_rel(repo: &Path) -> &'static str {
+    if repo.join(DEPENDENCY).join("runtime").is_dir() {
+        "affogato/"
+    } else {
+        ""
+    }
+}
+
+pub fn shared(repo: &Path) -> PathBuf {
+    repo.join(shared_rel(repo))
+}
+
 /// (targets, build, gen) of program p
 pub fn folders(repo: &Path, p: u32) -> (PathBuf, PathBuf, PathBuf) {
     if p == 0 {
-        return (repo.join("targets"), repo.join("build"), repo.join("runtime").join("gen"));
+        return (repo.join("targets"), repo.join("build"), shared(repo).join("runtime").join("gen"));
     }
     let b = repo.join("build").join(sub_of(p));
     (repo.join("targets").join(sub_of(p)), b.clone(), b.join("gen"))
@@ -71,5 +89,16 @@ mod tests {
             folders(r, 1),
             ("/w/targets/program1".into(), "/w/build/program1".into(), "/w/build/program1/gen".into())
         );
+    }
+
+    /// the dependency wins over a runtime/ an older release left at the top
+    #[test]
+    fn shared_folder() {
+        let d = std::env::temp_dir().join(format!("ag_layout_{}", std::process::id()));
+        std::fs::create_dir_all(d.join("runtime")).unwrap();
+        assert_eq!(shared(&d), d);
+        std::fs::create_dir_all(d.join("affogato/runtime")).unwrap();
+        assert_eq!(shared(&d), d.join("affogato"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

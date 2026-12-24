@@ -483,7 +483,7 @@ static float fsr_ratio(int mode) {
     return k[mode];
 }
 static int g_fsr_rescale;                          /* fsr_present gave the scene pass up: fsr_draw applies the scales again */
-static int fsr_hdr(const VTex *vt) { return !vt->gfmt && (vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT); }      /* (gfmt: the tone map's target in HDR, hdr_tm_target) */
+static int fsr_hdr(const VTex *vt) { return (!vt->gfmt || rt16_r11(vt)) && (vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT); }      /* (gfmt: the tone map's target in HDR, hdr_tm_target) */
 static int fsr_scene_fmt(const VTex *vt) { return fsr_hdr(vt) || (GAME_SCENE_LDR && (vt->fmt == VK_FORMAT_R8G8B8A8_UNORM || vt->gfmt == VK_FORMAT_R8G8B8A8_UNORM)); }      /* (gfmt: color_depth = 16; still 0..1, not HDR) */
 /* FI_OUT (and FI_SHARP, FI_LVL) in RGBA16F, blitted into the scene: a scene format without storage, or 16-bit UNORM (color_depth
  * = 16: AMD's interface, which FSR 4 writes FI_OUT through, has no name for it; Moon River #152) */
@@ -1181,6 +1181,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
         F.col_view = vt_view(vc, &e, DIM_2D, 0);
         eview_of(depth, vd, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
         F.depth_view = vt_view(vd, &e, DIM_2D, 0);
+        rt16_clamp(vc);
         vt_layout(vc, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         F.col_layout = vc->layout; F.depth_layout = vd->layout;
     }
@@ -1268,6 +1269,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
         vkCmdCopyImage(R.cmd, fo->img, VK_IMAGE_LAYOUT_GENERAL, vc->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
     }
     game_fsr_w = w; game_fsr_h = h;
+    vc->neg = rt16_r11(vc);                        /* the filters' ringing, cut off again before the image is read */
     if (F.runs++ == 0) printf("nvn_vk_fsr: first run at %dx%d to %dx%d (%d jitter phases) before a %s draw, %s colour, jitter %.3f, %.3f px\n", w, h, uw, uh, game_fsr_phases, GAME_SCENE_READER ? (fx ? "window texture" : "scene-reading") : fx == FX_DOWN ? "bloom downsample" : "tonemap", g_fsr_ldr ? (vc->gfmt ? "16-bit UNORM" : "RGBA8") : "HDR",
                               (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
     else if (F.runs % 1800 == 0) printf("nvn_vk_fsr: %lld runs, %lld history resets (%lld new images, %lld after a frame without a run, %lld camera cuts guessed; up to %d cameras in a frame), %lld tonemaps without FSR, jitter %.3f, %.3f px\n",

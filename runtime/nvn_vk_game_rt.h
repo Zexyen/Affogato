@@ -1,3 +1,6 @@
+#if __has_include("game_rt.h")
+#include "game_rt.h"                               /* the game's own, in games/<slug>/runtime: a copy of all below, filled in */
+#else
 /* Game-specific hardware ray tracing / path tracing hooks (included by runtime/nvn_vk_rt.c).
  *
  * A deferred-rendered game fills these in to tell runtime/nvn_vk_rt.c how to recognize its
@@ -125,3 +128,4 @@ static int game_rt_is_gi_target(Tex *lt, Tex *depth) {
 static int game_rt_is_refl_target(Tex *st, Tex *lt) {
     return st && lt && st != lt && st->b.width == lt->b.width && st->b.height == lt->b.height && game_rt_is_light_target(st);
 }
+#endif

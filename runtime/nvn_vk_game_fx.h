@@ -1,38 +1,58 @@
 #ifndef NVN_VK_GAME_FX_H
 #define NVN_VK_GAME_FX_H
+/* What the renderer knows of the game. These are the defaults, each with what it means: a game has its own in
+ * games/<slug>/runtime/game_fx.h, which comes first; it also #defines the name of a function it has (#define game_shadow_map
+ * game_shadow_map), so the default here is left out. */
+enum { FX_GRAIN = 1, FX_DOWN };                    /* what game_stage_fx names */
+#if __has_include("game_fx.h")
+#include "game_fx.h"
+#endif
+
 /* Game-specific fragment stage classification (included by runtime/nvn_vk_m4.c before stage_fx).
  * Return FX_GRAIN for the game's tonemap / film-grain stage(s), FX_DOWN for the bloom first downsample
  * stage(s) that read the finished scene buffer, or 0 for all other stages.
- * This is the stand-in: it recognizes no game shaders. */
+ * The default recognizes no game shaders. */
+#ifndef game_stage_fx
 static int game_stage_fx(uint64_t h) {
     (void)h;
     return 0;
 }
+#endif
 
 /* The game's screen-door dither, if it has one: the fragment texture unit at which its fading objects' stages read a 64 x 64
  * pattern by pixel position (-1: none). At a resolution scale that pattern is read at the image's own pixels (nvn_vk_draw.c
  * g_fs_small), and while FSR runs it gets another phase each frame (nvn_vk_fsr.c fsr_dither_view). 14 is where PlatinumGames'
  * engine (ZMap_*) and Storybook have it. */
+#ifndef GAME_DITHER_UNIT
 #define GAME_DITHER_UNIT 14
+#endif
 /* 0: the pattern stays on the game's pixel grid at any scale. Set it when a depth pre-pass samples the pattern alone and the colour
  * pass that follows tests for EQUAL depth and samples a screen image as well: they would discard different pixels (flicker). */
+#ifndef GAME_DITHER_OWN_PIXELS
 #define GAME_DITHER_OWN_PIXELS 1
+#endif
 
 /* The smallest scale of the game's own size an upscaler's quality mode may draw the scene at (nvn_vk_draw.c rs_scale). Set it to
  * 1.0f when the game stores images pixel by pixel from its draws (a raster smaller than the game's leaves texels out), and
  * give the settings texts the size it then never goes below. */
+#ifndef GAME_RS_FLOOR
 #define GAME_RS_FLOOR 0.25f
+#endif
 
 /* shadow_scale (nvn_vk_draw.c rs_wants): 1 when a depth target of this NVN format, texture target (1 2D, 4 2D array, 8 cube, 9 cube
  * array), size and layer count is a shadow map of the game, drawn without a colour target (AG_VK_RTLOG=1 lists every target). The row shows once
  * GAME_HAS_SHADOW_SCALE is set in game_options.h. */
+#ifndef game_shadow_map
 static int game_shadow_map(int format, int target, int w, int h, int layers) {
     (void)format; (void)target; (void)w; (void)h; (void)layers;
     return 0;
 }
+#endif
 /* A bit per constant buffer of the fragment stage (NVN's bindings + 3) where the game's shadow filter finds the map's (w, h, 1/w,
  * 1/h): those are scaled with the map (nvn_vk_draw.c shadow_ubo_ref). 0: the filter asks the texture itself, or takes no size. */
+#ifndef GAME_SHADOW_TEXEL_CBS
 #define GAME_SHADOW_TEXEL_CBS 0
+#endif
 
 /* The game's bloom at a resolution scale above 1.0, two cures; measure which one it needs (a small light far away, 2160p):
  * GAME_BLOOM_FORMAT: the NVN format of its bloom pyramid when the blur steps by fixed game texels (0x3f: R11G11B10F, 0: none). Its
@@ -40,37 +60,63 @@ static int game_shadow_map(int format, int target, int w, int h, int layers) {
  * at the game's size (nvn_vk_draw.c rs_bloom_keep). Needs the bright pass's stage as FX_DOWN above.
  * GAME_RS_SMALL_SOURCES 1: a target of the game's size, at most half its source's, reads the scaled source through a copy
  * reduced to the game's size: with only a few taps a small light's glow shimmers (rs_small_want). */
+#ifndef GAME_BLOOM_FORMAT
 #define GAME_BLOOM_FORMAT 0
+#endif
+/* color_depth = 16 of a game whose scene is R11G11B10F: 1 makes those targets RGBA16F and leaves the scene's RGBA8 targets alone
+ * (packed data, whose rounding to 8 bits the game counts on: in 16 bits Storybook's ink outlines disappeared); 0 widens every
+ * 8-bit screen target (nvn_vk_draw.c rt16_wants). */
+#ifndef GAME_RT16_SCENE
+#define GAME_RT16_SCENE 0
+#endif
+#ifndef GAME_RS_SMALL_SOURCES
 #define GAME_RS_SMALL_SOURCES 0
+#endif
 
 /* A camera that moved further than this between two frames, in the game's units, is taken for a cut and the upscaler's history
  * starts again (nvn_vk_fsr.c fsr_cut; a turn of more than 25 degrees is one too). The log says what each guessed cut measured:
  * raise it when ordinary play trips it (one game's camera moves 5 to 11 units a frame and needed 100). */
+#ifndef GAME_CUT_DISTANCE
 #define GAME_CUT_DISTANCE 5.0f
+#endif
 
 /* How the upscaler finds its place in the frame (nvn_vk_fsr.c fsr_draw). 0: at the first draw game_stage_fx names (FX_DOWN or
  * FX_GRAIN) that reads the scene's colour. 1: without any shader hash, at the draw that reads the finished scene into a target of
  * another size or into the window texture; when scene draws follow such a reader (depth of field), the next frame waits for the
  * last one (Moon River #43, #102). For a game whose tonemap is not found yet or has too many stages to list. */
+#ifndef GAME_SCENE_READER
 #define GAME_SCENE_READER 0
+#endif
 /* 1: the 3D scene is drawn in RGBA8 (LDR), not in R11G11B10F or RGBA16F: that format counts as the scene's too, FSR 3.1 is
  * compiled without HDR, and the scene's alpha is put back after the upscaler (Moon River #43). */
+#ifndef GAME_SCENE_LDR
 #define GAME_SCENE_LDR 0
+#endif
 
 /* Ambient occlusion (nvn_vk_ao.c, for a game without its own): drawn with FSR's scene and camera, so those have to be found first.
  * The game's units in a metre, and what of the scene's draws is opaque: AO goes onto the scene before the frame's first that is not.
  * func: NVN's depth function (3 EQUAL, on a pre-pass's depth), blend: the colours are really blended. AG_AO=1 | show tries it; the
  * rows show once GAME_HAS_AO is set in game_options.h. */
+#ifndef GAME_AO_UNIT
 #define GAME_AO_UNIT 1.0f
+#endif
+#ifndef game_ao_opaque
 static int game_ao_opaque(int depth_test, unsigned func, int depth_write, int blend) {
     return depth_test && (func == 3 || (depth_write && !blend));
 }
+#endif
 
 /* Motion vectors of moving objects: the vertex stage's constant buffers (NVN's bindings + 3) that hold the camera and an object's
  * matrices or bones. GAME_MV_PAIR 0: last frame's block is the one the game library names (game_mv_pairs, game_shim_eh.c).
  * 1: no hook, the block is found by its draw's vertex streams, size and closest first matrix (mv_match.h mv_pair), and the scene's
  * colour draws that write depth of their own are replayed too: for a game that hands its matrices out of a pool (Moon River #43). */
+#ifndef GAME_MV_CAM
 #define GAME_MV_CAM 3
+#endif
+#ifndef GAME_MV_PAL
 #define GAME_MV_PAL 14
+#endif
+#ifndef GAME_MV_PAIR
 #define GAME_MV_PAIR 0
+#endif
 #endif
