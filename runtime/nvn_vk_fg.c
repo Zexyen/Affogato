@@ -86,7 +86,7 @@ static void fg_say(int bit, const char *why) { if (!(G.said >> bit & 1)) { G.sai
 /* the camera of this frame's scene, back from fsr_run's constants: deviceToViewDepth = {-q, q * near, .., tan(fovy / 2)}, q = far / (near - far) */
 static void fg_camera(float *zn, float *zf, float *fov) {
     float q = -F.k.deviceToViewDepth[0];
-    *zn = q != 0 ? F.k.deviceToViewDepth[1] / q : 0.1f; *zf = 1.0f + q != 0 ? q * *zn / (1.0f + q) : 5000.0f;
+    *zn = q != 0 ? F.k.deviceToViewDepth[1] / q : 0.1f; *zf = 1.0f + q != 0 ? q * *zn / (1.0f + q) : 1e9f;
     if (!(*zn > 0) || !(*zf > *zn)) { *zn = 0.1f; *zf = 5000.0f; }
     *fov = 2.0f * atanf(F.k.deviceToViewDepth[3]);
 }

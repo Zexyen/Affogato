@@ -27,4 +27,21 @@ static int game_stage_fx(uint64_t h) {
  * starts again (nvn_vk_fsr.c fsr_cut; a turn of more than 25 degrees is one too). The log says what each guessed cut measured:
  * raise it when ordinary play trips it (one game's camera moves 5 to 11 units a frame and needed 100). */
 #define GAME_CUT_DISTANCE 5.0f
+
+/* How the upscaler finds its place in the frame (nvn_vk_fsr.c fsr_draw). 0: at the first draw game_stage_fx names (FX_DOWN or
+ * FX_GRAIN) that reads the scene's colour. 1: without any shader hash, at the draw that reads the finished scene into a target of
+ * another size or into the window texture; when scene draws follow such a reader (depth of field), the next frame waits for the
+ * last one (Moon River #43, #102). For a game whose tonemap is not found yet or has too many stages to list. */
+#define GAME_SCENE_READER 0
+/* 1: the 3D scene is drawn in RGBA8 (LDR), not in R11G11B10F or RGBA16F: that format counts as the scene's too, FSR 3.1 is
+ * compiled without HDR, and the scene's alpha is put back after the upscaler (Moon River #43). */
+#define GAME_SCENE_LDR 0
+
+/* Motion vectors of moving objects: the vertex stage's constant buffers (NVN's bindings + 3) that hold the camera and an object's
+ * matrices or bones. GAME_MV_PAIR 0: last frame's block is the one the game library names (game_mv_pairs, game_shim_eh.c).
+ * 1: no hook, the block is found by its draw's vertex streams, size and closest first matrix (mv_match.h mv_pair), and the scene's
+ * colour draws that write depth of their own are replayed too: for a game that hands its matrices out of a pool (Moon River #43). */
+#define GAME_MV_CAM 3
+#define GAME_MV_PAL 14
+#define GAME_MV_PAIR 0
 #endif

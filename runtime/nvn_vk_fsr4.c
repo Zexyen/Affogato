@@ -186,7 +186,7 @@ static int fsr4_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset)
     d.renderSize.width = (uint32_t)w; d.renderSize.height = (uint32_t)h; d.upscaleSize.width = (uint32_t)uw; d.upscaleSize.height = (uint32_t)uh;
     d.frameTimeDelta = F.k.deltaTime * 1000.0f; d.preExposure = 1.0f; d.reset = reset != 0; d.viewSpaceToMetersFactor = 1.0f;
     {   /* the camera, back from fsr_run's constants: deviceToViewDepth = {-q, q * near, .., tan(fovy / 2)}, q = far / (near - far) */
-        float q = -F.k.deviceToViewDepth[0], zn = q != 0 ? F.k.deviceToViewDepth[1] / q : 0.1f, zf = 1.0f + q != 0 ? q * zn / (1.0f + q) : 5000.0f;
+        float q = -F.k.deviceToViewDepth[0], zn = q != 0 ? F.k.deviceToViewDepth[1] / q : 0.1f, zf = 1.0f + q != 0 ? q * zn / (1.0f + q) : 1e9f;
         if (!(zn > 0) || !(zf > zn)) { zn = 0.1f; zf = 5000.0f; }
         d.cameraNear = zn; d.cameraFar = zf; d.cameraFovAngleVertical = 2.0f * atanf(F.k.deviceToViewDepth[3]);
     }
