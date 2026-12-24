@@ -120,6 +120,10 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     D.f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES; D.f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     D.f2.pNext = &D.f11; D.f11.pNext = &D.f12; D.f12.pNext = &D.f13; tail = &D.f13.pNext;
     D.exts[D.next++] = "VK_KHR_swapchain";
+    if (nvn_reflex_wanted()) {      /* Reflex: the device gets VK_NV_low_latency2 only when AG_REFLEX=1 asks for it */
+        if (has_name(dext, ndext, "VK_NV_low_latency2")) { g_reflex_ext = 1; D.exts[D.next++] = "VK_NV_low_latency2"; }
+        else printf("nvn_reflex: the device has no VK_NV_low_latency2: Reflex is off, display.c paces as before\n");
+    }
     if (has_name(dext, ndext, "VK_KHR_portability_subset")) {      /* macOS (MoltenVK): a device that has it must be given it */
         /* its features are off unless asked for, like any other: view swizzles, comparison samplers set per use and the
          * samplers' LOD bias among them (the validation layer named all three in the first scenes) */
@@ -1085,6 +1089,7 @@ static uint64_t cmd_submit(VkSemaphore wait, VkSemaphore signal) {
     if (signal) { sb.signalSemaphoreCount = 1; sb.pSignalSemaphores = &signal; }
     sb.commandBufferCount = ncb; sb.pCommandBuffers = cbs;
     g_bc_sub_slot = R.cur;
+    if (signal) nvn_reflex_submit(&sb);                    /* Reflex: this submission makes the frame that is presented next */
     VKC(vkQueueSubmit(V.queue, 1, &sb, s->fence));
     g_bc_sub_slot = -1;
     s->pending = 1; s->serial = ++R.serial;
@@ -8168,6 +8173,37 @@ int display_present_defer(void); int display_present_due(void); void display_pre
 static struct { int on, suboptimal, fight, gen; VkSwapchainKHR sc; uint32_t index; VkSemaphore rend; } g_pend[2];
 static int g_pend_recreate;
 static volatile LONG64 g_gap_prev, g_gap_max, g_wd_beat;
+/* The gap between the generated picture and the real frame that follows it (frame generation): the number Reflex +
+ * DLSS-G is said to keep small. Marked from the present paths, reported with the other numbers at exit (AG_L1). */
+static LONG64 g_pair_t0, g_pair_hist[1001], g_pair_n;
+static double g_pair_sum;
+static double g_pair_max_ms;
+static void pair_mark(int k) {
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    if (k == 0) { g_pair_t0 = t.QuadPart; return; }
+    if (!g_pair_t0) return;
+    QueryPerformanceFrequency(&f);
+    double ms = (double)(t.QuadPart - g_pair_t0) * 1000.0 / (double)f.QuadPart;
+    g_pair_t0 = 0;
+    int bin = (int)(ms * 10.0);
+    if (bin < 0) bin = 0;
+    if (bin > 1000) bin = 1000;
+    g_pair_hist[bin]++; g_pair_n++; g_pair_sum += ms;
+    if (ms > g_pair_max_ms) g_pair_max_ms = ms;
+}
+static void nvn_fg_pair_report(FILE *out) {
+    if (!g_pair_n) return;
+    double med = 0, p95 = 0;
+    LONG64 acc = 0;
+    for (int b = 0; b <= 1000; b++) {
+        acc += g_pair_hist[b];
+        if (!med && acc >= g_pair_n / 2) med = (b + 0.5) / 10.0;
+        if (!p95 && acc >= (LONG64)((double)g_pair_n * 0.95)) p95 = (b + 0.5) / 10.0;
+    }
+    fprintf(out, "nvn_vk_fg_pair: %lld pairs: generated picture -> real frame %.2f ms mean, %.2f median, %.2f 95 %%, %.2f max\n",
+            (long long)g_pair_n, g_pair_sum / (double)g_pair_n, med, p95, g_pair_max_ms);
+}
 static void fg_arm(void); static VTex *fg_make(Tex *t, VTex *vt, LONG64 now); static int fg_extrapolate(void);      /* nvn_vk_fg.c */
 static void present_flush_one(int k) {
     if (!g_pend[k].on) return;
@@ -8176,8 +8212,10 @@ static void present_flush_one(int k) {
     if (g_pend[k].sc != V.swapchain || !V.swapchain) return;      /* the swapchain was made again meanwhile: the image went with it */
     VkPresentInfoKHR pr = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pr.waitSemaphoreCount = 1; pr.pWaitSemaphores = &g_pend[k].rend; pr.swapchainCount = 1; pr.pSwapchains = &g_pend[k].sc; pr.pImageIndices = &g_pend[k].index;
+    nvn_reflex_present_start();                          /* Reflex: the markers of the driver's timing report */
     LONG64 qp0 = tk();
     VkResult r = vkQueuePresentKHR(V.queue, &pr);
+    nvn_reflex_present_end();
     if (!k) {
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
         display_present_time_ms((double)(tk() - qp0) * 1000.0 / (double)fq.QuadPart);
@@ -8186,6 +8224,7 @@ static void present_flush_one(int k) {
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || g_pend[k].suboptimal) g_pend_recreate = 1;
     else vk_ok("vkQueuePresentKHR", r);
     if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) { LONG64 nowt = tk(); if (g_gap_prev && nowt - g_gap_prev > g_gap_max) g_gap_max = nowt - g_gap_prev; g_gap_prev = nowt; g_wd_beat = nowt; }
+    if (k == 0) { if (g_pend[0].gen) pair_mark(0); } else pair_mark(1);      /* the generated -> real pair (AG_L1) */
     if (g_pend[k].gen) fg_arm();
 }
 static void present_flush(void) { present_flush_one(0); present_flush_one(1); }      /* everything kept, in order */
@@ -8500,8 +8539,11 @@ swap: ;
             if (display_present_due()) present_flush_one(0);
             r = VK_SUCCESS;
         } else {
+        nvn_reflex_present_start();                      /* Reflex: the markers of the driver's timing report */
         LONG64 qp0 = tk();
         r = vkQueuePresentKHR(V.queue, &pr);
+        nvn_reflex_present_end();
+        if (gen && fgp == 0) pair_mark(0);               /* the pair starts with the generated picture's present (AG_L1) */
         if (!progress) {
             LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
             display_present_time_ms((double)(tk() - qp0) * 1000.0 / (double)fq.QuadPart);
