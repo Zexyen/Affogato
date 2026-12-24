@@ -22,7 +22,7 @@ and the link step splits the runtime from the player's tables (below).
 
 ```
 cargo build --release --manifest-path tools/agbuild/Cargo.toml
-tools/agbuild/target/release/agbuild setup --dump <folder|.nsp|.xci> [--update <.nsp|.xci>] [--keys <prod.keys>]
+tools/agbuild/target/release/agbuild setup --dump <folder|.nup|.nsp|.xci> [--update <.nup|.nsp|.xci>] [--keys <prod.keys>]
                                            [--title-keys <title.keys>] [--jobs N] [--only <step> | --from <step>] [--status]
                                            [--accept-modified] [--move-dump] [--mods <folder>] [--llvm <folder>]
 ```
@@ -42,6 +42,8 @@ Your dump is one of these, made from your own console and game copy:
 
 - **an extracted folder**: `exefs/` (`main`, `sdk`, `subsdk*`, `rtld`, `main.npdm`, plain NSO files) and `romfs/` (the
   game's data archives and assets);
+- **a `.nup`** package ([NUP](https://github.com/a55uka/nup), `src/switch/nup.rs`): unencrypted, so no keys are read. When it
+  holds the update too, the build this port handles is picked from it; an update in a second `.nup` goes in `--update`;
 - **`.nsp` / `.xci`** packages (the base game and its update, a merged package, or a folder holding both) with your own
   `prod.keys` (`--keys`, or found beside the packages or in `~/.switch/`; `src/switch/`). No keys are shipped.
 

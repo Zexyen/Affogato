@@ -48,7 +48,7 @@ See [`AGENTS.md`](AGENTS.md) (imported by [`CLAUDE.md`](CLAUDE.md)) for the full
 2. Point `tools/<buildtool>/src/main.rs` (`#[path = ...] mod game;`) at `games/<yours>` and set `NAME` in its `mod.rs`.
 3. Fill in the dump identity (`EXEFS`, `REQUIRED`, `ROMFS_FILES`, `ROMFS_MANIFEST`) and `is_game`. Until then `<buildtool> setup` stops at `verify`.
 4. Adapt the SDK boundary if your game uses a different `nnSdk` version than 13.3.2 (see [`docs/SDK_VERSIONING.md`](docs/SDK_VERSIONING.md)).
-5. `<buildtool> smoke` builds the runtime and a stand-in program with no dump; `<buildtool> setup --dump <folder>` builds a game.
+5. `<buildtool> smoke` builds the runtime and a stand-in program with no dump; `<buildtool> setup --dump <folder|.nup|.nsp|.xci>` builds a game (its README, "Steps").
 6. Game fixes go in the game folder: an address in `HOST_OVERRIDES` and its `h_<name>` in `game_shim_eh.c`, more sources in `RUNTIME_SOURCES`, settings of its own as rows of `runtime/pcmenu.c`.
 7. Complete the required PC feature set for every project derived from Affogato:
    - **Launcher & Settings UI**: Affogato ships a clean generic dark-slate launcher (`launcher/`) and matching in-game PC Settings drawer (`runtime/pcmenu.c`). Treat it as temporary template scaffolding and redesign/theme it to match the target game's art direction, typography, layout, and build estimates.
