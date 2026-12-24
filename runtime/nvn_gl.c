@@ -4738,6 +4738,7 @@ static void texb_get_samples(Ctx *c) { RET(TB->samples); }
 
 static void tex_initialize(Ctx *c) {                   /* (texture, builder) */
     Tex *t = hnew(A0, K_TEX, sizeof *t);
+    t->guest = A0;                                 /* before the SDK call below, which leaves its result in x0 */
     uint64_t mem = 0, size = 0;
     memcpy(&t->b, P(A1), sizeof t->b);
     if (t->b.pool && nvn_pool_range(t->b.pool, &mem, &size) && mem) { t->mem = (uint8_t *)P(mem) + t->b.offset; t->limit = (uint8_t *)P(mem) + size; }
@@ -4752,7 +4753,6 @@ static void tex_initialize(Ctx *c) {                   /* (texture, builder) */
         uint64_t real = nvn_sdk_texture_storage_size(c, &r);
         if (real) t->storage = (size_t)real;
     }
-    t->guest = A0;
     do { t->all_next = g_all_tex; } while (InterlockedCompareExchangePointer((void *volatile *)&g_all_tex, t, t->all_next) != t->all_next);
     RET(1);
 }
