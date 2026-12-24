@@ -43,7 +43,7 @@ Before building out game-specific features, pick consistent project identifiers 
 2. **Build tool & CI**
    - Rename `tools/agbuild/` (`Cargo.toml`, `Cargo.lock`, `README.md`) and update all emitted filenames, env vars, and error/log messages in `src/target.rs`, `src/link.rs`, `src/setup.rs`, `src/smoke.rs`, `src/compile.rs`, `src/lprof.rs`, `src/golden.rs`, etc.
    - Update `tools/lifter-check/src/main.rs` and `.gitattributes`.
-   - Rename `.github/workflows/agbuild.yml` and update both workflows (`.github/workflows/release.yml`, build/test workflow) for the new tool, library, executable, and archive names.
+   - Rename `.github/workflows/agbuild.yml` and update the workflows (`.github/workflows/release.yml`, `.github/workflows/lifter-check.yml`, build/test workflow) for the new tool, library, executable, and archive names.
    - Re-run tests and re-bless golden outputs (`<BUILDTOOL>_BLESS=1 cargo test --release`) once output strings change.
 3. **Runtime binaries, libraries, symbols, and metadata**
    - `runtime/ag_main.c` -> `runtime/<prefix>_main.c` and `runtime/ag_tables.c` -> `runtime/<prefix>_tables.c` (and update `TABLE_SOURCES` / link rules).
