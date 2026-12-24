@@ -50,6 +50,7 @@ const HOST_SOURCES: &[&str] = &[
     "nntime.c",
     "nnhid.c",
     "nnpad_sdl.c",
+    "nnpad_renhdrum.c",
     "display.c",
     "nnpl.c",
     "nnfontll.c",

@@ -32,6 +32,7 @@ AI helped in reverse engineering the game, with Ghidra and the open-source proje
 | `runtime/third_party/fsr3/` (issue 118) | [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) tag v1.1.4 (commit `c6efa6b`, 2025-05-08): the FSR 3.1.4 upscaler's GLSL passes and GPU headers, 27 files, copied; `runtime/nvn_vk_fsr.c` ports the host logic of the SDK's `ffx_fsr3upscaler.cpp` (constants, resources, clears, the order of the passes) to C | MIT (`runtime/third_party/fsr3/LICENSE.txt`) | One line: `rw_luma_history`'s format qualifier `rgba8` became `rgba16f`, the format AMD's host gives that image (marked `[witchtime]`) |
 | `runtime/third_party/ffx_api/` | [AMD FSR SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) tag v2.4.0 (commit `7539ae8`, 2026-10-28): the FSR API's C headers `ffx_api.h`, `ffx_api_types.h`, `vk/ffx_api_vk.h`, `ffx_upscale.h`, `ffx_framegeneration.h` and `ffx_framegeneration_api_types.h`, 6 files, copied; `runtime/nvn_vk_fsr4.c` and `runtime/nvn_vk_fg.c` call AMD's DLLs through them (no DLL of AMD's is here or in a release: `agbuild runtimes` downloads them from this tag on the player's PC once the player accepts AMD's licence, or the player puts their own copies there) | MIT (`runtime/third_party/ffx_api/LICENSE.txt`) | None |
 | `runtime/nvn_vk_fg.c`, the DLSS part | The names of NVIDIA's frame generation parameters as [dlssg-to-fsr3](https://github.com/Nukem9/dlssg-to-fsr3) (Nukem9) reads them in `source/maindll/FFFrameInterpolator.cpp`; no code copied | GPL-3.0 | — |
+| `runtime/third_party/renhdrum.h` | [RenHDrum](https://github.com/trzz1214/RenHDrum) v0.8.0 by Three-Dola: C ABI header for runtime-loaded DualSense HD Rumble translation (`renhdrum.dll` / `librenhdrum.so` / `librenhdrum.dylib`) | MIT OR Apache-2.0 (`runtime/third_party/LICENSE-RenHDrum-MIT.txt`) | None |
 
 Our own files (everything else: `scripts/`, `launcher/`, `tests/`, `tools/` apart from the ports above, among them
 `tools/agbuild/src/sdklift.rs` and `tools/agbuild/src/tables.rs`, new runtime files) are under the same licence.
@@ -61,6 +62,8 @@ No code is copied from these; they are named in comments as the source of number
 |---|---|---|
 | llvm-mingw (LLVM / clang 23.1.2, lld, mingw-w64 headers and runtime), the default toolchain | 20260922 | LLVM: Apache-2.0 with LLVM exception; mingw-w64: ZPL 2.1, public domain and others (`COPYING.MinGW-w64-runtime.txt`) |
 | SDL3 | 3.4.18 | zlib |
+| libusb (`libusb-1.0.dll`, loaded by SDL3 in the Windows release for Switch 2 controllers and GameCube adapters) | 1.0.30 | LGPL-2.1 |
+| [RenHDrum](https://github.com/trzz1214/RenHDrum) (`renhdrum.dll` / `librenhdrum.so` / `librenhdrum.dylib`, loaded at run time for DualSense HD Rumble translation, by Three-Dola) | 0.8.0 | MIT OR Apache-2.0 |
 | Vulkan-Headers | vulkan-sdk-1.4.341.0 | Apache-2.0 / MIT |
 | glslang (built into `ag_glslang.dll`) | 16.6.0 | BSD-3-Clause, Apache-2.0 and others (see its LICENSE.txt) |
 | LLVM / clang (optional MSVC build, `--toolchain msvc`) | 9.0.0 | Apache-2.0 with LLVM exception |

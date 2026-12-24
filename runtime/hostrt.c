@@ -475,6 +475,7 @@ void display_report(FILE *out);              /* display.c */
 void audio_report(FILE *out);                /* nnaudio.c: underruns of the run */
 void hid_report(FILE *out);                  /* nnhid.c: synthetic XInput pad (AG_XINPUT_SYNTH) */
 void os_thread_report(FILE *out);            /* os_threads.c: every thread the game created, with its nn::os arguments */
+void nnpad_shutdown(void);                   /* nnpad_sdl.c: stops the rumble and closes the pads */
 
 
 void report_and_exit(int code) {
@@ -486,8 +487,11 @@ void report_and_exit(int code) {
     audio_report(stdout);
     hid_report(stdout);
     os_thread_report(stdout);
-    if (g_trace) { print_import_summary(g_trace); print_hostfn_summary(g_trace); fclose(g_trace); }
+    /* flushed, not closed: the game's threads still run here, and an import on its first calls writes to g_trace
+     * (trace_printf); a closed FILE there was "free(): invalid pointer" on quit (Hotel Luigi #115). The process ends below. */
+    if (g_trace) { print_import_summary(g_trace); print_hostfn_summary(g_trace); fflush(g_trace); }
     fflush(stdout);
+    if (code == 0 || code == 86) nnpad_shutdown();           /* a quit or a program switch (b3_imports.c), not a fault: it takes the pads' lock */
     ExitProcess((UINT)code);
 }
 
