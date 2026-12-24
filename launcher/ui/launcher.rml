@@ -59,18 +59,29 @@
 		<div class="lead-block">
 			<h2>Select your game dump</h2>
 			<div class="accent-rule"></div>
-			<p>Choose a folder containing the <em>exefs</em> and <em>romfs</em> extracted from your own console. Nothing is downloaded, decrypted, or sent anywhere.</p>
+			<p>Choose your own dump: a folder with <em>exefs</em> and <em>romfs</em>, or the game's <em>.nup</em>, <em>.xci</em> or <em>.nsp</em> (the last two are read with your console's <em>prod.keys</em>). Nothing is downloaded or sent anywhere.</p>
 			<p>The launcher builds a native executable locally on this PC. You only run this once; updates rebuild only what changed.</p>
 		</div>
 	</div>
 	<div class="main-pane">
 		<div class="card">
-			<div class="label">DUMP FOLDER</div>
+			<div class="label">DUMP FOLDER OR GAME FILE</div>
 			<div class="field-row">
 				<input type="text" class="text autofocus" data-value="dump"/>
-				<div class="btn" data-event-click="browse()"><span>Browse</span></div>
+				<div class="btn" data-event-click="browse('folder')"><span>Folder</span></div>
+				<div class="btn" data-event-click="browse('game')"><span>File</span></div>
 			</div>
-			<div class="row">
+			<div class="field-row" data-if="is_package">
+				<div class="label side">UPDATE (OPTIONAL)</div>
+				<input type="text" class="text" data-value="update_file"/>
+				<div class="btn" data-event-click="browse('update')"><span>Browse</span></div>
+			</div>
+			<div class="field-row" data-if="is_package &amp;&amp; !is_nup">
+				<div class="label side">PROD.KEYS</div>
+				<input type="text" class="text" data-value="keys_file"/>
+				<div class="btn" data-event-click="browse('keys')"><span>Browse</span></div>
+			</div>
+			<div class="row" data-if="!is_package">
 				<div class="switch" data-class-on="move_dump" data-event-click="toggle_move()"><div class="knob"></div></div>
 				<div class="what">
 					<div class="name">{{ move_dump ? 'Move game data into build folder' : 'Copy game data into build folder' }}</div>
@@ -97,7 +108,7 @@
 			</div>
 		</div>
 	</div>
-	<div class="band">{{ verified ? 'Your dump is verified. Begin the build.' : 'Choose the dump folder, then check the dump.' }}</div>
+	<div class="band">{{ verified ? 'Your dump is verified. Begin the build.' : 'Choose the folder or game file, then check the dump.' }}</div>
 	<div class="foot">
 		<div class="fl">Build time and disk space depend on the target game  ·  Close any time to resume later</div>
 		<div class="grow"></div>
@@ -215,10 +226,11 @@
 			<h2>Settings</h2>
 			<div class="accent-rule"></div>
 			<p>The in-game PC Settings panel (F1, or Start + Select) provides these options live while playing.</p>
-			<p data-if="tab == 0">Window mode, resolution, vertical sync, and launcher shortcuts.</p>
+			<p data-if="tab == 0">Window mode, window size, vertical sync and frame rate.</p>
 			<p data-if="tab == 1">Internal resolution, HDR output, and aspect handling.</p>
 			<p data-if="tab == 2">Upscalers, sharpening and frame generation. All experimental.</p>
 			<p data-if="tab == 3">Prompts, input devices and mouse right stick. Full keyboard &amp; controller button remapping is in PC Settings (F1 / Start + Select) or config/controllers.ini.</p>
+			<p data-if="tab == 4">The launcher itself, and a shortcut to the game.</p>
 			<p class="small" data-if="tab == 1">{{ tex_note }}</p>
 			<p class="small" data-if="tab == 2 &amp;&amp; vendor_why != ''">{{ vendor_why }}</p>
 			<p class="small" data-if="tab == 2 &amp;&amp; (get_dlss || get_fsr4)"><span data-if="get_dlss">Get DLSS accepts the NVIDIA RTX SDKs license (github.com/NVIDIA/DLSS) and downloads NVIDIA's files. </span><span data-if="get_fsr4">Get FSR 4 accepts the AMD FSR SDK license (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and downloads AMD's files. </span>They stay in this folder: never share it with them.</p>
@@ -231,6 +243,7 @@
 			<div class="tab" data-class-on="tab == 1" data-event-click="tab(1)"><div>Graphics</div></div>
 			<div class="tab" data-class-on="tab == 2" data-event-click="tab(2)"><div>Upscaling</div></div>
 			<div class="tab" data-class-on="tab == 3" data-event-click="tab(3)"><div>Controls</div></div>
+			<div class="tab" data-class-on="tab == 4" data-event-click="tab(4)"><div>General</div></div>
 			<img class="gl" data-attr-src="glyph_tab_r" data-event-click="tab(tab + 1)"/>
 		</div>
 		<div class="card settings-card">
@@ -256,7 +269,7 @@
 					<div class="btn side" data-if="tex_remove" data-event-click="remove_textures()"><span>Remove</span></div>
 				</span>
 			</div>
-			<div class="srow tex" data-if="tab == 0">
+			<div class="srow tex" data-if="tab == 4">
 				<div class="k">
 					<div class="s-name">Desktop shortcut</div>
 					<div class="note">{{ shortcut_note }}</div>

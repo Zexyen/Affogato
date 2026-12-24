@@ -11,8 +11,13 @@ namespace update {
 
 enum class State { none, checking, available, working, failed, done };   // checking: check() has not heard from GitHub yet
 
-// in the background (State::checking until GitHub answers, at most 20 s); only in a release build (AG_VERSION vX.Y.Z)
+// config/launcher.ini check_updates (on unless it says off)
+bool enabled(const Paths& paths);
+// in the background (State::checking until GitHub answers, at most 20 s); only in a release build (AG_VERSION vX.Y.Z),
+// with check_updates on and not under RecompLauncher
 void check(const Paths& paths);
+// the player turned the checks off: a check under way or an offered release is dropped (not an install)
+void cancel();
 // downloads and installs the release check() found, in the background
 void start(const Paths& paths);
 // where it is: the release's tag, and a line for the screen

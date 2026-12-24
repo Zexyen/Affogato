@@ -5,6 +5,8 @@
 #include "update.h"
 #include <algorithm>
 #include <cmath>
+#include <csignal>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -64,7 +66,7 @@ const char* phase_of(const std::string& step)
 struct SettingDef {
 	const char *key, *name, *note;
 	std::vector<std::pair<const char*, const char*>> options;   // value in the file, what the screen shows
-	int tab = 0;                                                // the section of the settings screen: 0 Display, 1 Graphics, 2 Upscaling, 3 Controls
+	int tab = 0;                                                // the section of the settings screen: 0 Display, 1 Graphics, 2 Upscaling, 3 Controls, 4 General
 	const char *dflt = nullptr;                                 // the reader's value when the key is not in the file; else the first option
 	const char *file = "/graphics.ini", *section = "";
 };
@@ -89,8 +91,6 @@ const std::vector<SettingDef>& setting_defs()
 			 {"240", "240 fps"}, {"360", "360 fps"}, {"480", "480 fps"}, {"720", "720 fps"}, {"960", "960 fps"}}, 0},
 		{"cutscene_fps", "Cutscene frame rate", "30 or 60 fps when frame rate is 60; matches target above 60",
 			{{"30", "30 fps"}, {"60", "60 fps"}}, 0},
-		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
-		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 0, nullptr, "/launcher.ini"},
 		{"resolution_scale", "Internal resolution", "What the game renders at, times its own size",
 			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
@@ -125,6 +125,9 @@ const std::vector<SettingDef>& setting_defs()
 			{{"off", "Off"}, {"stick", "Right stick"}, {"on", "On"}}, 3, "on", "/controllers.ini", "keyboard"},
 		{"mouse_invert_y", "Mouse invert Y", "On: the mouse up turns the camera down",
 			{{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "keyboard"},
+		// the launcher's own (config/launcher.ini; the game never reads it): App::sound, update::check
+		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
+		{"check_updates", "Check for updates", "Asks GitHub for a newer release at each start", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 	};
 	return d;
 }
@@ -238,7 +241,7 @@ VendorFetch& vendor_fetch()
 bool has_dlss(const std::string& root)
 {
 #ifdef _WIN32
-	return file_exists(root + "/nvngx_dlss.dll") && file_exists(root + "/nvngx_dlssg.dll");    // (and frame generation's)
+	return file_exists(root + "/nvngx_dlss.dll");    // (frame generation's nvngx_dlssg.dll is optional: the game's log says when it is missing)
 #else
 	std::error_code ec;
 	for (const auto& e : std::filesystem::directory_iterator(root, ec))
@@ -252,9 +255,67 @@ bool has_dlss(const std::string& root)
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------- start and loop
+App::~App()
+{
+	release_window();
+	if (window)
+		SDL_DestroyWindow(window);
+	close_log();
+}
+
+// written fresh at every start: the Windows launcher has no console, so a start that stops leaves its reason here
+void App::open_log()
+{
+	std::error_code ec;
+	std::filesystem::create_directories(paths.logs, ec);
+	log_path = paths.logs + "/launcher.log";
+	log_file = std::fopen(log_path.c_str(), "wb");
+	const int v = SDL_GetVersion();
+	log_line("launcher: %s (SDL %d.%d.%d)", AG_VERSION, SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v));
+	log_line("launcher: repo=%s%s%s", paths.repo.c_str(), paths.data.empty() ? "" : " data=", paths.data.c_str());
+}
+
+void App::close_log()
+{
+	if (system)
+		system->log_file = nullptr;
+	if (log_file)
+		std::fclose(log_file);
+	log_file = nullptr;
+}
+
+void App::log_line(const char* fmt, ...)
+{
+	if (!log_file)
+		return;
+	va_list ap;
+	va_start(ap, fmt);
+	std::vfprintf(log_file, fmt, ap);
+	va_end(ap);
+	std::fputc('\n', log_file);
+	std::fflush(log_file);
+}
+
+// a start that cannot go on: stderr, the log, and on Windows a message box naming the log (LAUNCHER_NO_DIALOG: none)
+void App::fail(const std::string& message)
+{
+	std::fprintf(stderr, "launcher: %s\n", message.c_str());
+	log_line("launcher: ERROR: %s", message.c_str());
+	release_window();
+	if (window)
+		SDL_DestroyWindow(window);
+	window = nullptr;
+	close_log();
+#ifdef _WIN32
+	if (!std::getenv("LAUNCHER_NO_DIALOG"))
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, APP_NAME, (message + "\n\nLog: " + log_path).c_str(), nullptr);
+#endif
+}
+
 bool App::init(int argc, char** argv)
 {
-	paths = Paths::find(argv[0]);
+	paths = Paths::find(argc, argv);
+	open_log();
 	for (int i = 1; i < argc; i++)
 		if (!std::strcmp(argv[i], "--returned") && i + 1 < argc)
 			returned_code = std::atoi(argv[i + 1]);
@@ -269,21 +330,34 @@ bool App::init(int argc, char** argv)
 	SDL_SetAppMetadata(APP_NAME, nullptr, APP_ID);
 	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS))
 	{
-		std::fprintf(stderr, "launcher: SDL cannot start: %s\n", SDL_GetError());
+		fail(std::string("SDL cannot start: ") + SDL_GetError());
 		return false;
 	}
+	const char* driver = SDL_GetCurrentVideoDriver();
+	log_line("launcher: video driver=%s", driver ? driver : "(none)");
 	if (!create_window() || !create_ui())
+	{
+		SDL_Quit();
 		return false;
+	}
 	SetupState st = SetupState::read(paths.build);
-	dump = st.dump;
-	model.DirtyVariable("dump");            // (the folder box was made when the model was, still empty)
+	dump = st.dump, update_file = st.update, keys_file = st.keys;
+	dump_changed();                         // (the boxes were made when the model was, still empty)
 	refresh_title();
 	refresh_build();
 	update::check(paths);
 	if (const char* t = std::getenv("LAUNCHER_TAB"))       // test aid: the settings' section
-		tab = std::atoi(t) % 4, model.DirtyVariable("tab");   // (the model was made with section 0)
+		tab = std::atoi(t) % 5, model.DirtyVariable("tab");   // (the model was made with section 0)
 	if (const char* s = std::getenv("LAUNCHER_SCREEN"))    // test aid: start on another screen (setup, build, mods, settings)
 		go(s);
+	if (const char* shot = std::getenv("LAUNCHER_SHOT"); shot && shot[0])
+	{                                                      // test aid: a picture of the first screen, the window never shown
+		save_shot(shot);
+		running = false;
+		return true;
+	}
+	SDL_ShowWindow(window);
+	rescale();
 	return true;
 }
 
@@ -305,38 +379,54 @@ bool App::create_window()
 	// macOS: the screens are drawn with Metal (SDL's GPU API has no Vulkan there), and the game makes a window of its own
 	const SDL_WindowFlags api = SDL_WINDOW_METAL;
 	const SDL_GPUShaderFormat shaders = SDL_GPU_SHADERFORMAT_MSL;
+	const char* api_name = "Metal";
 #else
 	const SDL_WindowFlags api = SDL_WINDOW_VULKAN;
 	const SDL_GPUShaderFormat shaders = SDL_GPU_SHADERFORMAT_SPIRV;
+	const char* api_name = "Vulkan";
 #endif
-	window = SDL_CreateWindow(APP_NAME, w, h, api | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+	// hidden until the GPU device and the screens are ready (init): a start that stops never flashes an empty window
+	window = SDL_CreateWindow(APP_NAME, w, h, api | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
 	if (!window)
 	{
-		std::fprintf(stderr, "launcher: no window: %s\n", SDL_GetError());
+		fail(std::string("no window: ") + SDL_GetError());
 		return false;
 	}
 	SDL_SetWindowMinimumSize(window, 640, 400);
 	gpu = SDL_CreateGPUDevice(shaders, false, nullptr);
-	if (!gpu || !SDL_ClaimWindowForGPUDevice(gpu, window))
+	gpu_claimed = gpu && SDL_ClaimWindowForGPUDevice(gpu, window);
+	if (!gpu_claimed)
 	{
-		std::fprintf(stderr, "launcher: no Vulkan device for the launcher's screens: %s\n", SDL_GetError());
+		fail(std::string(gpu ? "the launcher's window cannot be used with " : "no device for the launcher's screens with ") + api_name + ": " + SDL_GetError() +
+			"\n\nMake sure your graphics driver is up to date and supports " + api_name + ".");
 		return false;
 	}
+	const char* driver = SDL_GetGPUDeviceDriver(gpu);
+	log_line("launcher: GPU driver=%s", driver ? driver : "(none)");
 	// mailbox when there is one, as the game does (runtime/nvn_vk.c): KWin 6.8 gave a FIFO window 20 frames a second
-	// (vkcube too). Mailbox does not wait for the display, so run() keeps the frames to its refresh
-	if (SDL_WindowSupportsGPUPresentMode(gpu, window, SDL_GPU_PRESENTMODE_MAILBOX))
+	// (vkcube too). Mailbox does not wait for the display, so run() keeps the frames to its refresh. SDL keeps the mode
+	// for the swapchain it makes again when the hidden window is shown
+	const bool mailbox = SDL_WindowSupportsGPUPresentMode(gpu, window, SDL_GPU_PRESENTMODE_MAILBOX) &&
 		SDL_SetGPUSwapchainParameters(gpu, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_MAILBOX);
+	log_line("launcher: present mode=%s", mailbox ? "mailbox" : "vsync");
 	return true;
 }
 
 bool App::create_ui()
 {
-	render = std::make_unique<UiRender>(gpu, window);
-	system = std::make_unique<SlowSystem>(window);
+	// the system interface first: the renderer's shader and pipeline errors then reach launcher.log
+	system = std::make_unique<SlowSystem>(window, log_file);
 	Rml::SetSystemInterface(system.get());
+	render = std::make_unique<UiRender>(gpu, window);
+	if (!system->last_error.empty())
+	{
+		fail("the launcher's renderer cannot start: " + system->last_error);
+		return false;
+	}
 	Rml::SetRenderInterface(render.get());
 	Rml::SetTextInputHandler(&ime);
 	Rml::Initialise();
+	rml_inited = true;
 	// by file, with the family named here: the files of one family do not all carry the same family name
 	struct Font { const char *file, *family; Rml::Style::FontStyle style; int weight; };
 	const Font fonts[] = {
@@ -351,6 +441,7 @@ bool App::create_ui()
 		if (!bytes)
 		{
 			std::fprintf(stderr, "launcher: font %s missing\n", f.file);
+			log_line("launcher: font %s missing", f.file);
 			continue;
 		}
 		font_data.emplace_back(static_cast<Rml::byte*>(bytes), static_cast<Rml::byte*>(bytes) + size);   // RmlUi keeps using it
@@ -359,14 +450,19 @@ bool App::create_ui()
 	}
 	int pw = 0, ph = 0;
 	SDL_GetWindowSizeInPixels(window, &pw, &ph);
-	ctx = Rml::CreateContext("main", {pw, ph});
+	if (pw <= 0 || ph <= 0)                      // a hidden window may have no pixels yet
+		SDL_GetWindowSize(window, &pw, &ph);
+	ctx = Rml::CreateContext("main", {std::max(pw, 1), std::max(ph, 1)});
 	if (!ctx)
+	{
+		fail("cannot create the launcher's RmlUi context");
 		return false;
+	}
 	bind_model();
 	Rml::ElementDocument* doc = ctx->LoadDocument(paths.ui + "/launcher.rml");
 	if (!doc)
 	{
-		std::fprintf(stderr, "launcher: cannot load %s/launcher.rml\n", paths.ui.c_str());
+		fail("cannot load " + paths.ui + "/launcher.rml");
 		return false;
 	}
 	doc->Show();
@@ -427,11 +523,14 @@ void App::bind_model()
 	c.Bind("app_name", &app_name);
 	c.Bind("stale", &stale);
 	c.Bind("status_bad", &status_bad);
-	c.Bind("status_title", &status_title);
 	c.Bind("status_line", &status_line);
 	c.Bind("footer_info", &footer_info);
 	c.Bind("update_tag", &update_tag);
 	c.Bind("dump", &dump);
+	c.Bind("update_file", &update_file);
+	c.Bind("keys_file", &keys_file);
+	c.Bind("is_package", &is_package);
+	c.Bind("is_nup", &is_nup);
 	c.Bind("checking", &checking);
 	c.Bind("verified", &verified);
 	c.Bind("move_dump", &move_dump);
@@ -518,7 +617,7 @@ void App::bind_model()
 		shortcut_note = said;
 		model.DirtyVariable("shortcut_note");
 	});
-	c.BindEventCallback("browse", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { browse(); });
+	c.BindEventCallback("browse", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) { browse(a.empty() ? "" : a[0].Get<Rml::String>()); });
 	c.BindEventCallback("check_dump", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { check_dump(); });
 	c.BindEventCallback("toggle_move", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
 		move_dump = !move_dump;
@@ -586,6 +685,8 @@ int App::run()
 		runner.stop();                       // the build resumes from this step next time
 	release_window();
 	SDL_DestroyWindow(window);
+	window = nullptr;
+	close_log();
 	SDL_Quit();
 	std::string tag, message;
 	if (update::state(tag, message) == update::State::done)
@@ -617,32 +718,114 @@ void App::draw()
 			sound(0);
 		last_focus = f;                          // compared only, never used: the element may be gone by then
 	}
+	auto failed = [this](const char* what) {
+		if (!draw_err_logged)
+			log_line("launcher: %s failed: %s", what, SDL_GetError());
+		draw_err_logged = true;
+	};
 	SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(gpu);
 	if (!cmd)
-		return;
+		return failed("SDL_AcquireGPUCommandBuffer");
 	SDL_GPUTexture* target = nullptr;
 	Uint32 w = 0, h = 0;
-	if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &target, &w, &h) || !target)
-	{
+	const bool ok = SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &target, &w, &h);
+	if (!ok || !target)
+	{                                            // no target alone is no error: the window is hidden or minimised
+		if (!ok)
+			failed("SDL_WaitAndAcquireGPUSwapchainTexture");
 		SDL_CancelGPUCommandBuffer(cmd);
 		return;
 	}
+	render_to(cmd, target, w, h);
+	SDL_SubmitGPUCommandBuffer(cmd);
+}
+
+void App::render_to(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, Uint32 w, Uint32 h)
+{
 	SDL_GPUColorTargetInfo clear{};
 	clear.texture = target;
 	clear.clear_color = {238 / 255.f, 237 / 255.f, 242 / 255.f, 1};   // pearl, the screens' ground
 	clear.load_op = SDL_GPU_LOADOP_CLEAR;
 	clear.store_op = SDL_GPU_STOREOP_STORE;
-	SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &clear, 1, nullptr));
+	if (SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &clear, 1, nullptr))
+		SDL_EndGPURenderPass(pass);
 	render->BeginFrame(cmd, target, w, h);
 	ctx->Render();
 	render->EndFrame();
-	SDL_SubmitGPUCommandBuffer(cmd);
+}
+
+// LAUNCHER_SHOT=<file.png>: the screen at its layout size, drawn off screen (a .bmp's bytes with an SDL before 3.4)
+void App::save_shot(const char* path)
+{
+	const Uint32 w = Uint32(LAYOUT_W), h = Uint32(LAYOUT_H);
+	ctx->SetDimensions({int(w), int(h)});
+	ctx->SetDensityIndependentPixelRatio(1);
+	ctx->Update();
+	focus_first();
+	for (int i = 0; i < 10; i++)                 // past the screen's fade-in (RmlUi takes an animation on by 0.1 s at most)
+	{
+		SDL_Delay(40);
+		ctx->Update();
+	}
+	const SDL_GPUTextureFormat fmt = SDL_GetGPUSwapchainTextureFormat(gpu, window);
+	SDL_GPUTextureCreateInfo ti{};
+	ti.type = SDL_GPU_TEXTURETYPE_2D;
+	ti.format = fmt;
+	ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+	ti.width = w;
+	ti.height = h;
+	ti.layer_count_or_depth = 1;
+	ti.num_levels = 1;
+	SDL_GPUTransferBufferCreateInfo bi{};
+	bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+	bi.size = w * h * 4;
+	SDL_GPUTexture* tex = SDL_CreateGPUTexture(gpu, &ti);
+	SDL_GPUTransferBuffer* buf = SDL_CreateGPUTransferBuffer(gpu, &bi);
+	SDL_GPUCommandBuffer* cmd = tex && buf ? SDL_AcquireGPUCommandBuffer(gpu) : nullptr;
+	bool ok = false;
+	if (cmd)
+	{
+		render_to(cmd, tex, w, h);
+		SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+		SDL_GPUTextureRegion src{};
+		src.texture = tex;
+		src.w = w;
+		src.h = h;
+		src.d = 1;
+		SDL_GPUTextureTransferInfo dst{};
+		dst.transfer_buffer = buf;
+		SDL_DownloadFromGPUTexture(copy, &src, &dst);
+		SDL_EndGPUCopyPass(copy);
+		if (SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd))
+		{
+			SDL_WaitForGPUFences(gpu, true, &fence, 1);
+			SDL_ReleaseGPUFence(gpu, fence);
+		}
+		if (void* mem = SDL_MapGPUTransferBuffer(gpu, buf, false))
+		{
+			const bool bgra = fmt == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM || fmt == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB;
+			SDL_Surface* s = SDL_CreateSurfaceFrom(int(w), int(h), bgra ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32, mem, int(w * 4));
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+			ok = s && SDL_SavePNG(s, path);
+#else
+			ok = s && SDL_SaveBMP(s, path);
+#endif
+			SDL_DestroySurface(s);
+			SDL_UnmapGPUTransferBuffer(gpu, buf);
+		}
+	}
+	if (!ok)
+		std::fprintf(stderr, "launcher: no picture written to %s: %s\n", path, SDL_GetError());
+	SDL_ReleaseGPUTransferBuffer(gpu, buf);
+	SDL_ReleaseGPUTexture(gpu, tex);
 }
 
 void App::rescale()
 {
 	int pw = 0, ph = 0;
 	SDL_GetWindowSizeInPixels(window, &pw, &ph);
+	if (pw <= 0 || ph <= 0)
+		return;
 	ctx->SetDimensions({pw, ph});
 	// the screens are laid out for 1280 x 800 dp and grow and shrink with the window, as a game's menus do
 	ctx->SetDensityIndependentPixelRatio(std::max(0.25f, std::min(pw / LAYOUT_W, ph / LAYOUT_H)));
@@ -657,7 +840,11 @@ void App::focus_first()
 	doc->GetElementsByClassName(list, "autofocus");                // the other screens' are there too, hidden (data-if)
 	for (Rml::Element* e : list)
 		if (e->IsVisible(true) && e->Focus(true))
+		{
+			e->ScrollIntoView(true);                       // a scrolled list (settings) back to its top for the new tab,
+			e->GetParentNode()->SetScrollTop(0);           // its padding too
 			return;
+		}
 }
 
 // ---------------------------------------------------------------------------------------------------- input
@@ -935,68 +1122,57 @@ void App::refresh_title()
 		struct stat st;
 		char when[64] = "";
 		if (stat((paths.build + "/" + GAME_LIB).c_str(), &st) == 0)
-			std::strftime(when, sizeof when, "%e %b", std::localtime(&st.st_mtime));
+			if (const std::tm* tm = std::localtime(&st.st_mtime))
+				std::strftime(when, sizeof when, "%e %b", tm);
 		when_built = when[0] == ' ' ? when + 1 : when;
 	}
 	if (us == update::State::working)
 	{
-		status_title = "UPDATING";
 		status_line = message;
 	}
 	else if (us == update::State::failed)
 	{
 		status_bad = true;
-		status_title = "UPDATE FAILED";
 		status_line = message;
 	}
 	else if (runner.running() && (job == Job::build || (job == Job::textures && !stale)))
 	{
-		status_title = job == Job::build ? "BUILDING" : "CONVERTING";
 		status_line = job == Job::textures ? "Converting textures. Play stops it and starts the game."
 			: built ? "Building. Play shows how far it is." : "Building. Close the window any time; it resumes.";
 	}
 	else if (stale)
 	{
-		status_title = "UPDATED";
 		status_line = "Now " AG_VERSION ". Rebuild before you play.";
 	}
 	else if (returned_code > 0)
 	{
 		status_bad = true;
-		status_title = "THE GAME STOPPED";
-		status_line = "The game stopped with exit code " + std::to_string(returned_code) + ". Its log is in build/run.";
+		status_line = "The game stopped with exit code " + std::to_string(returned_code) + ". Its log is in " + (paths.data.empty() ? "build/run." : paths.logs + ".");
 	}
 	else if (built && us == update::State::available)
 	{
-		status_title = "UPDATE AVAILABLE";
 		status_line = tag + " is out. Update installs it; Play starts this version.";
 	}
 	else if (built)
 	{
-		status_title = returned_code == 0 ? "WELCOME BACK" : "READY";
-		status_line = returned_code == 0 ? "Welcome back." : "Ready to play.";
+		status_line = "Ready to play.";
 	}
 	else
 	{
-		status_title = "NOT BUILT YET";
 		status_line = "Set up the build to play.";
 	}
-	const char* driver = gpu ? SDL_GetGPUDeviceDriver(gpu) : nullptr;
 	int mods_on = 0;
 	const SetupState st = SetupState::read(paths.build);
 	std::string mods_err;
 	for (const ModEntry& m : list_mods(paths, st.mods_dir.empty() ? paths.mods : st.mods_dir, mods_err))
 		mods_on += m.on;
-	footer_info = std::string(AG_VERSION " · ") + (driver && !std::strcmp(driver, "vulkan") ? "Vulkan" : driver ? driver : "") +
-		(pads.empty() ? " · Keyboard and mouse" : " · Controller connected");
+	footer_info = std::string(AG_VERSION) + (pads.empty() ? " · Keyboard and mouse" : " · Controller connected");
 	if (built)
 	{
-		footer_info += " · Built " + when_built + " from your dump";
+		footer_info += " · Built " + when_built;
 		if (mods_on)
 			footer_info += ", " + std::to_string(mods_on) + (mods_on == 1 ? " mod on" : " mods on");
 	}
-	if (!update_tag.empty() && us == update::State::available)
-		footer_info += " · Update " + update_tag + " available";
 	version = AG_VERSION;
 	// the staircase of bars
 	menu.clear();
@@ -1017,7 +1193,6 @@ void App::refresh_title()
 	model.DirtyVariable("built");
 	model.DirtyVariable("stale");
 	model.DirtyVariable("status_bad");
-	model.DirtyVariable("status_title");
 	model.DirtyVariable("status_line");
 	model.DirtyVariable("footer_info");
 	model.DirtyVariable("update_tag");
@@ -1058,8 +1233,8 @@ void App::refresh_build()
 	for (const std::string& s : all)
 		if (is_done(s))
 			progress += weight(s);
-	if (run && runner.current == "compile" && runner.to_compile > 0)
-		progress += weight("compile") * runner.compiled / runner.to_compile;
+	if (run && runner.to_compile > 0)            // compile, and convert from a package
+		progress += weight(runner.current) * runner.compiled / runner.to_compile;
 	const bool complete = !run && std::all_of(all.begin(), all.end(), is_done);
 	if (complete)
 		progress = 1;
@@ -1081,7 +1256,7 @@ void App::refresh_build()
 		else if (here)
 		{
 			r.state = "run";
-			if (runner.current == "compile" && runner.to_compile > 0)
+			if (runner.to_compile > 0)
 				r.note = std::to_string(runner.compiled) + " of " + std::to_string(runner.to_compile) + " files";
 			r.right = phase_of(runner.current);
 		}
@@ -1114,7 +1289,7 @@ void App::refresh_build()
 	{
 		std::string doing = phase_of(runner.current);
 		doing[0] = char(std::toupper(static_cast<unsigned char>(doing[0])));
-		if (runner.current == "compile" && runner.to_compile > 0)
+		if (runner.to_compile > 0)
 			doing += " " + std::to_string(runner.compiled) + " of " + std::to_string(runner.to_compile) + " files";
 		build_line = doing + ". Close the window any time; it resumes.";
 	}
@@ -1177,7 +1352,7 @@ void App::refresh_settings(int bumped)
 	for (size_t n = 0; n < defs.size(); n++)
 	{
 		const SettingDef& d = defs[n];
-		if (d.tab != tab)
+		if (d.tab != tab || (!UPDATE_REPO[0] && !std::strcmp(d.key, "check_updates")))   // no repository to update from: nothing to switch
 			continue;
 		std::string v = read_setting(paths.config, d);
 		int i = option_index(d, v);
@@ -1221,7 +1396,7 @@ void App::refresh_settings(int bumped)
 	else
 		std::snprintf(note, sizeof note, "Normally made after a build. Takes about 16 GB of disk (%.0f GB free), 16 minutes on 4 cores, roughly 33 on a Steam Deck. Less CPU work while playing, shorter stutters where an area starts.", room / 1e9);
 	tex_note = TEXTURES ? note : "";
-	tex_action = !TEXTURES || !built || complete || room + used < need ? "" : "CONVERT";
+	tex_action = !TEXTURES || !built || complete || room + used < need ? "" : "Convert";
 	tex_remove = TEXTURES && used > 0;
 	tex_switch = !TEXTURES || !complete ? "" : on ? "Turn off" : "Turn on";
 	for (const char* v : {"tex_note", "tex_action", "tex_remove", "tex_switch"})
@@ -1288,7 +1463,8 @@ void App::get_runtimes(const char* vendor)
 		VendorFetch& f = vendor_fetch();
 		std::lock_guard<std::mutex> l(f.m);
 		f.busy = false;
-		f.said = code ? (last.empty() ? "The download did not start" : last) : "";
+		// (exit 0 with "left as it is": the player's own copy of another set stays, and the row says why nothing came)
+		f.said = code ? (last.empty() ? "The download did not start" : last) : last.find("left as it is") != std::string::npos ? last : "";
 		f.gen++;
 	}).detach();
 	refresh_settings();
@@ -1297,7 +1473,7 @@ void App::get_runtimes(const char* vendor)
 
 void App::set_tab(int t)
 {
-	tab = (t + 4) % 4;
+	tab = (t + 5) % 5;
 	model.DirtyVariable("tab");
 	refresh_settings();
 	want_focus = true;
@@ -1317,6 +1493,13 @@ void App::step_setting(int index, int dir)
 		bump_count[index] = (std::abs(bump_count[index]) + 1) * (dir < 0 ? -1 : 1);
 	refresh_settings(index);
 	prompts_read();
+	if (!std::strcmp(d.key, "check_updates"))      // at once, not at the next start
+	{
+		if (update::enabled(paths))
+			update::check(paths);
+		else
+			update::cancel();
+	}
 	sound(0);                              // (after the write: switching the sounds on ticks, off does not)
 }
 
@@ -1396,19 +1579,75 @@ void App::remove_textures()
 }
 
 // ---------------------------------------------------------------------------------------------------- work
-void App::browse()
+static std::string extension(const std::string& path)
 {
-	SDL_ShowOpenFolderDialog(
-		[](void* user, const char* const* list, int) {
-			App* app = static_cast<App*>(user);
-			if (list && list[0])
-			{
-				std::lock_guard<std::mutex> lock(app->picked_mutex);
-				app->picked_folder = list[0];
-				app->picked = true;
-			}
-		},
-		this, window, dump.empty() ? nullptr : dump.c_str(), false);
+	const size_t dot = path.find_last_of("./\\");
+	std::string ext = dot == std::string::npos || path[dot] != '.' ? "" : path.substr(dot);
+	for (char& c : ext)
+		c = char(std::tolower(static_cast<unsigned char>(c)));
+	return ext;
+}
+
+// what: "folder" the dump folder, "game" a package in its place, "update" and "keys" the package's two other files
+void App::browse(const std::string& what)
+{
+	static const SDL_DialogFileFilter game[] = {{"Switch game (.nup, .xci, .nsp)", "nup;xci;nsp"}, {"All files", "*"}};
+	static const SDL_DialogFileFilter update[] = {{"Update (.nup, .nsp, .xci)", "nup;nsp;xci"}, {"All files", "*"}};
+	static const SDL_DialogFileFilter keys[] = {{"Console keys (prod.keys)", "keys"}, {"All files", "*"}};
+	struct Ask { App* app; std::string what; };
+	const SDL_DialogFileCallback got = [](void* user, const char* const* list, int) {
+		std::unique_ptr<Ask> ask(static_cast<Ask*>(user));
+		if (list && list[0])
+		{
+			std::lock_guard<std::mutex> lock(ask->app->picked_mutex);
+			ask->app->picked_path = list[0];
+			ask->app->picked_what = ask->what;
+			ask->app->picked = true;
+		}
+	};
+	const std::string& now = what == "update" ? update_file : what == "keys" ? keys_file : dump;
+	const char* at = !now.empty() ? now.c_str() : dump.empty() ? nullptr : dump.c_str();   // an empty box opens beside the game
+	Ask* ask = new Ask{this, what};
+	if (what == "game" || what == "update" || what == "keys")
+		SDL_ShowOpenFileDialog(got, ask, window, what == "game" ? game : what == "update" ? update : keys, 2, at, false);
+	else
+		SDL_ShowOpenFolderDialog(got, ask, window, at, false);
+}
+
+// the dump, its update or its keys were picked or typed (or read from the last build's): they are checked anew, the
+// package's rows come and go with it, and an empty keys box gets the prod.keys agbuild finds beside it or in an emulator's folder
+void App::dump_changed()
+{
+	const std::string ext = extension(dump);
+	is_nup = ext == ".nup";
+	is_package = is_nup || ext == ".xci" || ext == ".nsp";
+	const std::vector<std::string> tool = build_command(paths.repo, "find-keys");
+	const bool new_dump = dump_seen.rfind(dump + "\n", 0) != 0;    // (an emptied keys box stays empty)
+	if (new_dump && is_package && !is_nup && keys_file.empty() && !tool.empty() && file_exists(dump))
+	{
+		std::vector<std::string> args = tool;
+		args.insert(args.end(), {"--dump", dump});
+		int code = -1;
+		const std::string found = run_capture(args, paths.repo, &code);
+		if (code == 0)
+			keys_file = found.substr(0, found.find_first_of("\r\n"));
+	}
+	verified = false;
+	dump_modified = accept_modified = false;    // a new dump is checked as it is
+	dump_seen = dump + "\n" + update_file + "\n" + keys_file;
+	for (const char* v : {"dump", "update_file", "keys_file", "is_package", "is_nup", "verified", "dump_modified", "accept_modified"})
+		model.DirtyVariable(v);
+}
+
+// the dump for agbuild setup: the folder, or the package with its update and keys
+std::vector<std::string> App::dump_args() const
+{
+	std::vector<std::string> args = {"--dump", dump};
+	if (is_package && !update_file.empty())
+		args.insert(args.end(), {"--update", update_file});
+	if (is_package && !is_nup && !keys_file.empty())
+		args.insert(args.end(), {"--keys", keys_file});
+	return args;
 }
 
 void App::check_dump()
@@ -1417,14 +1656,21 @@ void App::check_dump()
 	{
 		if (dump.empty())
 		{
-			checks = {{"Choose the folder of your dump first", "", "fail"}};
+			checks = {{"Choose your dump folder or game file first", "", "fail"}};
 			model.DirtyVariable("checks");
 		}
 		return;
 	}
+	if (is_package && !is_nup && keys_file.empty())
+	{
+		checks = {{"Choose your prod.keys first: this game file is read with your console's keys", "", "fail"}};
+		model.DirtyVariable("checks");
+		return;
+	}
 	verified = false;
 	checks = {{"Starting the checks", "", "run"}};
-	std::vector<std::string> args = {"--dump", dump, "--only", "verify"};
+	std::vector<std::string> args = dump_args();
+	args.insert(args.end(), {"--only", "verify"});
 	if (accept_modified)
 		args.push_back("--accept-modified");
 	if (runner.start(paths.repo, args))
@@ -1444,8 +1690,8 @@ void App::start_build()
 		return;
 	std::vector<std::string> args;
 	if (!dump.empty())
-		args = {"--dump", dump};
-	if (move_dump)
+		args = dump_args();
+	if (move_dump && !is_package)              // (a package is read where it is)
 		args.push_back("--move-dump");
 	if (accept_modified)
 		args.push_back("--accept-modified");
@@ -1477,13 +1723,11 @@ void App::tick()
 		if (picked)
 		{
 			picked = false;
-			dump = picked_folder;
-			verified = false;
-			dump_modified = accept_modified = false;    // a new folder is checked as it is
-			for (const char* v : {"dump", "verified", "dump_modified", "accept_modified"})
-				model.DirtyVariable(v);
+			(picked_what == "update" ? update_file : picked_what == "keys" ? keys_file : dump) = picked_path;
 		}
 	}
+	if (dump_seen != dump + "\n" + update_file + "\n" + keys_file)
+		dump_changed();
 	{
 		std::string tag, message;
 		const update::State us = update::state(tag, message);
@@ -1539,14 +1783,7 @@ void App::tick()
 		job = Job::none;
 		if (runner.exit_code && !play_after_stop)    // (Play's own stop of the textures is no error)
 		{
-			build_error.clear();
-			bool after = false;
-			for (const std::string& l : runner.lines)       // what the build printed after FAILED
-			{
-				if (after && build_error.size() < 600)
-					build_error += (build_error.empty() ? "" : " ") + l.substr(std::min(l.size(), l.find_first_not_of(' ')));
-				after |= l.find("FAILED") != std::string::npos;
-			}
+			build_error = runner.reason;                    // what the build printed after FAILED
 			for (const std::string& l : runner.lines)       // else agbuild's own reason (its die(): "agbuild: ..."), as the textures fail
 				if (const size_t at = l.find("agbuild: "); build_error.empty() && at != std::string::npos)
 					build_error = l.substr(at + 9);
@@ -1585,18 +1822,26 @@ void App::tick()
 	refresh_build();
 }
 
+// also after a start that stopped part way (fail, ~App): each piece only if init got that far
 void App::release_window()
 {
-	if (!gpu)
-		return;
-	SDL_StopTextInput(window);
+	if (window)
+		SDL_StopTextInput(window);
 	ctx = nullptr;
-	Rml::Shutdown();
-	render->Shutdown();
+	if (rml_inited)
+		Rml::Shutdown();
+	rml_inited = false;
+	if (render)
+		render->Shutdown();
 	render.reset();
+	if (system)
+		Rml::SetSystemInterface(nullptr);
 	system.reset();
-	SDL_ReleaseWindowFromGPUDevice(gpu, window);
-	SDL_DestroyGPUDevice(gpu);
+	if (gpu_claimed)
+		SDL_ReleaseWindowFromGPUDevice(gpu, window);
+	gpu_claimed = false;
+	if (gpu)
+		SDL_DestroyGPUDevice(gpu);
 	gpu = nullptr;
 	for (SDL_Gamepad* p : pads)
 		SDL_CloseGamepad(p);
@@ -1626,8 +1871,8 @@ void App::play()
 	{
 		play_only = false;                       // the launcher stays until the game matches it
 		go("build");
-		build_error = runner.running() ? "This game was built by an older version. Stop the texture conversion, then press REBUILD."
-			: "This game was built by an older version. Press REBUILD to update it.";
+		build_error = runner.running() ? "This game was built by an older version. Stop the texture conversion, then press Rebuild."
+			: "This game was built by an older version. Press Rebuild to update it.";
 		model.DirtyVariable("build_error");
 		return;
 	}
@@ -1642,9 +1887,8 @@ void App::play()
 		play_only = false;                       // nothing to play: the launcher stays, and says why
 		go_now("title");                         // (go() would open the title after this, and its refresh_title wipe the reason)
 		status_bad = true;
-		status_title = "NOT READY";
 		status_line = g.error;
-		for (const char* v : {"status_bad", "status_title", "status_line"})
+		for (const char* v : {"status_bad", "status_line"})
 			model.DirtyVariable(v);
 		return;
 	}
@@ -1652,6 +1896,7 @@ void App::play()
 	if (g.in_process)
 	{
 		release_window();
+		close_log();
 		run_in_process(g, paths, window, !play_only);    // does not come back
 	}
 	returned_code = run_child(paths, window, program);
@@ -1665,4 +1910,111 @@ void App::play()
 	if (play_only)
 		running = false;
 	refresh_title();
+}
+
+// ---------------------------------------------------------------------------------------------------- --prepare
+namespace {
+volatile std::sig_atomic_t g_prepare_stop = 0;   // RecompLauncher's Cancel: the build stops, and resumes at the next run
+}
+
+// RecompLauncher's setup step (recomplauncher.json, prepare): the Build screen's build with no window. The arguments after
+// --prepare go to agbuild setup as they are; its steps come out as "progress <0..1> <what>" lines, by the screen's weights.
+// A finished build is marked as this release's and its textures converted, as start_build() and tick() do
+int prepare_main(int argc, char** argv)
+{
+	const Paths paths = Paths::find(argc, argv);
+#ifndef _WIN32
+	std::signal(SIGTERM, [](int) { g_prepare_stop = 1; });
+	std::signal(SIGINT, [](int) { g_prepare_stop = 1; });
+#endif
+	BuildRunner runner;
+	std::string said;
+	double said_at = -1e9;
+	// at most a line a second, and one a minute at least: a step silent for an hour counts as stuck
+	auto say = [&](float f, std::string what, bool now = false) {
+		char l[512];
+		std::snprintf(l, sizeof l, "progress %.3f %s", std::clamp(f, 0.f, 1.f), what.c_str());
+		const double t = now_seconds();
+		if (now || (l != said && t - said_at >= 1) || t - said_at >= 60)
+		{
+			std::printf("%s\n", l);
+			std::fflush(stdout);
+			said = l, said_at = t;
+		}
+	};
+	auto follow = [&](const std::function<void()>& show) {
+		while (runner.running())
+		{
+			if (g_prepare_stop)
+				runner.stop();
+			if (!runner.poll())
+				SDL_Delay(200);
+			show();
+		}
+	};
+	auto output = [&] {
+		for (const std::string& l : runner.lines)
+			std::printf("%s\n", l.c_str());
+		std::fflush(stdout);
+	};
+	std::vector<std::string> setup_args;           // all but --data (Paths::find's), which agbuild does not take
+	for (int i = 2; i < argc; i++)
+		if (!std::strcmp(argv[i], "--data"))
+			i++;
+		else if (std::strncmp(argv[i], "--data=", 7))
+			setup_args.push_back(argv[i]);
+	if (!runner.start(paths.repo, setup_args))
+	{
+		std::printf("%s\n", start_error(paths.repo));
+		return 1;
+	}
+	say(0, "Starting the build", true);
+	follow([&] {
+		const int cur = step_index(runner.current);
+		if (cur < 0)
+			return;
+		float f = 0;
+		for (const std::string& s : BuildRunner::steps())
+			if (step_index(s) < cur)
+				f += weight(s);
+		std::string what = phase_of(runner.current);
+		what[0] = char(std::toupper(static_cast<unsigned char>(what[0])));
+		if ((runner.current == "compile" || runner.current == "convert") && runner.to_compile > 0)
+		{
+			f += weight(runner.current) * float(runner.compiled) / float(runner.to_compile);
+			what += " " + std::to_string(runner.compiled) + " of " + std::to_string(runner.to_compile) + " files";
+		}
+		say(f * .85f, what);
+	});
+	if (runner.exit_code || g_prepare_stop)
+	{
+		output();                                // agbuild's reason, after its FAILED line
+		return runner.exit_code ? runner.exit_code : 1;
+	}
+	for (const std::string& l : runner.runtimes)     // the licence ticks' downloads: a failed one is only a warning, so say it here
+		std::printf("%s\n", l.c_str());
+	std::fflush(stdout);
+	// read now: the textures' run below clears it (agbuild's own words, tools/agbuild/src/setup.rs)
+	const bool runtimes_failed = std::any_of(runner.runtimes.begin(), runner.runtimes.end(),
+		[](const std::string& l) { return l.rfind("runtimes: not downloaded", 0) == 0; });
+	std::ofstream(paths.build + "/" BUILT_VERSION, std::ios::binary) << AG_VERSION;
+#ifndef __APPLE__                                // Apple's GPUs read the game's ASTC textures as they are
+	std::error_code ec;
+	if (TEXTURES && ini_get(paths.config + "/graphics.ini", "", "bc7_textures", "on") == "on" && !file_exists(paths.build + "/cache/bc7/complete") &&
+		double(std::filesystem::space(paths.build, ec).available) + folder_bytes(paths.build + "/cache/bc7") >= TEX_NEED &&
+		runner.start(paths.repo, {}, "textures"))
+	{
+		say(.85f, "Converting textures", true);
+		follow([&] {
+			const float f = runner.to_compile > 0 ? float(runner.compiled) / float(runner.to_compile) : 0;
+			say(.85f + .15f * f, "Converting textures, archive " + std::to_string(runner.compiled) + " of " + std::to_string(runner.to_compile));
+		});
+		if (g_prepare_stop)
+			return 1;
+		if (runner.exit_code)                    // optional: the game decodes the rest as it plays, and Settings goes on with them
+			output();
+	}
+#endif
+	say(1, runtimes_failed ? "Ready to play, but the DLSS / FSR 4 files did not download (the game runs FSR 3.1). Prepare again to retry." : "Ready to play", true);
+	return 0;
 }

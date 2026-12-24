@@ -60,6 +60,7 @@ Before building out game-specific features, pick consistent project identifiers 
    - Update `launcher/CMakeLists.txt` (`AG_VERSION`, `AG_ORIGIN`, `Affogato.app`, executable target name) and `launcher/macos/Info.plist.in`.
    - Update `launcher/src/game_host.cpp` & `launcher/src/game_host.h` (runtime `.so` name, executable name, log file `build/run/<slug>-game.log`, SDL property name, `ag_host_main`).
    - Update `launcher/src/config.cpp`, `launcher/src/config.h`, `launcher/src/update.cpp`, `launcher/src/app.cpp`, and `launcher/ui/launcher.rml` (`data-model="ag"` -> project model name).
+   - Fill in `recomplauncher.json` (RecompLauncher's manifest, in every release): `name`, `repo`, the dump's and update's labels, the game's Title IDs (`check.ids`, placeholders until then), the program, AppImage and `{data}` paths, and the prepare label. RecompLauncher installs and updates the game by it.
 5. **Config files, docs, and final audit**
    - Update `config/graphics.ini`, `config/controllers.ini`, `README.md`, `launcher/README.md`, and `tools/<slug>build/README.md`.
    - Run a case-insensitive repo-wide search (`git grep -i "affogato\|agbuild\|ag_\|AG_"`) to confirm no stale template references remain in code, build scripts, or user-facing strings (keep historical attribution in `NOTICE.md`, `LICENSE`, and `runtime/UPSTREAM.md` intact).
@@ -75,7 +76,7 @@ Affogato ships a clean generic dark-slate Launcher (`launcher/`) and matching in
 - **Redesign to match the target game**:
   - Replace the generic icons (`launcher/ui/img/icon.png`, `launcher/win32/launcher.ico`) and adjust typography (`launcher/ui/fonts/`, `runtime/third_party/*-pcmenu.ttf`) to fit the target game's art direction.
   - Customize `launcher/ui/launcher.rml`, `launcher/ui/launcher.rcss`, `launcher/src/ui_render.cpp`, and the matching in-game overlay in `runtime/pcmenu.c` so the color palette, layout, animations, sound cues, build-time/disk-space estimates, and iconography feel native to the target game.
-  - Keep the Launcher Settings screen (`launcher/src/app.cpp`) and in-game PC Settings panel (`runtime/pcmenu.c`) synchronized so both expose the project's full feature set (UW, arbitrary FPS, HDR, and controls/remapping).
+  - Keep the Launcher Settings screen (`launcher/src/app.cpp`) and in-game PC Settings panel (`runtime/pcmenu.c`) synchronized, and the `settings` of `recomplauncher.json` with them, so all three expose the project's full feature set (UW, arbitrary FPS, HDR, and controls/remapping).
 
 ---
 

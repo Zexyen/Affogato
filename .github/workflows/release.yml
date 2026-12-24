@@ -13,6 +13,7 @@
 #   deps/llvm/                       clang + lld (LLVM_VERSION, trimmed from LLVM's own release), which agbuild uses:
 #                                    the game's code compiles without system headers (runtime/freestanding)
 #   licenses/                        the licences of the libraries and tools above
+#   recomplauncher.json              how RecompLauncher sets the game up and starts it (from the repository's top)
 #   AppRun, affogato-launcher.desktop/.png  the folder as an AppDir: the same folder is also the release's AppImage (Linux)
 # Nothing derived from the game is in it: the player builds that from their own dump.
 #
@@ -35,7 +36,7 @@ on:
   workflow_dispatch:
   # a pull request that changes what the archive is built from builds it too, as a check
   pull_request:
-    paths: ['launcher/**', 'runtime/**', 'tools/agbuild/**', 'games/**', '.gitattributes', '.github/workflows/release.yml']
+    paths: ['launcher/**', 'runtime/**', 'tools/agbuild/**', 'games/**', 'tests/build_runner_test.cpp', 'recomplauncher.json', '.gitattributes', '.github/workflows/release.yml']
 
 permissions:
   contents: write
@@ -171,6 +172,13 @@ jobs:
           # only $ORIGIN: the libSDL3.so.0 shipped beside it, which libaffogato.so then shares
           patchelf --set-rpath '$ORIGIN' build/affogato-launcher
 
+      - name: The launcher's build runner (tests/build_runner_test.cpp)
+        run: |
+          c++ -std=c++17 -Ilauncher/src -I"$RUNNER_TEMP/sdl3/include" tests/build_runner_test.cpp launcher/src/build_runner.cpp \
+            launcher/src/config.cpp launcher/src/platform.cpp -L"$RUNNER_TEMP/sdl3/lib" -lSDL3 -Wl,-rpath,"$RUNNER_TEMP/sdl3/lib" \
+            -o "$RUNNER_TEMP/build_runner_test"
+          "$RUNNER_TEMP/build_runner_test" "$(mktemp -d)"
+
       - name: agbuild
         run: |
           cargo build --release --locked --manifest-path tools/agbuild/Cargo.toml
@@ -207,6 +215,7 @@ jobs:
           mkdir -p "dist/$name/build" "dist/$name/deps" "dist/$name/licenses"
           git archive HEAD | tar -x -C "dist/$name"
           (cd "dist/$name" && rm -rf $TRIM)
+          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside affogato-launcher
           cp build/affogato-launcher "dist/$name/build/"
           cp tools/agbuild/target/release/agbuild "dist/$name/build/"
           cp -L "$RUNNER_TEMP/sdl3/lib/libSDL3.so.0" "dist/$name/build/"
@@ -226,7 +235,8 @@ jobs:
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
           ls -la dist
 
-      # the same folder as one file, for players who keep one file: run as one file it copies itself into an Affogato
+      # the same folder as one file, for RecompLauncher (which unpacks it at install and plays it from that folder,
+      # recomplauncher.json at its top) and players who keep one file: run as one file it copies itself into an Affogato
       # folder beside it and starts from there, as Affogato builds the game into its own folder (launcher/linux/AppRun)
       - name: AppImage
         run: |
@@ -238,11 +248,11 @@ jobs:
           chmod +x "$RUNNER_TEMP/appimagetool"
           ARCH="$arch" APPIMAGE_EXTRACT_AND_RUN=1 "$RUNNER_TEMP/appimagetool" --no-appstream --comp zstd \
             --runtime-file "$RUNNER_TEMP/runtime-$arch" "dist/$name" "dist/$app"
-          # unpacked elsewhere: the files, their modes and the links inside it are all there
+          # unpacked as RecompLauncher does, elsewhere: the files, their modes and the links inside it are all there
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$app" --appimage-extract >/dev/null)
           x="$RUNNER_TEMP/squashfs-root"
           diff <(cd "dist/$name" && find . ! -name .DirIcon | sort) <(cd "$x" && find . ! -name .DirIcon | sort)
-          test -x "$x/AppRun" && test -x "$x/build/affogato-launcher" && test -x "$x/build/agbuild"
+          test -f "$x/recomplauncher.json" && test -x "$x/AppRun" && test -x "$x/build/affogato-launcher" && test -x "$x/build/agbuild"
           test -x "$x/deps/llvm/bin/clang" && "$x/deps/llvm/bin/clang" --version
           LD_LIBRARY_PATH= ldd "$x/build/affogato-launcher" | grep -q "$x/build/libSDL3.so.0"
           (cd dist && sha256sum "$app" > "$app.sha256")
@@ -481,6 +491,7 @@ jobs:
           mkdir -p "$p/build" "$p/deps" "$p/licenses"
           git archive HEAD | tar -x -C "$p"
           (cd "$p" && rm -rf $TRIM)
+          test -f "$p/recomplauncher.json"            # RecompLauncher reads it at the archive's top, beside affogato-launcher.exe
           cp affogato-launcher.exe "$p/"
           cp build/affogato-launcher.exe "$RUNNER_TEMP/sdl3/bin/SDL3.dll" "$p/build/"
           cp tools/agbuild/target/x86_64-pc-windows-gnullvm/release/agbuild.exe "$p/build/"
