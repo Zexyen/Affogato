@@ -266,6 +266,27 @@ static void musl_init_dso(Ctx *c) {
     RET(1);
 }
 
+/* nn::web::ShowOfflineHtmlPage(OfflineHtmlPageReturnValue *out, const ShowOfflineHtmlPageArg &arg): a game's manual or guide
+ * opens the console's offline web applet (the HtmlDocument NCA, not in ExeFS / RomFS). Answered as a window the player closed at
+ * once, so the game goes on (from Hotel Luigi #88). arg: u16 count at 0, then from 8 entries {u16 kind, u16 size, u32, data};
+ * kind 6 is the page. */
+static void web_ShowOfflineHtmlPage(Ctx *c) {
+    char doc[256] = "?";
+    if (A1) {
+        const uint8_t *arg = (const uint8_t *)(uintptr_t)A1;
+        size_t off = 8;
+        for (uint16_t i = 0, count = rd16(A1); i < count && off + 8 <= 0x2000; i++) {
+            uint16_t kind = rd16(A1 + off), sz = rd16(A1 + off + 2);
+            if (off + 8 + sz > 0x2000) break;
+            if (kind == 6 && sz) { size_t n = sz < sizeof doc - 1 ? sz : sizeof doc - 1; memcpy(doc, arg + off + 8, n); doc[n] = 0; break; }
+            off += 8 + sz;
+        }
+    }
+    if (A0) { memset((void *)(uintptr_t)A0, 0, 0x1010); wr32(A0, 2); }       /* OfflineExitReason_WindowClosed */
+    printf("nn::web::ShowOfflineHtmlPage: no offline web applet here (%s): answered as closed\n", doc);
+    RET(0);
+}
+
 static const ImportDef b3_imports[] = {
     {"__nnmusl_init_dso", musl_init_dso},
     {"_ZNSt3__130__libcpp_thread_get_current_idEv", cxx_thread_get_current_id},
@@ -301,6 +322,8 @@ static const ImportDef b3_imports[] = {
     {"_ZN2nn3hid20GetTouchScreenStatesILm1EEEiPNS0_16TouchScreenStateIXT_EEEi", hid_GetTouchScreenStates1},
     {"_ZN2nn3hid22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21VibrationDeviceHandleE", hid_GetVibrationDeviceInfo},
     {"clock", c_clock},
+    {"_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE", web_ShowOfflineHtmlPage},
+    {"_ZN2nn3web26RequestExitOfflineHtmlPageEv", nothing},
 };
 
 void register_b3_imports(void) {
