@@ -108,6 +108,10 @@ static const Row k_rows[] = {
      {"2.2", "srgb"}, {"Gamma 2.2", "sRGB"}, PG_DISPLAY},
     {"aspect", "Picture fit", "Keep shape: the picture keeps its shape, with black bars on a window of another shape. Stretch: it fills the window.", NULL, "keep", A_LIVE, 0,
      {"keep", "stretch"}, {"Keep shape", "Stretch"}, PG_DISPLAY},
+    {"aspect_ratio", "Aspect ratio", "The shape of the game's picture. Auto follows your monitor's. Wider than 16:9 shows more at the sides, narrower more above and below. Applies at the next start.", "RECOMPS_ASPECT", "16:9", A_RESTART, 0,
+     {"16:9", "auto", "16:10", "21:9", "32:9"}, {"16:9", "Auto", "16:10", "21:9", "32:9"}, PG_DISPLAY},
+    {"hud_area", "HUD area", "With an aspect ratio other than 16:9. Screen: the corners of the HUD go to the screen's edges. 16:9: they stay in a 16:9 area in the middle.", "RECOMPS_HUD_CENTRE", "screen", A_LIVE, 0,
+     {"screen", "16:9"}, {"Screen", "16:9"}, PG_DISPLAY},      /* (the row below aspect_ratio: hud_locked) */
 
     /* ---- Graphics ---- */
     {"resolution_scale", "Internal resolution", "The size the game renders at, times its own. Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "AG_VK_SCALE", "1.0", A_SCALE, 0,
@@ -352,6 +356,15 @@ static void page_switch(int page, int restore_sel) {
 }
 static void page_go(void) { page_switch(PG_DISPLAY, -1); }          /* the first row shown on the first tab */
 static void tab_go(int tab) { page_switch((tab + PG_TABS) % PG_TABS, -1); }
+/* from Storybook #33: the HUD area does nothing at 16:9: locked while the game runs at it and aspect_ratio (row ar, the one above) stays at it */
+static int hud_locked(int ar) {
+    const char *e = getenv("RECOMPS_ASPECT");
+    float a = e ? (float)atof(e) : 0.0f, n, d = 1.0f;
+    if (a >= 0.25f && a <= 8.0f && fabsf(a - 16.0f / 9.0f) >= 0.005f) return 0;
+    if (g_cur[ar] >= 0) return !strcmp(k_rows[ar].val[g_cur[ar]], "16:9");
+    if (sscanf(g_raw[ar], "%f:%f", &n, &d) < 1 || d <= 0.0f) return 1;      /* (as the reader takes it: the game's own) */
+    return !(n / d >= 0.25f && n / d <= 8.0f) || fabsf(n / d - 16.0f / 9.0f) < 0.005f;
+}
 static void menu_init(void) {                              /* the first opening: the file's values = what runs */
     const GfxOptions *o = gfx_options();
     char v[64];
@@ -365,6 +378,8 @@ static void menu_init(void) {                              /* the first opening:
         if (r->apply == A_WINDOW) { static const char *const w[3] = {"windowed", "borderless", "fullscreen"}; snprintf(v, sizeof v, "%s", w[o->window_mode]); have = 1; }      /* [affogato] what runs: Big Picture's borderless included (gfx_options.c) */
         else if (r->apply == A_SIZE) snprintf(v, sizeof v, "%dx%d", o->width, o->height);      /* AG_WINDOW included */
         else if (!strcmp(r->key, "frame_rate")) snprintf(v, sizeof v, "%d", o->frame_rate);      /* AG_FRAME_RATE and 60..960 clamp included */
+        else if (!strcmp(r->key, "aspect_ratio") && g_env_set[i] && getenv("RECOMPS_ASPECT")) snprintf(v, sizeof v, "%s", getenv("RECOMPS_ASPECT"));
+        else if (!strcmp(r->key, "hud_area")) snprintf(v, sizeof v, "%s", o->hud_centre ? "16:9" : "screen");      /* RECOMPS_HUD_CENTRE included */
         else if (r->apply == A_CUT) snprintf(v, sizeof v, "%d", o->cutscene_fps == 60 ? 60 : 30);
         else if (r->apply == A_PROMPTS) snprintf(v, sizeof v, "%s", nnpad_prompts_setting());
         else if (r->apply == A_MENU_SWAP) snprintf(v, sizeof v, "%s", nnpad_menu_swap_setting());
@@ -380,7 +395,7 @@ static void menu_init(void) {                              /* the first opening:
             else snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         }
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "ray_tracing") || !strcmp(r->key, "hud_upscale") || !strcmp(r->key, "deband")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
+        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "ray_tracing") || !strcmp(r->key, "hud_upscale") || !strcmp(r->key, "deband")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : !strcmp(r->key, "hud_area") && hud_locked(i - 1) ? 4 : 0;   /* 3: not windowed (the window row is the one above); 4: at 16:9 */
     }
     controls_sync();
     if (!row_on(g_sel)) page_go();
@@ -777,6 +792,7 @@ static void draw_panel_words(int W, int H, float s) {
     else if (g_status[0]) { snprintf(st_txt, sizeof st_txt, "%s", g_status); sc = C_ACCENT_HI; }
     else if (g_lock_why[g_sel] == 1) { snprintf(st_txt, sizeof st_txt, "Set by environment variable %s", k_rows[g_sel].env); }
     else if (g_lock_why[g_sel] == 3) { snprintf(st_txt, sizeof st_txt, "Borderless and fullscreen use the monitor's size"); }
+    else if (g_lock_why[g_sel] == 4) { snprintf(st_txt, sizeof st_txt, "Only with an Aspect ratio other than 16:9"); }
     else if (g_lock_why[g_sel] == 2) { snprintf(st_txt, sizeof st_txt, "Set by profile = low in graphics.ini"); }
     else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "Saved; applies %s", k_rows[g_sel].apply == A_SCALE ? "when this panel closes" : "at the next start"); sc = C_TEXT; dot = 1; }
     else if (g_cur[g_sel] != g_start[g_sel]) { snprintf(st_txt, sizeof st_txt, "Applied and saved"); sc = C_ACCENT_HI; }
@@ -1072,6 +1088,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
         /* fallthrough */
     case A_SIZE: if (!display_window_apply()) g_nowin = 1; break;
     case A_SCALE: if (!g_open) add_work(4); break;         /* (the panel: when it closes) */
+    case A_RESTART: if (!strcmp(r->key, "aspect_ratio") && g_lock_why[i + 1] != 1) g_lock_why[i + 1] = hud_locked(i) ? 4 : 0; break;      /* the HUD area below */
     default: break;
     }
     printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], !row_restart(i) ? "applied" : r->apply == A_SCALE ? "applies when the panel closes" : "applies at the next start");
@@ -1086,13 +1103,14 @@ static int before2(double a0, double a1, double b0, double b1) { return a0 < b0 
  * (1.4 -> 1.2 or 1.6, 16:10 -> 16:9 on the left); none that way: the ends when round (wrap), else -1 (stays) */
 static int nearest(int i, int dir, int wrap) {
     double v0, v1, o0, o1, b0 = 0, b1 = 0;
-    int n = row_count(i), best = -1, num = numbers2(g_raw[i], &v0, &v1), any = 0;      /* any: a row of numbers */
+    int n = row_count(i), best = -1, num = numbers2(g_raw[i], &v0, &v1), any = 0;      /* any: how many of the row's values are numbers */
     for (int k = 0; k < n && num && k_rows[i].apply != A_PAD_BIND; k++) {
         if (!numbers2(k_rows[i].val[k], &o0, &o1)) continue;
-        any = 1;
+        any++;
         if ((dir > 0 ? before2(v0, v1, o0, o1) : before2(o0, o1, v0, v1)) &&
             (best < 0 || (dir > 0 ? before2(o0, o1, b0, b1) : before2(b0, b1, o0, o1)))) { best = k; b0 = o0; b1 = o1; }
     }
+    if (any == 1) return best >= 0 ? best : numbers2(k_rows[i].val[0], &o0, &o1) ? n - 1 : 0;      /* one number among words: never stuck (Storybook #33) */
     return best >= 0 ? best : wrap || !any ? (dir > 0 ? 0 : n - 1) : -1;
 }
 static void change(int i, int dir, int wrap) {             /* wrap 0 (left / right): stops at the ends; 1 (A, a click): round */

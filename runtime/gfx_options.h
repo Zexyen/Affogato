@@ -34,10 +34,10 @@ typedef struct {
     int color_depth16;      /* [witchtime] from Moon River #152: color_depth = 8 (default) | 16: the game's 8-bit screen targets in 16 bits a colour, at the next start; nvn_vk_draw.c rt16_on (env AG_COLOR_DEPTH wins) */
     int ambient_occlusion;  /* from Moon River #91: ambient_occlusion = off (0, default) | on (1); nvn_vk_ao.c ao_want (env AG_AO wins) */
     float ao_strength, ao_radius;  /* ambient_occlusion_strength = 0 .. 100 in the file, 0 .. 1 here (default 0.75), ambient_occlusion_radius = 0.1 .. 4 m (default 1) */
-    float aspect_ratio;     /* [witchtime] aspect_ratio = 16:9 (0: the game's own) | auto (-1: the window's shape, gfx_aspect_window) | <w>:<h>: the shape of the game's screen, at the next start; handed on as
-                             * RECOMPS_ASPECT (game_shim_eh.c, r2_imports.c, nvn_vk_draw.c rs_xstretch), which wins when set */
+    float aspect_ratio;     /* [witchtime] aspect_ratio = 16:9 (0: the game's own) | auto (-1: the monitor's shape, gfx_aspect_window) | <w>:<h>: the shape of the game's screen, at the next start; handed on as
+                             * RECOMPS_ASPECT (aspect_shape.h, r2_imports.c, nvn_vk_draw.c rs_shape), which wins when set */
     int hud_centre;         /* [witchtime] hud_area = screen (0: at another shape than 16:9 the HUD's corners go to the screen's edges) | 16:9 (1: kept in the middle);
-                             * handed on as RECOMPS_HUD_CENTRE=1 (game_shim_eh.c h_ui_element) */
+                             * handed on as RECOMPS_HUD_CENTRE=1 (game_shim_eh.c), live; a set variable wins */
     int upscaler;           /* [witchtime] issue 118: upscaler = off (0) | fsr3 (1: FSR 3.1 as anti-aliasing, nvn_vk_fsr.c) | fsr3_quality (2) | fsr3_balanced (3)
                                | fsr3_performance (4) | fsr3_ultra_performance (5): FSR 3.1 upscaling to the internal resolution; 6 .. 10 DLSS,
                                11 .. 15 FSR 4, 16 .. 20 XeSS, 21 .. 25 FSR 1 spatial (EASU + RCAS), 26 .. 30 TAA / TAAU (built-in lightweight
@@ -58,7 +58,8 @@ typedef struct {
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: 60, or frame_rate above 60 (AG_PACE_120=0: 60 and the lifted limiter) */
 int gfx_ini_refresh(const char *path);                   /* [witchtime] a new version's comments and keys in the player's file, values kept; 1 = rewritten */
-void gfx_aspect_window(int w, int h);     /* [witchtime] aspect_ratio = auto: the window's client size, before the game starts (display.c) */
+void gfx_aspect_window(int w, int h);     /* [witchtime] aspect_ratio = auto: the monitor's size, before the game starts (display.c) */
+void gfx_window_size(int mw, int mh, int *w, int *h);      /* the windowed client size: the picture's shape, inside the screen's free area mw x mh (0: not known) */
 int gfx_ini_get(const char *key, char *out, size_t n);      /* [witchtime] graphics.ini's value of a key as the reader sees it; 0 = not in the file */
 int gfx_option_set(const char *key, const char *val);     /* [witchtime] rewrite the key in graphics.ini (comments and other keys kept), take over the live keys; 0 = not written */
 #endif

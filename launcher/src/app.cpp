@@ -119,6 +119,10 @@ const std::vector<SettingDef>& setting_defs()
 			{{"auto", "Auto"}, {"400", "400 nits"}, {"600", "600 nits"}, {"800", "800 nits"}, {"1000", "1000 nits"}, {"1500", "1500 nits"}, {"2000", "2000 nits"}, {"4000", "4000 nits"}}, 1},
 		{"hdr_gamma", "HDR gamma", "Gamma 2.2 (deep blacks) or sRGB (lighter darks)", {{"2.2", "Gamma 2.2"}, {"srgb", "sRGB"}}, 1},
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
+		{"aspect_ratio", "Aspect ratio", "The game's picture; Auto follows the monitor's shape; next start",
+			{{"16:9", "16:9"}, {"auto", "Auto"}, {"16:10", "16:10"}, {"21:9", "21:9"}, {"32:9", "32:9"}}, 1},
+		{"hud_area", "HUD area", "Other shapes than 16:9: the HUD's corners at the screen's edges, or in the middle 16:9",
+			{{"screen", "Screen"}, {"16:9", "16:9"}}, 1},
 		{"deband", "Debanding", "Smooths the colour bands of dark skies and fog", {{"on", "On"}, {"off", "Off"}}, 1},
 		{"color_depth", "Colour depth", "Finer colour steps in fog, glows and dark skies; next start", {{"8", "8-bit (Game)"}, {"16", "16-bit"}}, 1},
 		{"ambient_occlusion", "Ambient occlusion", "Soft shadows where surfaces meet. Costs some GPU time.", {{"off", "Off"}, {"on", "On"}}, 1},
@@ -196,11 +200,17 @@ int next_option(const SettingDef& d, const std::string& value, int dir)
 	if (const int i = option_index(d, value); i >= 0)
 		return (i + dir + n) % n;
 	double v0, v1, o0, o1, b0 = 0, b1 = 0;
-	int best = -1;
+	int best = -1, any = 0;                      // any: how many options are numbers
 	for (int k = 0, num = numbers(value.c_str(), v0, v1); k < n && num; k++)
-		if (numbers(d.options[size_t(k)].first, o0, o1) && (dir > 0 ? before(v0, v1, o0, o1) : before(o0, o1, v0, v1)) &&
-			(best < 0 || (dir > 0 ? before(o0, o1, b0, b1) : before(b0, b1, o0, o1))))
+	{
+		if (!numbers(d.options[size_t(k)].first, o0, o1))
+			continue;
+		any++;
+		if ((dir > 0 ? before(v0, v1, o0, o1) : before(o0, o1, v0, v1)) && (best < 0 || (dir > 0 ? before(o0, o1, b0, b1) : before(b0, b1, o0, o1))))
 			best = k, b0 = o0, b1 = o1;
+	}
+	if (any == 1 && best < 0)                    // one number among words: the words' end of the list
+		return numbers(d.options[0].first, o0, o1) ? n - 1 : 0;
 	return best >= 0 ? best : dir > 0 ? 0 : n - 1;
 }
 // a row's value in its file. Window size is two keys there, width and height (runtime/pcmenu.c's A_SIZE does the same)
@@ -213,10 +223,22 @@ std::string read_setting(const std::string& config, const SettingDef& d)
 		return "0.00";
 	return ini_get(ini, d.section, d.key, default_value(d));
 }
-// borderless and fullscreen take the monitor's size, so the window size row is greyed out (pcmenu.c's lock 3)
+// aspect_ratio as gfx_options.c reads it: 16:9, or nothing it takes
+bool aspect_is_169(const std::string& v)
+{
+	float a = 0, b = 1;
+	if (SDL_strcasecmp(v.c_str(), "auto") == 0)
+		return false;
+	const float r = std::sscanf(v.c_str(), "%f:%f", &a, &b) >= 1 && b > 0 ? a / b : 0;
+	return !(r >= 0.25f && r <= 8.f) || std::fabs(r - 16.f / 9.f) < 0.005f;
+}
+// rows that do nothing now are greyed out: borderless and fullscreen take the monitor's size (pcmenu.c's lock 3), and the HUD
+// area is for a picture that is not 16:9 (its lock 4)
 bool setting_off(const std::string& config, const SettingDef& d)
 {
-	return !std::strcmp(d.key, "size") && ini_get(config + d.file, "", "window", "windowed") != "windowed";
+	if (!std::strcmp(d.key, "size"))
+		return ini_get(config + d.file, "", "window", "windowed") != "windowed";
+	return !std::strcmp(d.key, "hud_area") && aspect_is_169(ini_get(config + d.file, "", "aspect_ratio", "16:9"));
 }
 void write_setting(const std::string& config, const SettingDef& d, const std::string& value)
 {

@@ -12,6 +12,8 @@
 #define GAME_HAS_SURROUND 1
 #define GAME_HAS_SHADOW_SCALE 1
 #define GAME_HAS_AO 1
+#define GAME_HAS_ASPECT 1
+#define GAME_HAS_HUD_AREA 1
 #include "../runtime/pcmenu.c"
 #include <assert.h>
 #include <sys/stat.h>
@@ -185,11 +187,25 @@ int main(int argc, char **argv) {
     int vs = row_of("vsync");                              /* a number in a row of words: the ends, as before */
     snprintf(g_raw[vs], sizeof g_raw[vs], "1");
     assert(nearest(vs, 1, 0) == 0 && nearest(vs, -1, 0) == row_count(vs) - 1);
-    g_raw[rs][0] = g_raw[ws][0] = g_raw[vs][0] = 0;
+    int ar = row_of("aspect_ratio"), ha = row_of("hud_area");      /* shapes by their numbers */
+    snprintf(g_raw[ar], sizeof g_raw[ar], "4:3");
+    assert(ar >= 0 && ha == ar + 1 && !strcmp(k_rows[ar].val[nearest(ar, 1, 0)], "16:9"));
+    snprintf(g_raw[ar], sizeof g_raw[ar], "24:10");
+    assert(!strcmp(k_rows[ar].val[nearest(ar, -1, 0)], "21:9") && !strcmp(k_rows[ar].val[nearest(ar, 1, 0)], "32:9"));
+    g_raw[rs][0] = g_raw[ws][0] = g_raw[vs][0] = g_raw[ar][0] = 0;
     assert(gfx_options()->present == 0);                   /* the last vsync line wins: clock */
     assert(gfx_ini_get("vsync", buf, sizeof buf) && !strcmp(buf, "clock"));
     assert(fabsf(gfx_options()->aspect_ratio - 21.0f / 9.0f) < 1e-5f && fabs(atof(getenv("RECOMPS_ASPECT")) - 21.0 / 9.0) < 1e-5);      /* <w>:<h>, handed on */
     assert(gfx_options()->hud_centre == 1 && !strcmp(getenv("RECOMPS_HUD_CENTRE"), "1"));
+    {   /* the windowed size: the picture's shape at the file's height, smaller to fit the screen; a test's AG_WINDOW as it is */
+        int w, h;
+        gfx_window_size(0, 0, &w, &h); assert(w == 1680 && h == 720);
+        gfx_window_size(840, 2000, &w, &h); assert(w == 840 && h == 360);
+        gfx_window_size(4000, 360, &w, &h); assert(w == 840 && h == 360);
+        setenv("RECOMPS_ASPECT", "1.6", 1); gfx_window_size(0, 0, &w, &h); assert(w == 1152 && h == 720);
+        setenv("AG_WINDOW", "1280x720", 1); gfx_window_size(640, 360, &w, &h); assert(w == 1280 && h == 720); unsetenv("AG_WINDOW");
+        setenv("RECOMPS_ASPECT", "2.333333", 1);
+    }
     assert(!gfx_ini_get("aspect", buf, sizeof buf));
     assert(gfx_option_set("vsync", "off") && gfx_options()->present == 2);
     char *s = slurp(ini);
@@ -510,6 +526,21 @@ int main(int argc, char **argv) {
         change(lr, 1, 0); assert(gfx_ini_get("language", lv, sizeof lv) && !strcmp(lv, "en-US") && row_restart(lr) && !gfx_options()->language[0]);
         change(lr, 1, 0); assert(gfx_ini_get("language", lv, sizeof lv) && !strcmp(lv, "fr") && !strcmp(val_name(lr), "French"));
         set_value(lr, 0); assert(!row_restart(lr));
+    }
+    {   /* aspect_ratio (next start) and hud_area (live): the HUD area is locked while the game runs at 16:9 and stays at it */
+        assert(g_shown[ar] && g_shown[ha]);
+        set_value(ar, 0); set_value(ar, 1); assert(row_restart(ar) && g_lock_why[ha] == 0);      /* it runs at 21:9 (RECOMPS_ASPECT) */
+        set_value(ar, 0); assert(g_lock_why[ha] == 0);
+        set_value(ha, 1); assert(gfx_options()->hud_centre == 1 && !strcmp(getenv("RECOMPS_HUD_CENTRE"), "1") && !row_restart(ha));
+        set_value(ha, 0); assert(gfx_options()->hud_centre == 0 && !strcmp(getenv("RECOMPS_HUD_CENTRE"), "0"));
+        unsetenv("RECOMPS_ASPECT");
+        set_value(ar, 3); assert(row_restart(ar) && !getenv("RECOMPS_ASPECT") && g_lock_why[ha] == 0);      /* for the next start only */
+        set_value(ar, 0); assert(g_lock_why[ha] == 4);
+        set_value(ha, 1); assert(gfx_options()->hud_centre == 0);
+        g_cur[ar] = -1; snprintf(g_raw[ar], sizeof g_raw[ar], "4:3"); assert(!hud_locked(ar));
+        snprintf(g_raw[ar], sizeof g_raw[ar], "1.7778"); assert(hud_locked(ar));
+        snprintf(g_raw[ar], sizeof g_raw[ar], "wide"); assert(hud_locked(ar));
+        g_cur[ar] = 0; g_raw[ar][0] = 0;
     }
     /* a new version over a player's file: its comments and keys, the player's values and keys, the old file kept */
     char old[320], bak[330];
