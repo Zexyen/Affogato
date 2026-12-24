@@ -28,8 +28,10 @@ public:
 	std::vector<std::string> done;       // steps finished in this run
 	std::map<std::string, std::string> took;   // and how long each took, as the build says it
 	std::string failed;                  // the step that failed
+	std::string reason;                  // what agbuild printed after its FAILED line: why
 	std::vector<std::string> lines;      // the output, without the step lines
-	int compiled = 0, to_compile = 0;    // the compile step's progress ([n/total] in build/logs/compile.log), or which archive `textures` is at
+	std::vector<std::string> runtimes;   // its "runtimes: " lines (setup --accept-licenses), kept whole: lines drops its oldest
+	int compiled = 0, to_compile = 0;    // the compile step's progress ([n/total] in build/logs/compile.log), the files convert has unpacked, or which archive `textures` is at
 	double started_at = 0;
 
 private:

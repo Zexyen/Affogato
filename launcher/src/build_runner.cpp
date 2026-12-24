@@ -28,9 +28,11 @@ bool BuildRunner::start(const std::string& repo_dir, const std::vector<std::stri
 	repo = repo_dir;
 	current.clear();
 	failed.clear();
+	reason.clear();
 	done.clear();
 	took.clear();
 	lines.clear();
+	runtimes.clear();
 	partial.clear();
 	compiled = to_compile = 0;
 	exit_code = 0;
@@ -111,6 +113,8 @@ void BuildRunner::line(const std::string& l)
 			current = name;
 			if (name == "textures")
 				std::sscanf(l.c_str(), "[%d/%d]", &compiled, &to_compile);
+			else
+				compiled = to_compile = 0;
 			if (name == "compile")                   // only what this run writes counts (the log is appended to)
 			{
 				std::ifstream f(repo + "/build/logs/compile.log", std::ios::binary | std::ios::ate);
@@ -119,6 +123,17 @@ void BuildRunner::line(const std::string& l)
 		}
 		return;
 	}
+	// the FAILED line is a step line and is not kept in lines: what follows it is why
+	if (!failed.empty() && reason.size() < 600)
+		reason += (reason.empty() ? "" : " ") + l.substr(std::min(l.size(), l.find_first_not_of(' ')));
+	int n = 0, total = 0;                        // a package's romfs: the longest part of the convert step
+	if (current == "convert" && std::sscanf(l.c_str(), " extracting romfs: [%d/%d]", &n, &total) == 2 && total > 0)
+	{
+		compiled = n;
+		to_compile = total;
+	}
+	if (l.rfind("runtimes: ", 0) == 0)
+		runtimes.push_back(l);
 	lines.push_back(l);
 	if (lines.size() > 200)
 		lines.erase(lines.begin(), lines.begin() + 100);

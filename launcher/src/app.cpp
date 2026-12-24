@@ -1058,8 +1058,8 @@ void App::refresh_build()
 	for (const std::string& s : all)
 		if (is_done(s))
 			progress += weight(s);
-	if (run && runner.current == "compile" && runner.to_compile > 0)
-		progress += weight("compile") * runner.compiled / runner.to_compile;
+	if (run && runner.to_compile > 0)            // compile, and convert from a package
+		progress += weight(runner.current) * runner.compiled / runner.to_compile;
 	const bool complete = !run && std::all_of(all.begin(), all.end(), is_done);
 	if (complete)
 		progress = 1;
@@ -1081,7 +1081,7 @@ void App::refresh_build()
 		else if (here)
 		{
 			r.state = "run";
-			if (runner.current == "compile" && runner.to_compile > 0)
+			if (runner.to_compile > 0)
 				r.note = std::to_string(runner.compiled) + " of " + std::to_string(runner.to_compile) + " files";
 			r.right = phase_of(runner.current);
 		}
@@ -1114,7 +1114,7 @@ void App::refresh_build()
 	{
 		std::string doing = phase_of(runner.current);
 		doing[0] = char(std::toupper(static_cast<unsigned char>(doing[0])));
-		if (runner.current == "compile" && runner.to_compile > 0)
+		if (runner.to_compile > 0)
 			doing += " " + std::to_string(runner.compiled) + " of " + std::to_string(runner.to_compile) + " files";
 		build_line = doing + ". Close the window any time; it resumes.";
 	}
@@ -1539,14 +1539,7 @@ void App::tick()
 		job = Job::none;
 		if (runner.exit_code && !play_after_stop)    // (Play's own stop of the textures is no error)
 		{
-			build_error.clear();
-			bool after = false;
-			for (const std::string& l : runner.lines)       // what the build printed after FAILED
-			{
-				if (after && build_error.size() < 600)
-					build_error += (build_error.empty() ? "" : " ") + l.substr(std::min(l.size(), l.find_first_not_of(' ')));
-				after |= l.find("FAILED") != std::string::npos;
-			}
+			build_error = runner.reason;                    // what the build printed after FAILED
 			for (const std::string& l : runner.lines)       // else agbuild's own reason (its die(): "agbuild: ..."), as the textures fail
 				if (const size_t at = l.find("agbuild: "); build_error.empty() && at != std::string::npos)
 					build_error = l.substr(at + 9);

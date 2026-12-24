@@ -170,6 +170,13 @@ jobs:
           # only $ORIGIN: the libSDL3.so.0 shipped beside it, which libaffogato.so then shares
           patchelf --set-rpath '$ORIGIN' build/affogato-launcher
 
+      - name: The launcher's build runner (tests/build_runner_test.cpp)
+        run: |
+          c++ -std=c++17 -Ilauncher/src -I"$RUNNER_TEMP/sdl3/include" tests/build_runner_test.cpp launcher/src/build_runner.cpp \
+            launcher/src/config.cpp launcher/src/platform.cpp -L"$RUNNER_TEMP/sdl3/lib" -lSDL3 -Wl,-rpath,"$RUNNER_TEMP/sdl3/lib" \
+            -o "$RUNNER_TEMP/build_runner_test"
+          "$RUNNER_TEMP/build_runner_test" "$(mktemp -d)"
+
       - name: agbuild
         run: |
           cargo build --release --locked --manifest-path tools/agbuild/Cargo.toml
