@@ -58,6 +58,7 @@ t language_pick -Werror -I games/standin/runtime
 t language_pick_short -Werror -DSHORT_LIST -I games/standin/runtime tests/language_pick_test.c
 t mouse_spin -Wextra -Werror -lm
 t mash_assist -Wextra -Werror
+t mods_ini
 t nnaudio "${POSIX[@]}" -I runtime/split runtime/plat_posix.c -lm -lpthread
 if printf '#include <SDL3/SDL.h>\n' | "$CC" -fsyntax-only -x c - 2>/dev/null; then
     t kb_rebind "${POSIX[@]}" runtime/nnpad_sdl.c runtime/nnpad_renhdrum.c runtime/plat_posix.c -lSDL3 "${LIBS[@]}"

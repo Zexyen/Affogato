@@ -52,6 +52,13 @@ int nnhid_menu_scan_vk(void) { return g_scan_vk; }
 int display_mouse_pixels(int *x, int *y) { *x = g_mx; *y = g_my; return g_mx >= 0; }
 SHORT GetAsyncKeyState(int vk) { return vk == VK_LBUTTON && g_mdown ? (SHORT)0x8000 : 0; }
 
+/* nnfs.c's code mod switches: three mods, the third with its blocks off in mods.ini (switched on it stays off) */
+static int g_mod_n, g_mod_on[3], g_mod_fail;
+int mod_switch_mod_count(void) { return g_mod_n; }
+const char *mod_switch_mod_name(int i) { return i == 0 ? "Infinite-Jump" : i == 1 ? "A mod folder with a name much longer than the row it is on has room for" : "Blocks-Off"; }
+int mod_switch_mod_get(int i) { return g_mod_on[i]; }
+int mod_switch_mod_set(int i, int on) { if (g_mod_fail) return 0; if (i == 2 && on) return 2; g_mod_on[i] = on; return 1; }
+
 /* In-memory stubs for nnpad remapping APIs so pcmenu_selftest runs standalone without SDL */
 static int g_kb_stub[KB_N] = {
     VK_RBUTTON | (VK_RETURN << 8), VK_SPACE | (VK_BACK << 8), VK_LBUTTON, 'E',
@@ -297,12 +304,12 @@ int main(int argc, char **argv) {
         AcquireSRWLockExclusive(&g_lock); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
         assert(g_page == PG_DISPLAY && g_sel == 0);
         press(1 << 7); assert(g_page == PG_GRAPHICS && row_on(g_sel) && k_rows[g_sel].page == PG_GRAPHICS);
-        press(1 << 6); press(1 << 6); assert(g_page == PG_TABS - 1);
+        press(1 << 6); press(1 << 6); assert(g_page == PG_GENERAL);      /* no mods with switches: no Mods tab */
         press(1 << 7); assert(g_page == PG_DISPLAY);
         int r[4]; unsigned gen;
         assert(pcmenu_panel_size(1280, 720, r, &gen));
         click_at((g_tab_x[PG_CONTROLS][0] + g_tab_x[PG_CONTROLS][1]) / 2, (g_tab_y[0] + g_tab_y[1]) / 2); assert(g_page == PG_CONTROLS);
-        assert(g_tab_x[PG_TABS - 1][1] < 1280);
+        assert(g_tab_x[PG_GENERAL][1] < 1280 && !g_tab_x[PG_MODS][1]);
         AcquireSRWLockExclusive(&g_lock); page_switch(PG_KB, -1); g_ver++; ReleaseSRWLockExclusive(&g_lock);
         assert(pcmenu_panel_size(1280, 720, r, &gen) && g_sb_r[2] > 0);
         int rowh = g_row_h, top = g_sb_r[1];
@@ -311,6 +318,19 @@ int main(int argc, char **argv) {
         assert(!strcmp(k_rows[g_sel].key, "mouse_camera") && g_scroll == 0);
         AcquireSRWLockExclusive(&g_lock); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
         assert(pcmenu_panel_size(1280, 720, r, &gen) && g_row_h == rowh);      /* one row size on every page */
+    }
+    {   /* the Mods tab: there while a mod has switches; a row a mod by its folder's name; a change that did not take shows why */
+        int m0 = row_of("mod_0"), m2 = row_of("mod_2"), r[4]; unsigned gen;
+        assert(m0 >= 0 && !g_shown[m0]);
+        AcquireSRWLockExclusive(&g_lock); g_mod_n = 3; g_mod_on[1] = 1; mods_show(); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        press(1 << 6); assert(g_page == PG_MODS && g_sel == m0 && !strcmp(row_label(m0), "Infinite-Jump") && !strcmp(val_name(m0 + 1), "On") && !row_on(m0 + 3));
+        assert(pcmenu_panel_size(1280, 720, r, &gen) && g_tab_x[PG_MODS][1] < 1280);
+        panel(dir, "pcmenu_mods_1280x720", 1280, 720);
+        change(m0, 1, 0); assert(g_mod_on[0] && !strcmp(val_name(m0), "On") && !g_status[0]);
+        change(m2, 1, 0); assert(!strcmp(val_name(m2), "Off") && strstr(g_status, "blocks are off"));
+        g_mod_fail = 1; change(m0, -1, 0); assert(!strcmp(val_name(m0), "On") && strstr(g_status, "not written") == NULL && strstr(g_status, "could not be written")); g_mod_fail = 0;
+        AcquireSRWLockExclusive(&g_lock); g_mod_n = 0; mods_show(); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        assert(!row_on(m0));
     }
     /* Quit to desktop (issues 212, 277): the first press asks, a move away forgets it, the second press quits; left / right do nothing */
     int quit = row_of("quit");

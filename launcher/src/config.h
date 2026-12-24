@@ -34,6 +34,7 @@ struct ModEntry {
 	bool on = true;
 	bool code = true;                   // patches code (a change rebuilds); false: data files only, read at start
 	bool data = false;                  // also holds data files (romfs)
+	bool live = false;                  // its code is all switches the last build compiled in: on or off at the next start
 };
 // agbuild mods-tree: the mods the build would use. error: what went wrong, or empty.
 std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir, std::string& error);

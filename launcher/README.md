@@ -61,8 +61,9 @@ runtime itself.
   progress. Stop sends SIGTERM (on Windows it ends the build's job object); the next build resumes.
 - **Button hints.** The footer shows the game's own prompts (`gen:glyph`, drawn by `runtime/prompt_art.h`): those of the
   device used last, or of `button_prompts` in `config/controllers.ini` when that names one (read at start).
-- **Mods.** Listed with `agbuild mods-tree`; switches are written to `config/mods.ini` (the rules: `tools/agbuild/README.md`, "Mods"). Code mods need a rebuild
-  from the mods step, data mods apply at the next start.
+- **Mods.** Listed with `agbuild mods-tree`; switches are written to `config/mods.ini` (the rules: `tools/agbuild/README.md`, "Mods"). Most code
+  mods are built in once and then switch without a rebuild, at the next start or in the game (PC Settings, Mods); the
+  others rebuild from the mods step. Data mods apply at the next start.
 - **Converted textures.** After a build that succeeds, `agbuild textures` runs on the build screen when `TEXTURES` is enabled in `src/app.cpp` unless `bc7_textures`
   is off or the drive lacks the room.
 - **Play in the same window.** The runtime link step also makes `build/libaffogato.so`. The launcher loads it, hands its

@@ -103,6 +103,7 @@ fn load(d: Vec<u8>, gen: &Path, game_exports: HashSet<String>) -> Result<Sdk, St
         strtab: strtab as i64,
         patches: HashMap::new(),
         fps_counters: Default::default(),
+        switches: Default::default(),
         game: false,
         img: d,
     };

@@ -21,6 +21,10 @@ void display_quit(void) {}
 int display_window_apply(void) { return 1; }
 void display_mouse_want(int on) { (void)on; }
 int display_mouse_wheel_take(void) { return 0; }
+int mod_switch_mod_count(void) { return 0; }
+const char *mod_switch_mod_name(int i) { (void)i; return ""; }
+int mod_switch_mod_get(int i) { (void)i; return 0; }
+int mod_switch_mod_set(int i, int on) { (void)i; (void)on; return 1; }
 int nnpad_mouse_cfg(float *s, int *i) { (void)s; (void)i; return 0; }
 const char *nnpad_prompts_setting(void) { return "auto"; }
 int nnpad_prompts_set(const char *v) { (void)v; return 1; }

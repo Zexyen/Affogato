@@ -1365,14 +1365,15 @@ void App::refresh_mods()
 	int on = 0, code_on = 0;
 	for (const ModEntry& m : mod_entries)
 	{
-		mods.push_back({m.label, m.note.empty() ? (m.code ? (m.data ? "Code patches and data files" : "Code patches") : "Data files, read at start") : m.note,
+		mods.push_back({m.label, m.note.empty() ? (m.code ? (m.live ? (m.data ? "Code patches and data files, switched in the game too" : "Code patches, switched in the game too")
+			: (m.data ? "Code patches and data files" : "Code patches")) : "Data files, read at start") : m.note,
 			m.code ? (m.data ? "CODE + DATA" : "CODE") : "DATA", m.on});
 		on += m.on;
 		code_on += m.on && m.code;
 	}
 	mods_error = error;
 	mods_summary = mods.empty() ? "No mods found." : std::to_string(on) + (on == 1 ? " mod on, " : " mods on, ") + std::to_string(code_on) +
-		" of them in code. Changing a code mod rebuilds part of the game.";
+		" of them in code. A code mod built in once also switches in the game (PC Settings, Mods); others rebuild part of the game.";
 	for (const char* v : {"mods", "mods_error", "mods_summary", "mods_rebuild"})
 		model.DirtyVariable(v);
 }
@@ -1384,7 +1385,7 @@ void App::toggle_mod(int index)
 	ModEntry& m = mod_entries[size_t(index)];
 	m.on = !m.on;
 	ini_set(paths.config + "/mods.ini", "mods", m.key, m.on ? "on" : "off");
-	if (m.code)
+	if (m.code && !m.live)
 		mods_rebuild = true;
 	refresh_mods();
 	sound(0);

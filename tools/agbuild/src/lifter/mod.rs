@@ -30,6 +30,8 @@ pub struct Image {
     pub patches: HashMap<i64, u32>,
     /// the frame counters that move by the game time due (fps::counters; main's, as the patches: empty for a stand-in)
     pub fps_counters: std::collections::HashSet<i64>,
+    /// [affogato] the code mods compiled in as switches (main.switches beside main.elf; the mods step writes it)
+    pub switches: crate::pchtxt::Switches,
     /// this main is the game the address tables of crate::game are for (game::is_game): only then do its host
     /// overrides, patches and frame counters apply; another program of the same application has other code
     pub game: bool,
@@ -111,6 +113,7 @@ impl Image {
             strtab: g(5),
             patches: HashMap::new(),
             fps_counters: Default::default(),
+            switches: Default::default(),
             game: crate::game::is_game(&img),
             img,
         }
