@@ -191,7 +191,7 @@ jobs:
           export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include"
           export LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib:$RUNNER_TEMP/ffmpeg/lib"
           export AGBUILD_GLSLANG_LIBS="-Wl,--start-group $(echo "$RUNNER_TEMP"/glslang/lib/*.a) -Wl,--end-group -Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -lm -lpthread -Wl,--exclude-libs,ALL"
-          tools/agbuild/target/release/agbuild runtime --out prebuilt
+          AG_VERSION="${{ steps.version.outputs.version }}" tools/agbuild/target/release/agbuild runtime --out prebuilt
           strip prebuilt/libag_glslang.so
           readelf -d prebuilt/libaffogato.so | grep -E 'NEEDED|RUNPATH'
           ls -la prebuilt
@@ -445,7 +445,7 @@ jobs:
           export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include"
           export LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib:$RUNNER_TEMP/ffmpeg/lib"
           export AGBUILD_GLSLANG_LIBS="$(echo "$RUNNER_TEMP"/glslang/lib/*.a) -static -lc++"
-          tools/agbuild/target/release/agbuild runtime --out prebuilt --target windows
+          AG_VERSION="${{ steps.version.outputs.version }}" tools/agbuild/target/release/agbuild runtime --out prebuilt --target windows
           llvm-strip prebuilt/ag_glslang.dll
           llvm-readobj --coff-imports prebuilt/affogato-game.exe | grep 'Name:' | sort -u
           ls -la prebuilt
