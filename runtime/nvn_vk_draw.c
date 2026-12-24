@@ -4702,22 +4702,29 @@ static void vrc_collect(void) {
     for (int i = 0; i < g_nvgar; i++) if (g_vgar[i].busy <= R.done) { vkDestroyBuffer(V.device, g_vgar[i].buf, NULL); vmem_free(g_vgar[i].mem); } else g_vgar[n++] = g_vgar[i];
     g_nvgar = n;
 }
-static void vrc_frame(void) {                      /* once a frame: frees; every 60 frames: buffers not drawn for 600 frames, the table */
-    g_vrc_frame = g_cur_frame;
-    if (g_nvgar) vrc_collect();
-    if (g_cur_frame < g_vrc_next) return;
-    g_vrc_next = g_cur_frame + 60;
-    for (int i = 0; i < VRC_N; i++) if (g_vrc[i].state == VR_KEPT && g_cur_frame - g_vrc[i].used > 600) { vrc_drop(&g_vrc[i]); g_vs[14]++; }
-    if (g_vrc_n > VRC_N / 2) {                     /* keys not used for 600 frames are forgotten */
-        VRes *old = g_vrc;
-        g_vrc = calloc(VRC_N, sizeof *g_vrc); g_vrc_n = 0; g_vrc_lo = ~0ull; g_vrc_hi = 0;
+static void vrc_compact(LONG64 watch_age) {        /* drop stale VR_WATCH / VR_RING keys; reinsert VR_KEPT first */
+    VRes *old = g_vrc;
+    g_vrc = calloc(VRC_N, sizeof *g_vrc); g_vrc_n = 0; g_vrc_lo = ~0ull; g_vrc_hi = 0;
+    for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < VRC_N; i++) {
             VRes *o = &old[i], *e;
-            if (o->state == VR_FREE || (o->state != VR_KEPT && g_cur_frame - o->used > 600)) continue;
+            if (o->state == VR_FREE || (pass == 0 ? o->state != VR_KEPT : o->state == VR_KEPT)) continue;
+            if (o->state != VR_KEPT && g_cur_frame - o->used > watch_age) continue;
             if ((e = vrc_find(o->addr, o->size))) *e = *o; else if (o->state == VR_KEPT) vrc_drop(o);
         }
-        free(old);
+    free(old);
+}
+static void vrc_frame(void) {                      /* once a frame: frees; every 60 frames: buffers not drawn for 600 frames; compact before the table fills */
+    g_vrc_frame = g_cur_frame;
+    if (g_nvgar) vrc_collect();
+    if (g_cur_frame >= g_vrc_next) {
+        g_vrc_next = g_cur_frame + 60;
+        for (int i = 0; i < VRC_N; i++) if (g_vrc[i].state == VR_KEPT && g_cur_frame - g_vrc[i].used > 600) { vrc_drop(&g_vrc[i]); g_vs[14]++; }
+        if (g_vrc_n > VRC_N / 2) vrc_compact(16);
+    } else if (g_vrc_n >= VRC_N * 5 / 8) {
+        vrc_compact(16);
     }
+    if (g_vrc_n >= VRC_N * 5 / 8) vrc_compact(2);
 }
 /* 1 = a page of the stream was written since its stamp, 0 = not, -1 = the memory is not write-watched */
 static int vrc_written(VRes *e) {
@@ -6148,6 +6155,34 @@ static void rs_store_done(int drawn) {             /* the targets of the game's 
     g_oq_on = g_sf_oq;
     g_sf_draws += drawn;
 }
+/* Write a 16-byte counter/value report without forcing a full GPU drain (cb_sync) when the target sits inside a live
+ * compute buffer ([Hotel Luigi #84]: a game runs a compute shader on its counter buffer and then records idle
+ * ReportCounter calls into the same buffer in the same batch). Updating the live buffer in-order on the GPU avoids submitting and waiting
+ * for the whole queue, and the existing copy-back / kept-buffer landing merges the bytes back to guest memory. */
+static void cb_report_write(uint64_t addr, const uint64_t d[2]) {
+    if (g_ngcp) gcp_overwritten(addr, 16);
+    CB *c = g_cb_live && !g_cb_pending ? cb_inside(addr, 16) : NULL;
+    if (c && !((addr - c->addr) & 3)) {
+        pass_end();
+        if (!R.recording) cmd_begin();
+        VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
+        mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        vkCmdUpdateBuffer(R.cmd, c->buf, addr - c->addr, 16, d);
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        c->dirty = 1; c->wserial = R.serial + 1; g_gpu_writes++;
+        if (cbrb_overlaps(c->addr, c->size)) c->rb_dirty = 1;
+        ring_inval_range(addr, 16);
+        return;
+    }
+    if (cb_sync_needed(addr, 16)) cb_sync();
+    if (g_cb_nkept) { cb_kept_discard(addr, 16); cb_kept_range(addr, 16, 3); }
+    memcpy(P(addr), d, 16);
+    ring_inval_range(addr, 16);
+}
 static void exec(const Cmd *m, int depth) {
     const uint8_t *blob = BLOB(m);
     const uint64_t *a = m->a;
@@ -6270,7 +6305,7 @@ static void exec(const Cmd *m, int depth) {
         if (type > 1) { static char msg[80]; snprintf(msg, sizeof msg, "nvnCommandBuffer%sCounter of counter type %u (needs a GPU query)", m->op == OP_COUNTER_RESET ? "Reset" : "Report", type); nvn_vk_missing(msg); break; }
         if (type == 1) {
             if (!oq_enabled()) {
-                if (m->op == OP_COUNTER_REPORT && a[1]) { uint64_t d[2] = {0, vk_now_ns()}; cb_sync(); if (g_ngcp) gcp_overwritten(a[1], 16); memcpy(P(a[1]), d, 16); ring_inval_range(a[1], 16); }
+                if (m->op == OP_COUNTER_REPORT && a[1]) { uint64_t d[2] = {0, vk_now_ns()}; cb_report_write(a[1], d); }
                 break;
             }
             if (!R.recording) cmd_begin();
@@ -6282,11 +6317,17 @@ static void exec(const Cmd *m, int depth) {
             if (in_pass) oq_begin();                                            /* counting goes on in this pass */
             break;
         }
-        if (m->op == OP_COUNTER_REPORT && a[1]) { uint64_t d[2] = {0, vk_now_ns()}; cb_sync(); if (g_ngcp) gcp_overwritten(a[1], 16); memcpy(P(a[1]), d, 16); ring_inval_range(a[1], 16); }
+        if (m->op == OP_COUNTER_REPORT && a[1]) {
+            uint64_t d[2] = {0, vk_now_ns()};
+            cb_report_write(a[1], d);
+        }
         break;
     }
     case OP_REPORT_VALUE: if (drawlog_on()) printf("DLW f%lld report %llx\n", nvn_front_frame_next(), (unsigned long long)a[1]);      /* [witchtime] TEST ONLY */
-        if (a[1]) { uint64_t d[2] = {(uint32_t)a[0], vk_now_ns()}; cb_sync(); if (g_ngcp) gcp_overwritten(a[1], 16); memcpy(P(a[1]), d, 16); ring_inval_range(a[1], 16); } break;
+        if (a[1]) {
+            uint64_t d[2] = {(uint32_t)a[0], vk_now_ns()};
+            cb_report_write(a[1], d);
+        } break;
     case OP_CONSRASTER: if (a[0] & 1) nvn_vk_missing("conservative rasterisation (nvnCommandBufferSetConservativeRasterEnable)"); break;
     case OP_DEPTHBOUNDS: {                         /* [witchtime] a0 bit 0 enable, a1 = near, far (two floats): fragments pass where the stored depth is inside */
         float v[2]; memcpy(v, &a[1], 8);
