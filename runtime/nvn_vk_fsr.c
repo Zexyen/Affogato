@@ -1284,7 +1284,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
 typedef struct { Tex *t; VTex *src; VkImage img; VTex *ph[FSR_DN]; VkImageView view[FSR_DN]; uint8_t swz[4]; } FsrDither;      /* src, img, swz: what the phases were made from; ph[0] NULL: not the game's kind of pattern */
 static FsrDither g_fd[4];
 static int g_nfd;
-static int fsr_scene_depth(void) { Tex *d = R.depth.tex; int e = d ? d->b.width * 9 - d->b.height * 16 : 0; return d && !d->dead && d->b.width >= 640 && e <= 128 && e >= -128; }
+static int fsr_scene_depth(void) { Tex *d = R.depth.tex; return d && !d->dead && d->b.width >= 640 && (d == F.depth || rs_window_class(d->b.width, d->b.height) || rs_169_class(d->b.width, d->b.height)); }      /* of the window's shape too, with an aspect_ratio (Storybook #33) */
 /* nvn_vk_draw.c resolve_sampler, texture unit u of stage s: the view of this frame's phase of the pattern, NULL to keep the game's */
 static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const View *view) {
     if (s != 1 || u != GAME_DITHER_UNIT || t->b.width != 64 || t->b.height != 64 || vt->samples != 1 || vt->fmt != VK_FORMAT_R8G8B8A8_UNORM || vt->w != 64 || vt->h != 64 || !fsr_scene_depth()) return NULL;

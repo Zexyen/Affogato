@@ -57,6 +57,7 @@ t fsr_dither
 t language_pick -Werror -I games/standin/runtime
 t language_pick_short -Werror -DSHORT_LIST -I games/standin/runtime tests/language_pick_test.c
 t mouse_spin -Wextra -Werror -lm
+t aspect_shape -D_GNU_SOURCE -Wextra -Werror -lm
 t mash_assist -Wextra -Werror
 t nnaudio "${POSIX[@]}" -I runtime/split runtime/plat_posix.c -lm -lpthread
 if printf '#include <SDL3/SDL.h>\n' | "$CC" -fsyntax-only -x c - 2>/dev/null; then

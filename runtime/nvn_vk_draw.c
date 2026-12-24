@@ -1481,11 +1481,19 @@ static float rs_shadow_scale(void) {
  * drew 1.5 times the columns it shows), so the scene has the window's pixels across */
 static float rs_aspect(void) {
     static float a = -1;
-    if (a < 0) { const char *e = getenv("RECOMPS_ASPECT"); a = e ? (float)atof(e) : 0.0f; if (!(a >= 0.25f && a <= 8.0f) || fabsf(a - 16.0f / 9.0f) < 0.001f) a = 0.0f; }
+    if (a < 0) { const char *e = getenv("RECOMPS_ASPECT"); a = e ? (float)atof(e) : 0.0f; if (!(a >= 0.25f && a <= 8.0f) || fabsf(a - 16.0f / 9.0f) < 0.005f) a = 0.0f; }
     return a;
 }
-static float rs_xstretch(void) { float a = rs_aspect(); return a > 0.0f ? a * 9.0f / 16.0f : 1.0f; }
-#define RS_SCREEN_ON (rs_scale() != 1.0f || rs_render_scale() != 1.0f || rs_xstretch() != 1.0f)
+static float rs_shape(void) { float a = rs_aspect(); return a > 0.0f ? a * 9.0f / 16.0f : 1.0f; }      /* the picture's width against 16:9's */
+/* from Storybook #6: a game whose window keeps its width at narrower shapes and gets taller (game_options.h
+ * GAME_ASPECT_TALLER: 1600x1000): the 16:9 targets as much taller, not narrower */
+static int rs_taller(void) { return GAME_ASPECT_TALLER && rs_shape() < 1.0f; }
+static float rs_xstretch(void) { return rs_taller() ? 1.0f : rs_shape(); }
+static float rs_ystretch(void) { return rs_taller() ? 1.0f / rs_shape() : 1.0f; }
+/* from Hotel Luigi #169: a game that draws RECOMPS_ASPECT into its 16:9 window texture (GAME_HAS_ASPECT 2): the shape the present
+ * shows that picture at (aspect = keep), as a factor on its width. Without it round things were oval at 16:10 */
+static float rs_pic_xstretch(void) { return GAME_HAS_ASPECT == 2 ? rs_shape() : 1.0f; }
+#define RS_SCREEN_ON (rs_scale() != 1.0f || rs_render_scale() != 1.0f || rs_shape() != 1.0f)
 #define RS_ON (RS_SCREEN_ON || rs_shadow_scale() != 1.0f)
 #include "rs_pyramid.h"
 /* [Recomps#1] the screen size the classes derive from is the game's window texture (Bayonetta 2: 1280x720, the size it
@@ -1524,8 +1532,9 @@ static int rs_screen_class(int w, int h) { return rs_extra_class(w, h) || rs_win
 /* [witchtime] issue 118: the image size of a screen-class texture of game size gw x gh, of the picture's scale (post) or the scene's */
 static void rs_size(int gw, int gh, int post, int *w, int *h) {
     float base = post ? rs_scale() : rs_render_scale();
-    float sc = rs_extra_class(gw, gh) ? rs_extra_scale(base) : base, xs = rs_169_class(gw, gh) ? rs_xstretch() : 1.0f;
-    *w = (int)((float)gw * sc * xs + 0.5f); *h = (int)((float)gh * sc + 0.5f);
+    int is169 = rs_169_class(gw, gh);
+    float sc = rs_extra_class(gw, gh) ? rs_extra_scale(base) : base, xs = is169 ? rs_xstretch() : 1.0f, ys = is169 ? rs_ystretch() : 1.0f;
+    *w = (int)((float)gw * sc * xs + 0.5f); *h = (int)((float)gh * sc * ys + 0.5f);
     if (*w < 1) *w = 1; if (*h < 1) *h = 1;
 }
 /* A coordinate of the game's grid on a scaled image (nearest image texel edge, inside 0..max). */
@@ -3269,6 +3278,9 @@ static void rs_keep_level(Tex *c) {
  * projection (game_shim_eh.c h_ui_ortho) puts it in a centred 16:9 box (pillar- or letterboxed); the rest of the window texture
  * is cleared to black, as on a TV. The game's subtitles are drawn after it by the interface (its 16:9 area). */
 static int g_movie_y, g_movie_draw, g_movie_box[4];      /* box: x, y, w, h in the pass's pixels */
+static int is_movie_y(const Tex *t) {      /* a movie's Y plane, of any 16:9 size (Storybook #33: 720, 900 and 1080 high ones in one game, docked and handheld); not a mask the GPU drew */
+    return t->b.format == 0x1 && t->b.target == 1 && !t->b.packaged && !(t->vk && ((const VTex *)t->vk)->drawn) && t->b.width >= 640 && t->b.width * 9 == t->b.height * 16;
+}
 /* [witchtime] aspect ratios: the game's screen filters (the Clouds of Erasure's tint, a fight's opening) are effect quads in front
  * of the camera, sized for a 16:9 view, drawn into the half-size target bloom reads: under the wider camera they stopped at the
  * middle 16:9 with a hard edge. Their fragment stages read the screen by gl_FragCoord, so the draw's viewport is simply as
@@ -3449,7 +3461,7 @@ static void resolve_sampler(int s, VStage *v, int i) {
     LONG64 rt0 = g_ptm_on > 0 ? tk() : 0;
     int r = u < 32 ? tex_lookup_h(nh, &t, &view, &sp, &m) : 0;
     if (g_ptm_on > 0) { LONG64 x = tk(); g_ptr[0] += x - rt0; rt0 = x; }
-    int is_movie = (r & 1) && t->b.format == 0x1 && t->b.target == 1 && t->b.height == g_rs_bh && t->b.width * 9 == t->b.height * 16;
+    int is_movie = (r & 1) && is_movie_y(t);
     if (is_movie && s == 1) g_movie_y = 1;      /* [witchtime] a movie's Y plane */
     g_dtex[g_ndtex].view = g_dummy.v[dim]; g_dtex[g_ndtex].smp = g_smp_default; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     if (r & 1) {
@@ -3577,6 +3589,11 @@ static void set_dynamic_state(void) {
     memset(&n, 0, sizeof n);
     float x = R.have_viewport ? R.viewport[0] : 0, y = R.have_viewport ? R.viewport[1] : 0, w = R.have_viewport ? R.viewport[2] : (float)R.pass_w, h = R.have_viewport ? R.viewport[3] : (float)R.pass_h;
     if (R.pass_rs && R.have_viewport) { x *= R.pass_sx; w *= R.pass_sx; y *= R.pass_sy; h *= R.pass_sy; }      /* track O: the game's rectangle on the scaled image */
+    if (g_filter_draw) {      /* [witchtime] the screen filter (stage_fnv): as much wider, or narrower than 16:9 as much taller (the taller camera); before the limits below */
+        float k = rs_shape();
+        if (k > 1.0f) { x -= w * (k - 1.0f) * 0.5f; w *= k; }
+        else { k = 1.0f / k; y -= h * (k - 1.0f) * 0.5f; h *= k; }
+    }
     if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w < 0.0f || h < 0.0f) { x = 0.0f; y = 0.0f; w = (float)R.pass_w; h = (float)R.pass_h; }
     {   float mw = (float)V.props.limits.maxViewportDimensions[0], mh = (float)V.props.limits.maxViewportDimensions[1];
         float blo = V.props.limits.viewportBoundsRange[0], bhi = V.props.limits.viewportBoundsRange[1];
@@ -3597,15 +3614,12 @@ static void set_dynamic_state(void) {
     if (sw > R.pass_w - sx) sw = R.pass_w - sx; if (sh > R.pass_h - sy) sh = R.pass_h - sy;
     n.sc.offset.x = sx; n.sc.offset.y = sy; n.sc.extent.width = (uint32_t)(sw > 0 ? sw : 0); n.sc.extent.height = (uint32_t)(sh > 0 ? sh : 0);
     if (g_fsr_jit_draw) { n.vp.x += g_fsr_jit[0]; n.vp.y += g_fsr_jit[1]; }      /* the same as a jittered projection, with no hook in the game (Storybook #21) */
-    if (g_filter_draw) {      /* [witchtime] the screen filter (stage_fnv): as much wider, or narrower than 16:9 as much taller (the taller camera) */
-        float k = rs_xstretch();
-        if (k > 1.0f) { n.vp.x -= n.vp.width * (k - 1.0f) * 0.5f; n.vp.width *= k; }
-        else { k = 1.0f / k; n.vp.y -= n.vp.height * (k - 1.0f) * 0.5f; n.vp.height *= k; }
-    }
     if (g_movie_draw && R.pass_w > 0 && R.pass_h > 0) {      /* [witchtime] the movie in a centred 16:9 box (resolve_sampler) */
-        int bw = R.pass_w, bh = R.pass_h;
-        if ((double)R.pass_w * 9 > (double)R.pass_h * 16) bw = (int)((double)R.pass_h * 16 / 9 + 0.5); else bh = (int)((double)R.pass_w * 9 / 16 + 0.5);
-        g_movie_box[0] = (R.pass_w - bw) / 2; g_movie_box[1] = (R.pass_h - bh) / 2; g_movie_box[2] = bw; g_movie_box[3] = bh;
+        int vw = R.pass_w, vh = R.pass_h;
+        if (R.have_viewport && R.viewport[0] == 0 && R.viewport[1] == 0 && w >= 1.0f && h >= 1.0f && w < R.pass_w + 0.5f && h < R.pass_h + 0.5f) { vw = (int)(w + 0.5f); vh = (int)(h + 0.5f); }      /* a handheld picture fills a part of the window texture (Storybook #33) */
+        int bw = vw, bh = vh;
+        if ((double)vw * 9 > (double)vh * 16) bw = (int)((double)vh * 16 / 9 + 0.5); else bh = (int)((double)vw * 9 / 16 + 0.5);
+        g_movie_box[0] = (vw - bw) / 2; g_movie_box[1] = (vh - bh) / 2; g_movie_box[2] = bw; g_movie_box[3] = bh;
         n.sc.offset.x = g_movie_box[0]; n.sc.offset.y = g_movie_box[1]; n.sc.extent.width = (uint32_t)bw; n.sc.extent.height = (uint32_t)bh;
     }
     if (R.pass_rs && D.f2.features.wideLines) { float lw = R.line_width * R.pass_sx; n.lw = lw < V.props.limits.lineWidthRange[0] ? V.props.limits.lineWidthRange[0] : lw; }
@@ -5991,7 +6005,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
     for (int j = 0; j < nsv; j++) for (int i = 0; i < sv[j]->nsmp; i++) resolve_sampler(sx[j], sv[j], i);
     {   int m = g_movie_y && g_rs_bw * 9 != g_rs_bh * 16 && R.ncol > 0 && R.col[0].tex && wintex_is(R.col[0].tex);      /* [witchtime] a movie in a window texture not of 16:9 */
         if (m != g_movie_draw) { g_movie_draw = m; R.dyn_dirty = 1; } }
-    {   int m = rs_xstretch() != 1.0f && prim == 5 && R.prog[1] && R.have_viewport && R.viewport[3] <= 460.0f && (stage_fnv(&R.prog[0]->st[0]) == 0xad7d2a1fu || R.prog[0]->st[0].code_fnv == 0x044ea2e3u || (R.prog[0]->st[0].code_fnv == 0x9f4eba97u && cb3_flat()));      /* [witchtime] the screen filters (above): strips into the half-size targets (the game's size: R.pass_h grows with the scale) */
+    {   int m = rs_shape() != 1.0f && prim == 5 && R.prog[1] && R.have_viewport && R.viewport[3] <= 460.0f && (stage_fnv(&R.prog[0]->st[0]) == 0xad7d2a1fu || R.prog[0]->st[0].code_fnv == 0x044ea2e3u || (R.prog[0]->st[0].code_fnv == 0x9f4eba97u && cb3_flat()));      /* [witchtime] the screen filters (above): strips into the half-size targets (the game's size: R.pass_h grows with the scale) */
         if (m != g_filter_draw) { g_filter_draw = m; R.dyn_dirty = 1; } }
     watch_fs(fs);                                  /* [witchtime] TEST ONLY: AG_VK_WATCHFS */
     int stores = 0;                                /* [witchtime] storage images, after the samplers in g_dtex */
@@ -8501,11 +8515,18 @@ swap: ;
                  * borderless or fullscreen mode) the picture keeps its shape, centred, with black bars at the sides or at the
                  * top and bottom; stretch = it fills the window, as before. The shape is the game's crop (fl_s4, before rs_reduce). */
                 int W = (int)V.extent.width, H = (int)V.extent.height, pw = fl_s4[2], ph = fl_s4[3];
+                pw = (int)((float)pw * rs_pic_xstretch() + 0.5f);      /* aspect_ratio of a game that keeps its 16:9 window texture */
                 if (!gfx_options()->aspect_stretch && pw > 0 && ph > 0 && W > 0 && H > 0) {
                     long long ww = (long long)W * ph, hh = (long long)H * pw;      /* W/H against pw/ph, in integers */
                     int x0 = 0, y0 = 0, w = W, h = H;
-                    if (ww > hh + ph) { w = (int)((long long)H * pw / ph); x0 = (W - w) / 2; }          /* wider: bars left and right */
+                    /* within 0.33 % it fills the window: a game rounds its targets to 4 pixels (2152x900 on 3440x1440), which left bars of 1-2 pixels (Storybook #33) */
+                    if ((ww > hh ? ww - hh : hh - ww) * 300 <= hh) { }
+                    else if (ww > hh + ph) { w = (int)((long long)H * pw / ph); x0 = (W - w) / 2; }          /* wider: bars left and right */
                     else if (hh > ww + pw) { h = (int)((long long)W * ph / pw); y0 = (H - h) / 2; }     /* taller: bars top and bottom */
+                    {   static int said[4];      /* the picture's place in the window, once per change */
+                        int now[4] = {x0, y0, w, h};
+                        if (memcmp(now, said, sizeof now)) { memcpy(said, now, sizeof said); printf("nvn_vk: the picture (%dx%d, shape %.3f) at %d,%d %dx%d in the %dx%d window (aspect = keep)\n", fl_s4[2], fl_s4[3], (double)pw / ph, x0, y0, w, h, W, H); }
+                    }
                     if (x0 > 0 || y0 > 0) {
                         VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f;
                         vkCmdClearColorImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr);

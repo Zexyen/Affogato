@@ -22,6 +22,23 @@
 #define GAME_NATIVE_H_HANDHELD 0
 #endif
 
+/* The picture's shape: how the game draws a screen of RECOMPS_ASPECT (aspect_ratio; ../../../runtime/aspect_shape.h).
+ * 0: it does not, and the Aspect ratio and HUD area rows are not there. 1: its window texture takes the shape (2100x900), and its
+ * 16:9 scene targets are made as much wider (runtime/nvn_vk_draw.c rs_xstretch). 2: it draws the shape into its own 16:9 window
+ * texture, and the present shows that wider or narrower (rs_pic_xstretch): the projection must take ratios below 16:9 too, or
+ * their picture is squeezed. GAME_ASPECT_TALLER 1 (with 1): narrower than 16:9 the window texture keeps its width and gets
+ * taller (1600x1000), instead of keeping its height (1440x900): for a game with 16:9 views of a fixed size. */
+#ifndef GAME_HAS_ASPECT
+#define GAME_HAS_ASPECT 0
+#endif
+#ifndef GAME_ASPECT_TALLER
+#define GAME_ASPECT_TALLER 0
+#endif
+/* 1 = the game's HUD follows hud_area (RECOMPS_HUD_CENTRE = 1: kept in 16:9; it changes while the game runs), with GAME_HAS_ASPECT */
+#ifndef GAME_HAS_HUD_AREA
+#define GAME_HAS_HUD_AREA 0
+#endif
+
 /* 1 = the game reads game_model_lod / game_effects (game_shim_eh.c): the Model detail and Effects rows are there. */
 #ifndef GAME_HAS_MODEL_LOD
 #define GAME_HAS_MODEL_LOD 0
@@ -63,6 +80,8 @@
 /* 1 = the row is there. The option itself is read and written either way (runtime/gfx_options.c). */
 static inline int game_row(const char *key) {
     if (!strcmp(key, "console_mode")) return GAME_NATIVE_H_DOCKED != GAME_NATIVE_H_HANDHELD;
+    if (!strcmp(key, "aspect_ratio")) return GAME_HAS_ASPECT != 0;
+    if (!strcmp(key, "hud_area")) return GAME_HAS_ASPECT && GAME_HAS_HUD_AREA;
     if (!strcmp(key, "model_lod")) return GAME_HAS_MODEL_LOD;
     if (!strcmp(key, "effects")) return GAME_HAS_EFFECTS;
     if (!strcmp(key, "shadow_scale")) return GAME_HAS_SHADOW_SCALE;

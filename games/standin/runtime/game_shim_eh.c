@@ -46,6 +46,18 @@ __declspec(dllexport) volatile int game_pace_hz;
  * (AG_EFFECTS = reduced the same way). Set GAME_HAS_MODEL_LOD / GAME_HAS_EFFECTS in game_options.h then: the rows show. */
 __declspec(dllexport) volatile int game_model_lod, game_effects;
 
+/* Another picture shape than 16:9 (aspect_ratio; from Storybook #6, Hotel Luigi #169): runtime/aspect_shape.h has the shape asked
+ * for and the arithmetic; a game's host overrides (HOST_OVERRIDES, or a patched instruction: ../agbuild/mod.rs encode_bl) put it in
+ * at these places. The addresses are the game's to find:
+ *   - the graphics start: the window texture's size and the pool of screen-sized targets (aspect_dims), the heap they come from
+ *     (aspect_mem; tell the game of the memory in runtime/r2_imports.c aspect_extra), and the window's crop each frame;
+ *   - every camera of the screen: aspect = aspect_want(), vertical angle = aspect_fov_y(). BOTH directions, 21:9 and 16:10: a
+ *     hook that ignores shapes narrower than 16:9 gives a squeezed picture there. Its culling frustum takes the same values;
+ *   - the 2D interface's projection (aspect_ortho), its full-screen pieces (fades, backgrounds) and its corners: hud_area is
+ *     RECOMPS_HUD_CENTRE = 1 (16:9) or not (screen), and changes while the game runs: read it each time.
+ * Then set GAME_HAS_ASPECT and GAME_HAS_HUD_AREA in game_options.h: the rows show. A movie in a window texture that is not 16:9 is
+ * kept in a 16:9 box by the runtime (nvn_vk_draw.c g_movie_draw), as the projection above places it. */
+
 /* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
 __declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;
