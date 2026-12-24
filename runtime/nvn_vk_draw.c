@@ -1432,6 +1432,15 @@ static void vt_layout(VTex *vt, VkImageLayout to) {
     vt->layout = to;
     vt->touch_gen++;
 }
+/* [Hotel Luigi #246] the game's fragment ordering barrier on a bound target that a draw of this pass sampled: the draws before
+ * it read the target before the draws after it write it. Without it a depth laid down for a water surface could land before
+ * the water's own fragments had read the depth below them (no thickness, all foam). */
+static void feedback_order(Tex *t) {
+    VTex *vt = t && !t->dead ? t->vk : NULL;
+    if (!vt || !vt->feedback || vt->layout != VK_IMAGE_LAYOUT_GENERAL) return;
+    pass_end(); cmd_begin();
+    image_barrier(vt->img, vt->aspect, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+}
 static void vt_layout_dst(VTex *vt) {               /* [Hotel Luigi #114] transfer-write layout: also separate consecutive transfer writes (WAW) */
     if (vt->layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
         pass_end(); cmd_begin();
@@ -6509,7 +6518,10 @@ static void exec(const Cmd *m, int depth) {
     case OP_RENDER_ENABLE: if (!a[1]) R.render_off = !(a[0] & 1); else nvn_vk_missing("conditional rendering (nvnCommandBufferSetRenderEnableConditional)"); break;
     case OP_ROWSTRIDE: R.row_stride = (int64_t)a[0]; break;      /* PR #14 (xtlg511): no longer read by the copies (they carry their own strides); kept as state */
     case OP_IMAGESTRIDE: R.image_stride = (int64_t)a[0]; break;
-    case OP_BARRIER: if (a[0] & 0x10) { nvn_front_barrier_texmem(); g_tex_batch_gen++; } break;      /* ordering bits: every draw is recorded in order; feedback is handled at the draw */
+    case OP_BARRIER:
+        if (a[0] & 6) for (int i = 0; i <= R.ncol; i++) feedback_order(i < R.ncol ? R.col[i].tex : R.depth.tex);      /* a read of what earlier draws wrote is also handled at the draw */
+        if (a[0] & 0x10) { nvn_front_barrier_texmem(); g_tex_batch_gen++; }
+        break;
     case OP_DISPATCH: { LONG64 t0 = tk(); compute_dispatch((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2]); g_tm[2] += tk() - t0; break; }
     case OP_DISPATCH_INDIRECT: {               /* [witchtime] a0 = address of three group counts, read once compute output there has landed (cpu_read_sync) */
         uint32_t g[3] = {0, 0, 0};

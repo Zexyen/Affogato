@@ -4611,6 +4611,16 @@ static void tex_initialize(Ctx *c) {                   /* (texture, builder) */
     memcpy(&t->b, P(A1), sizeof t->b);
     if (t->b.pool && nvn_pool_range(t->b.pool, &mem, &size) && mem) { t->mem = (uint8_t *)P(mem) + t->b.offset; t->limit = (uint8_t *)P(mem) + size; }
     t->storage = tex_storage_size2(&t->b, &t->data_size);
+    /* Use the SDK's own storage size for pool-backed textures (Hotel Luigi #226): the game packs static textures in its
+     * pools using nvnTextureBuilderGetStorageSize, whereas tex_storage_size2 rounds a single-layer mip chain up to a
+     * full block boundary (0x200..0xe00+ bytes larger), causing adjacent static textures to falsely overlap in
+     * nvn_front_tex_overlapping() and nvn_gl_memory_written() and cascade-evict each other during camera movement. */
+    if (t->mem && !t->b.glname && nvn_sdk_format_known((uint32_t)t->b.format)) {
+        NvnSdkTexBuilder r;
+        texb_sdk(&t->b, &r);
+        uint64_t real = nvn_sdk_texture_storage_size(c, &r);
+        if (real) t->storage = (size_t)real;
+    }
     t->guest = A0;
     do { t->all_next = g_all_tex; } while (InterlockedCompareExchangePointer((void *volatile *)&g_all_tex, t, t->all_next) != t->all_next);
     RET(1);
