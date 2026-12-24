@@ -77,6 +77,20 @@
 #define GAME_HAS_SURROUND 0
 #endif
 
+/* The Graphics preset row (from Moon River #133): Low, Medium, High and Ultra set these keys of graphics.ini together and lock
+ * nothing; a file that matches none is Custom. Medium is the file's defaults. Every value is one of its row's (runtime/pcmenu.c),
+ * and a key whose row is not there is left out. The values are the stand-in's: measure the game's (its own height times the
+ * scale; what model_lod and shadow_scale cost it), and keep recomplauncher.json's graphics_preset the same. */
+#ifndef GAME_GFX_PRESETS
+#define GAME_GFX_PRESETS(X) \
+    X("resolution_scale",  "0.5",  "1.0",  "1.6",     "2.0") \
+    X("shadow_scale",      "1",    "1",    "2",       "4") \
+    X("hud_upscale",       "off",  "off",  "2x",      "4x") \
+    X("deband",            "off",  "on",   "on",      "on") \
+    X("ambient_occlusion", "off",  "off",  "on",      "on") \
+    X("model_lod",         "game", "game", "highest", "highest")
+#endif
+
 /* 1 = the row is there. The option itself is read and written either way (runtime/gfx_options.c). */
 static inline int game_row(const char *key) {
     if (!strcmp(key, "console_mode")) return GAME_NATIVE_H_DOCKED != GAME_NATIVE_H_HANDHELD;

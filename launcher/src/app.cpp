@@ -92,6 +92,8 @@ const std::vector<SettingDef>& setting_defs()
 			 {"240", "240 fps"}, {"360", "360 fps"}, {"480", "480 fps"}, {"720", "720 fps"}, {"960", "960 fps"}}, 0},
 		{"cutscene_fps", "Cutscene frame rate", "30 or 60 fps when frame rate is 60; matches target above 60",
 			{{"30", "30 fps"}, {"60", "60 fps"}}, 0},
+		{"graphics_preset", "Graphics preset", "Sets the quality settings below together; each can still be changed after",
+			{{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"ultra", "Ultra"}}, 1, "medium"},     // no key of the file: read_setting
 		{"resolution_scale", "Internal resolution", "What the game renders at, times its own size",
 			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
@@ -213,6 +215,10 @@ int next_option(const SettingDef& d, const std::string& value, int dir)
 		return numbers(d.options[0].first, o0, o1) ? n - 1 : 0;
 	return best >= 0 ? best : dir > 0 ? 0 : n - 1;
 }
+// what the graphics presets set (game_options.h), as runtime/pcmenu.c's k_presets: Low, Medium (the file's defaults), High, Ultra
+#define PRESET_KEY(key, ...) {key, {__VA_ARGS__}},
+const struct { const char *key, *val[4]; } k_presets[] = { GAME_GFX_PRESETS(PRESET_KEY) };
+#undef PRESET_KEY
 // a row's value in its file. Window size is two keys there, width and height (runtime/pcmenu.c's A_SIZE does the same)
 std::string read_setting(const std::string& config, const SettingDef& d)
 {
@@ -221,6 +227,16 @@ std::string read_setting(const std::string& config, const SettingDef& d)
 		return ini_get(ini, "", "width", "1280") + "x" + ini_get(ini, "", "height", "720");   // gfx_options.c's defaults
 	if (!std::strcmp(d.key, "rumble_strength") && ini_get(ini, d.section, "rumble", "on") == "off")
 		return "0.00";
+	if (!std::strcmp(d.key, "graphics_preset"))        // the one its keys match
+	{
+		if (ini_get(ini, "", "profile", "") == "low")      // an older version's file: the game's next start makes it so (gfx_ini_refresh)
+			return "low";
+		for (size_t p = 0; p < d.options.size(); p++)
+			if (std::all_of(std::begin(k_presets), std::end(k_presets), [&](const auto& k) {
+					return !game_row(k.key) || same_value(ini_get(ini, "", k.key, k.val[1]), k.val[p]); }))
+				return d.options[p].first;
+		return "Custom";
+	}
 	return ini_get(ini, d.section, d.key, default_value(d));
 }
 // aspect_ratio as gfx_options.c reads it: 16:9, or nothing it takes
@@ -243,6 +259,15 @@ bool setting_off(const std::string& config, const SettingDef& d)
 void write_setting(const std::string& config, const SettingDef& d, const std::string& value)
 {
 	const std::string ini = config + d.file;
+	if (!std::strcmp(d.file, "/graphics.ini") && ini_get(ini, "", "profile", "") == "low")
+		ini_set(ini, "", "profile", "custom");         // else the game's next start would put the Low preset over this choice
+	if (!std::strcmp(d.key, "graphics_preset"))
+	{
+		for (const auto& k : k_presets)
+			if (const int p = option_index(d, value); p >= 0 && game_row(k.key))
+				ini_set(ini, "", k.key, k.val[p]);
+		return;
+	}
 	if (const size_t x = value.find('x'); !std::strcmp(d.key, "size") && x != std::string::npos)
 	{
 		ini_set(ini, "", "width", value.substr(0, x));

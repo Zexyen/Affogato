@@ -542,6 +542,31 @@ int main(int argc, char **argv) {
         snprintf(g_raw[ar], sizeof g_raw[ar], "wide"); assert(hud_locked(ar));
         g_cur[ar] = 0; g_raw[ar][0] = 0;
     }
+    {   /* the graphics preset: sets its rows, locks none, Custom when they match none, and is a preset again once they do */
+        int gp = row_of("graphics_preset"), db = row_of("deband"), ml = row_of("model_lod"), hu = row_of("hud_upscale"), sh = row_of("shadow_scale"), on = row_of("ambient_occlusion"), was = g_open; char v[32];
+        assert(gp >= 0 && g_shown[gp] && k_rows[gp].page == PG_GRAPHICS);
+        for (int m = 0; m < NPRESET; m++) {                /* every value is one of its row's; Medium is the default */
+            int j = preset_row(m); assert(j >= 0);
+            for (int k = 0; k < 4; k++) assert(find_val(j, k_presets[m].val[k]) >= 0);
+            assert(find_val(j, k_presets[m].val[1]) == find_val(j, k_rows[j].dflt));
+        }
+        g_open = 1;
+        set_value(gp, 1); assert(!strcmp(val_name(gp), "Medium") && gfx_options()->scale == 1.0f && !gfx_options()->no_deband);
+        change(gp, 1, 0); assert(!strcmp(val_name(gp), "High") && gfx_options()->scale == 1.6f && gfx_options()->shadow_scale == 2.0f && gfx_options()->hud_upscale == 2 && gfx_options()->ambient_occlusion && gfx_options()->model_lod_high && game_model_lod == 2);
+        assert(row_restart(gp) && gfx_ini_get("model_lod", v, sizeof v) && !strcmp(v, "highest") && !gfx_ini_get("graphics_preset", v, sizeof v));
+        for (int m = 0; m < NPRESET; m++) assert(!g_lock_why[preset_row(m)]);
+        change(gp, 1, 0); assert(!strcmp(val_name(gp), "Ultra") && !strcmp(val_name(hu), "4\xC3\x97") && !strcmp(val_name(sh), "4 \xC3\x97"));
+        change(db, 1, 0); assert(g_cur[gp] < 0 && !strcmp(val_name(gp), "Custom"));
+        change(db, -1, 0); assert(!strcmp(val_name(gp), "Ultra"));
+        g_lock_why[db] = 1; set_value(gp, 0); assert(!strcmp(val_name(gp), "Custom") && !gfx_options()->no_deband && gfx_options()->scale == 0.5f);      /* a row an environment variable sets stays */
+        g_lock_why[db] = 0; set_value(gp, 0); assert(!strcmp(val_name(gp), "Low") && gfx_options()->no_deband);
+        g_shown[ml] = g_shown[on] = 0; g_cur[ml] = 1; preset_sync(); assert(!strcmp(val_name(gp), "Low"));      /* a row the game does not have does not count */
+        g_cur[ml] = 0; g_shown[ml] = g_shown[on] = 1;
+        g_sel = gp; g_page = PG_GRAPHICS; g_ver++;
+        panel(dir, "pcmenu_preset_1280x720", 1280, 720);
+        set_value(gp, 1); assert(!strcmp(val_name(gp), "Medium"));
+        g_open = was;
+    }
     /* a new version over a player's file: its comments and keys, the player's values and keys, the old file kept */
     char old[320], bak[330];
     snprintf(old, sizeof old, "%s/graphics_old.ini", dir); snprintf(bak, sizeof bak, "%s.bak", old);
@@ -557,6 +582,14 @@ int main(int argc, char **argv) {
     assert(gfx_ini_refresh(old) == 0 && !strcmp(slurp(old), s));      /* once */
     spit(old, "; my note\r\n"); { FILE *f = fopen(old, "ab"); fputs(s, f); fclose(f); }
     assert(gfx_ini_refresh(old) == 0 && strstr(slurp(old), "my note"));      /* the player's comment stays while the defaults stand */
+    /* the old profile key goes; low becomes the Low preset (the stand-in's rows: gfx_options.c is built with game_options.h as it is) */
+    spit(old, "profile = low\nresolution_scale = 2.0\ndeband = on\nshadow_scale = 2\nray_tracing = hybrid\nvsync = off\n");
+    assert(gfx_ini_refresh(old) == 1);
+    s = slurp(old);
+    assert(!strstr(s, "profile") && strstr(s, "\nresolution_scale = 0.5\n") && strstr(s, "\ndeband = off\n") && strstr(s, "\nhud_upscale = off\n"));
+    assert(strstr(s, "\nshadow_scale = 2\n") && strstr(s, "\nray_tracing = off\n") && strstr(s, "\nvsync = off\n") && gfx_ini_refresh(old) == 0);
+    spit(old, "profile = custom\nresolution_scale = 2.0\n");
+    assert(gfx_ini_refresh(old) == 1 && !strstr(slurp(old), "profile") && strstr(slurp(old), "\nresolution_scale = 2.0\n"));
     {   FILE *cf = fopen("config/graphics.ini", "rb");
         if (cf) {                                          /* the shipped file: LF, and nothing to do at a new install's first start */
             fclose(cf);

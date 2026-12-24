@@ -65,9 +65,9 @@ void display_quit(void);                                   /* the window's close
 void display_mouse_want(int on);
 int display_mouse_wheel_take(void);
 
-/* A_PROMPTS..A_LAYOUT, A_MCAM..A_PAD_RESET: keys of controllers.ini (A_PADKEY: one of k_pad_keys). A_PAGE_*: subpages for Keyboard & Mouse and Controller remapping. A_QUIT: ends the game. */
+/* A_PROMPTS..A_LAYOUT, A_MCAM..A_PAD_RESET: keys of controllers.ini (A_PADKEY: one of k_pad_keys). A_PAGE_*: subpages for Keyboard & Mouse and Controller remapping. A_GFX_PRESET: sets the rows of k_presets. A_QUIT: ends the game. */
 enum {
-    A_LIVE, A_CUT, A_MODEL, A_EFFECTS, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART,
+    A_LIVE, A_CUT, A_MODEL, A_EFFECTS, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_GFX_PRESET,
     A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_PAGE_KB, A_PAGE_PAD, A_QUIT,
     A_MCAM, A_MSENS, A_MINV, A_KB_BIND, A_KB_RESET,
     A_PAD_BIND, A_PAD_RESET, A_PADKEY
@@ -114,6 +114,8 @@ static const Row k_rows[] = {
      {"screen", "16:9"}, {"Screen", "16:9"}, PG_DISPLAY},      /* (the row below aspect_ratio: hud_locked) */
 
     /* ---- Graphics ---- */
+    {"graphics_preset", "Graphics preset", "Sets the resolution, HUD upscaling, debanding and other quality settings below together. Each can still be changed on its own afterwards.", NULL, "medium", A_GFX_PRESET, 0,
+     {"low", "medium", "high", "ultra"}, {"Low", "Medium", "High", "Ultra"}, PG_GRAPHICS},      /* from Moon River #133 (game_options.h GAME_GFX_PRESETS); Custom when the rows match none */
     {"resolution_scale", "Internal resolution", "The size the game renders at, times its own. Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "AG_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
      {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, PG_GRAPHICS},
@@ -270,6 +272,9 @@ static const struct { const char *key, *(*get)(void); int (*set)(const char *); 
 };
 static int pad_key(const char *key) { int k = 0; while (strcmp(k_pad_keys[k].key, key)) k++; return k; }      /* (every A_PADKEY row is in the table) */
 #define NROW ((int)(sizeof k_rows / sizeof k_rows[0]))
+#define PRESET_KEY(key, ...) {key, {__VA_ARGS__}},
+static const struct { const char *key, *val[4]; } k_presets[] = { GAME_GFX_PRESETS(PRESET_KEY) };
+#define NPRESET ((int)(sizeof k_presets / sizeof k_presets[0]))
 #define PCM_MAX_VIS 11                                     /* max visible rows per page before scrolling */
 
 static SRWLOCK g_lock = SRWLOCK_INIT;
@@ -356,6 +361,19 @@ static void page_switch(int page, int restore_sel) {
 }
 static void page_go(void) { page_switch(PG_DISPLAY, -1); }          /* the first row shown on the first tab */
 static void tab_go(int tab) { page_switch((tab + PG_TABS) % PG_TABS, -1); }
+static int preset_row(int m) {                             /* the row of the preset's key m, -1 when this game does not have it */
+    int j = 0;
+    while (j < NROW && strcmp(k_rows[j].key, k_presets[m].key)) j++;
+    return j < NROW && g_shown[j] ? j : -1;
+}
+static void preset_sync(void) {                            /* the preset row follows the rows it sets: a preset, or Custom */
+    int p = -1;
+    for (int k = 0; k < 4 && p < 0; k++) {
+        p = k;
+        for (int m = 0; m < NPRESET; m++) { int j = preset_row(m); if (j >= 0 && g_cur[j] != find_val(j, k_presets[m].val[k])) p = -1; }
+    }
+    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_GFX_PRESET && (g_cur[i] = p) < 0) snprintf(g_raw[i], sizeof g_raw[i], "Custom");
+}
 /* from Storybook #33: the HUD area does nothing at 16:9: locked while the game runs at it and aspect_ratio (row ar, the one above) stays at it */
 static int hud_locked(int ar) {
     const char *e = getenv("RECOMPS_ASPECT");
@@ -395,8 +413,10 @@ static void menu_init(void) {                              /* the first opening:
             else snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         }
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "ray_tracing") || !strcmp(r->key, "hud_upscale") || !strcmp(r->key, "deband")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : !strcmp(r->key, "hud_area") && hud_locked(i - 1) ? 4 : 0;   /* 3: not windowed (the window row is the one above); 4: at 16:9 */
+        g_lock_why[i] = g_env_set[i] ? 1 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : !strcmp(r->key, "hud_area") && hud_locked(i - 1) ? 4 : 0;   /* 3: not windowed (the window row is the one above); 4: at 16:9 */
     }
+    preset_sync();
+    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_GFX_PRESET) g_start[i] = g_cur[i];
     controls_sync();
     if (!row_on(g_sel)) page_go();
     g_inited = 1;
@@ -601,6 +621,10 @@ static const char *val_name(int i) {
     return g_cur[i] >= 0 ? r->name[g_cur[i]] : g_raw[i];
 }
 static int row_restart(int i) {                            /* a value that is not the running one yet */
+    if (k_rows[i].apply == A_GFX_PRESET) {                 /* while a row it sets waits */
+        for (int m = 0; m < NPRESET; m++) { int j = preset_row(m); if (j >= 0 && row_restart(j)) return 1; }
+        return 0;
+    }
     if (g_cur[i] == g_start[i]) return 0;
     return k_rows[i].apply == A_RESTART || (k_rows[i].apply == A_SCALE && g_open) || ((k_rows[i].apply == A_WINDOW || k_rows[i].apply == A_SIZE) && g_nowin);
 }
@@ -793,8 +817,7 @@ static void draw_panel_words(int W, int H, float s) {
     else if (g_lock_why[g_sel] == 1) { snprintf(st_txt, sizeof st_txt, "Set by environment variable %s", k_rows[g_sel].env); }
     else if (g_lock_why[g_sel] == 3) { snprintf(st_txt, sizeof st_txt, "Borderless and fullscreen use the monitor's size"); }
     else if (g_lock_why[g_sel] == 4) { snprintf(st_txt, sizeof st_txt, "Only with an Aspect ratio other than 16:9"); }
-    else if (g_lock_why[g_sel] == 2) { snprintf(st_txt, sizeof st_txt, "Set by profile = low in graphics.ini"); }
-    else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "Saved; applies %s", k_rows[g_sel].apply == A_SCALE ? "when this panel closes" : "at the next start"); sc = C_TEXT; dot = 1; }
+    else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "Saved; applies %s", k_rows[g_sel].apply == A_SCALE || k_rows[g_sel].apply == A_GFX_PRESET ? "when this panel closes" : "at the next start"); sc = C_TEXT; dot = 1; }
     else if (g_cur[g_sel] != g_start[g_sel]) { snprintf(st_txt, sizeof st_txt, "Applied and saved"); sc = C_ACCENT_HI; }
     if (st_txt[0]) {
         float px = 14 * s, w = text_w(&g_f_ui, st_txt, px, 0.2f * s);
@@ -1067,6 +1090,11 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
         }
         return;
     }
+    if (r->apply == A_GFX_PRESET) {                        /* each key through its own row: written and applied as there (one an environment variable sets stays) */
+        for (int m = 0; m < NPRESET; m++) { int j = preset_row(m); if (j >= 0) set_value(j, find_val(j, k_presets[m].val[k])); }
+        printf("pcmenu: graphics_preset = %s (%s)\n", r->val[k], g_cur[i] != k ? "not every key could change: Custom" : row_restart(i) ? "applies when the panel closes" : "applied");
+        return;
+    }
     int ok;
     if (r->apply == A_SIZE) { char w[16], h[16]; sscanf(r->val[k], "%15[0-9]x%15[0-9]", w, h); ok = gfx_option_set("width", w) && gfx_option_set("height", h); }
     else if (r->apply == A_PROMPTS) { ok = nnpad_prompts_set(r->val[k]); g_fam = nnpad_button_prompts(); g_letter = nnpad_prompts_by_letter(); }      /* the hints and the bind names follow */
@@ -1091,6 +1119,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     case A_RESTART: if (!strcmp(r->key, "aspect_ratio") && g_lock_why[i + 1] != 1) g_lock_why[i + 1] = hud_locked(i) ? 4 : 0; break;      /* the HUD area below */
     default: break;
     }
+    preset_sync();                                         /* a key of a preset changed by hand: Custom, or the preset it now is */
     printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], !row_restart(i) ? "applied" : r->apply == A_SCALE ? "applies when the panel closes" : "applies at the next start");
 }
 /* a value's first two numbers (1.4; 1366x768; 16:10); 0 when it starts with none (auto, game) */
@@ -1332,7 +1361,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
     }
     InterlockedExchange(&g_release, 0xff);                 /* each player reads an idle pad until it has let go of everything */
     AcquireSRWLockExclusive(&g_lock);
-    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_SCALE) g_start[i] = g_cur[i];
+    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_SCALE || k_rows[i].apply == A_GFX_PRESET) g_start[i] = g_cur[i];
     InterlockedExchange(&g_open, 0);
     ReleaseSRWLockExclusive(&g_lock);
     if (!g_display_close) { add_work(4); nvn_front_post_pcmenu(); }      /* before the game goes on: its next commands come after the job */

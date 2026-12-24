@@ -292,6 +292,17 @@
       "defaults": { "cutscene_fps": "30" }
     },
     {
+      "id": "graphics_preset", "label": "Graphics preset", "group": "Graphics",
+      "help": "Sets internal resolution, HUD upscaling and debanding together. Each can still be changed on its own afterwards.",
+      "choices": [
+        { "label": "Low", "set": { "resolution_scale": "0.5", "hud_upscale": "off", "deband": "off" } },
+        { "label": "Medium", "set": { "resolution_scale": "1.0", "hud_upscale": "off", "deband": "on" } },
+        { "label": "High", "set": { "resolution_scale": "1.6", "hud_upscale": "2x", "deband": "on" } },
+        { "label": "Ultra", "set": { "resolution_scale": "2.0", "hud_upscale": "4x", "deband": "on" } }
+      ],
+      "defaults": { "resolution_scale": "1.0", "hud_upscale": "off", "deband": "on" }
+    },
+    {
       "id": "resolution_scale", "label": "Internal resolution", "group": "Graphics",
       "help": "What the game renders at, times its own size.",
       "choices": [
