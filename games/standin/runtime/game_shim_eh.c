@@ -73,3 +73,16 @@ void mouse_cam_tick(void) {                                  /* once a frame: an
     if (!(game_mouse_cam_live = g_mouse_cam_ran)) game_mouse_cam[0] = game_mouse_cam[1] = 0;
     g_mouse_cam_ran = 0;
 }
+
+/* [affogato] Circling the mouse as a spun left stick (from Witch Time #334, #430): nnhid.c sets game_mouse_spin (+1 clockwise,
+ * -1 the other way, 0 none) and adds the angle turned to game_mouse_spin_mrad while mouse_spin.h sees circles. A game takes them
+ * once a frame, before it reads its pad, and only where it wants a spin (a prompt, a wheel), so the camera is never touched:
+ *     #define MOUSE_SPIN_PAD_ONLY
+ *     #include "mouse_spin.h"
+ *     mouse_spin_pad_step(&pad, game_mouse_spin, __atomic_exchange_n(&game_mouse_spin_mrad, 0, __ATOMIC_RELAXED), &x, &y, &held, &pressed)
+ * writes that stick and its direction bits into the game's pad words. Set GAME_HAS_MOUSE_SPIN in game_options.h then. */
+__declspec(dllexport) volatile int game_mouse_spin, game_mouse_spin_mrad;
+
+/* [affogato] Mash assist (from Moon River #142): 1 while [general] mash_assist is on. A game's per-frame pad override calls
+ * mash_assist_step (runtime/mash_assist.h) on its pad words while it shows a mash prompt; set GAME_HAS_MASH_ASSIST then. */
+__declspec(dllexport) volatile int game_mash_assist;

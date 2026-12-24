@@ -81,6 +81,13 @@ jobs:
           clang -O2 -Wall -Werror -DSHORT_LIST -I games/standin/runtime tests/language_pick_test.c -o "$RUNNER_TEMP/language_pick_test"
           "$RUNNER_TEMP/language_pick_test"
 
+      - name: Circles of the mouse as a spun stick, and mash assist's presses (runtime/mouse_spin.h, runtime/mash_assist.h)
+        run: |
+          clang -O2 -Wall -Wextra -Werror -I runtime tests/mouse_spin_test.c -lm -o "$RUNNER_TEMP/mouse_spin_test"
+          "$RUNNER_TEMP/mouse_spin_test"
+          clang -O2 -Wall -Wextra -Werror -I runtime tests/mash_assist_test.c -o "$RUNNER_TEMP/mash_assist_test"
+          "$RUNNER_TEMP/mash_assist_test"
+
   lifter-check:
     # the shipped lifter against Unicorn: random words of the forms added to the lifter, run in Unicorn and as their lifted C
     # (no dump needed)
