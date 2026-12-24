@@ -20,6 +20,7 @@ void display_vsync_apply(void) {}
 void display_quit(void) {}
 int display_window_apply(void) { return 1; }
 void display_mouse_want(int on) { (void)on; }
+int display_mouse_wheel_take(void) { return 0; }
 int nnpad_mouse_cfg(float *s, int *i) { (void)s; (void)i; return 0; }
 const char *nnpad_prompts_setting(void) { return "auto"; }
 int nnpad_prompts_set(const char *v) { (void)v; return 1; }
@@ -32,6 +33,14 @@ int nnpad_button_prompts(void) { return 1; }
 int nnpad_prompts_by_letter(void) { return 0; }
 int nnpad_kb_vk(int idx) { (void)idx; return 0; }
 int nnpad_kb_bind_key(int idx, int vk, int clr) { (void)idx; (void)vk; (void)clr; return 1; }
+int nnpad_kb_bind_slot(int idx, int slot, int vk) { (void)idx; (void)slot; (void)vk; return 1; }
+int nnpad_kb_is_default(void) { return 1; }
+#define SETTING(name, dflt) const char *nnpad_##name##_setting(void) { return dflt; } int nnpad_##name##_set(const char *v) { (void)v; return 1; }
+SETTING(deadzone, "0.10") SETTING(rumble, "1.00") SETTING(hd_rumble, "on") SETTING(invert_camera_x, "off") SETTING(invert_camera_y, "off") SETTING(xbox_buttons, "plain")
+int nnpad_mash_assist(void) { return 0; }
+int nnpad_mash_assist_set(const char *v) { (void)v; return 1; }
+int nnpad_mouse_spin(void) { return 1; }
+int nnpad_mouse_spin_set(const char *v) { (void)v; return 1; }
 int nnpad_kb_reset(void) { return 1; }
 const char *nnpad_kb_key_name(int idx) { (void)idx; return ""; }
 const char *nnpad_pro_name(int btn) { (void)btn; return ""; }

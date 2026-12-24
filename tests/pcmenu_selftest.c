@@ -6,6 +6,9 @@
 #define GAME_NATIVE_H_HANDHELD 720
 #define GAME_HAS_MODEL_LOD 1
 #define GAME_HAS_EFFECTS 1
+#define GAME_HAS_MOUSE_SPIN 1
+#define GAME_HAS_MASH_ASSIST 1
+#define GAME_HAS_XBOX_COLOURED 1
 #include "../runtime/pcmenu.c"
 #include <assert.h>
 #include <sys/stat.h>
@@ -25,6 +28,8 @@ int display_window_apply(void) { g_win_applied++; return 1; }
 static int g_quits;
 void display_quit(void) { g_quits++; }
 void display_mouse_want(int on) { (void)on; }
+static volatile LONG g_wheel;
+int display_mouse_wheel_take(void) { return (int)InterlockedExchange(&g_wheel, 0); }
 int nnpad_mouse_cfg(float *s, int *i) { (void)s; (void)i; return 0; }
 static const char *g_prompts = "playstation";
 const char *nnpad_prompts_setting(void) { return g_prompts; }
@@ -68,7 +73,24 @@ int nnpad_kb_bind_key(int idx, int vk, int clear_conflicts) {
     g_kb_stub[idx] = vk & 0xff;
     return 1;
 }
-int nnpad_kb_reset(void) { g_kb_stub[6] = 'R'; g_kb_stub[8] = 'Q' | (VK_XBUTTON1 << 8); g_mcam = "on"; g_minv = "off"; g_msens = "1.0"; return 1; }
+int nnpad_kb_bind_slot(int idx, int slot, int vk) {
+    int k[2] = {g_kb_stub[idx] & 0xff, g_kb_stub[idx] >> 8 & 0xff};
+    k[slot] = vk;
+    if (!k[0]) { k[0] = k[1]; k[1] = 0; }
+    g_kb_stub[idx] = k[0] | k[1] << 8;
+    return 1;
+}
+static int g_kb_default_now = 1;
+int nnpad_kb_is_default(void) { return g_kb_default_now; }
+#define SETTING(name, var, dflt) static const char *var = dflt; const char *nnpad_##name##_setting(void) { return var; } int nnpad_##name##_set(const char *v) { var = v; return 1; }
+SETTING(deadzone, g_dead, "0.12") SETTING(rumble, g_rstr, "1.00") SETTING(hd_rumble, g_hd, "on")
+SETTING(invert_camera_x, g_invx, "off") SETTING(invert_camera_y, g_invy, "off") SETTING(xbox_buttons, g_xbox, "plain")
+static int g_mash, g_spin = 1;
+int nnpad_mash_assist(void) { return g_mash; }
+int nnpad_mash_assist_set(const char *v) { g_mash = !strcmp(v, "on"); return 1; }
+int nnpad_mouse_spin(void) { return g_spin; }
+int nnpad_mouse_spin_set(const char *v) { g_spin = !strcmp(v, "on"); return 1; }
+int nnpad_kb_reset(void) { g_kb_stub[6] = 'R'; g_kb_stub[8] = 'Q' | (VK_XBUTTON1 << 8); g_mcam = "on"; g_minv = "off"; g_msens = "1.0"; g_spin = 1; return 1; }
 const char *nnpad_kb_key_name(int idx) { static char b[16]; snprintf(b, sizeof b, "KB%d", idx); return b; }
 const char *nnpad_pro_name(int btn) { static const char *const n[16] = {"A","B","X","Y","STICK_L","STICK_R","L","R","ZL","ZR","PLUS","MINUS","LEFT","UP","RIGHT","DOWN"}; return btn >= 0 && btn < 16 ? n[btn] : ""; }
 void nnpad_vk_label(int vk, char *out, size_t n) {
@@ -306,6 +328,17 @@ int main(int argc, char **argv) {
         to_row(kb_page); assert(row_on(pad_page));
         panel(dir, "pcmenu_controls_1280x720", 1280, 720);
         assert(activate(kb_page, 1) && g_page == PG_KB && g_tab_sel == kb_page);
+        {   /* the pads' rows (controllers.ini); a value of the file that is none of the row's is shown, the next one that way chosen */
+            int dz = row_of("deadzone"), ix = row_of("invert_camera_x"), iy = row_of("invert_camera_y"), ru = row_of("rumble_strength"), hd = row_of("hd_rumble"), ma = row_of("mash_assist"), xb = row_of("xbox_buttons"), ms = row_of("mouse_spin");
+            assert(k_rows[dz].page == PG_CONTROLS && k_rows[ma].page == PG_CONTROLS && k_rows[ms].page == PG_KB);
+            assert(!strcmp(val_name(dz), "0.12")); change(dz, 1, 0); assert(!strcmp(g_dead, "0.15") && !strcmp(val_name(dz), "15 %"));
+            change(ix, 1, 0); change(iy, 1, 0); assert(!strcmp(g_invx, "on") && !strcmp(g_invy, "on"));
+            assert(!strcmp(val_name(ru), "100 %")); change(ru, 1, 0); assert(!strcmp(g_rstr, "1.00")); set_value(ru, 0); assert(!strcmp(g_rstr, "0.00") && !strcmp(val_name(ru), "Off"));
+            change(hd, -1, 0); assert(!strcmp(g_hd, "off")); change(xb, 1, 0); assert(!strcmp(g_xbox, "coloured"));
+            change(ma, 1, 0); assert(g_mash == 1 && !row_restart(ma)); change(ms, -1, 0); assert(!g_spin);
+            for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_PADKEY) assert(find_val(i, k_rows[i].dflt) >= 0 && !strcmp(k_pad_keys[pad_key(k_rows[i].key)].key, k_rows[i].key));
+            g_kb_default_now = 0; assert(!strcmp(val_name(kb_page), "Custom")); g_kb_default_now = 1; assert(!strcmp(val_name(kb_page), "Configure"));
+        }
         int kb_l = row_of("kb_l"), kb_zl = row_of("kb_zl"), kb_rst = row_of("kb_reset"), mcam = row_of("mouse_camera");
         assert(kb_l >= 0 && kb_zl >= 0 && kb_rst >= 0 && mcam >= 0);
         assert(g_cur[mcam] == 2); change(mcam, -1, 0); assert(!strcmp(g_mcam, "stick") && g_cur[mcam] == 1);      /* off, right stick, on (Witch Time #405) */
@@ -317,8 +350,23 @@ int main(int argc, char **argv) {
         g_cap = -1;
         assert(nnpad_kb_bind_key(k_rows[kb_l].slot, 'Q', 1) && !strcmp(val_name(kb_l), "Q") && !strcmp(val_name(kb_zl), "Mouse4"));
         assert(unbind_row(kb_l) && !strcmp(val_name(kb_l), "Unbound"));
+        {   /* right chooses the second key: bound and unbound alone; a click chooses the key under it; the wheel moves through the rows */
+            int slot = k_rows[kb_zl].slot;
+            to_row(kb_zl); g_kb_stub[slot] = 'Q';
+            press(1 << 14); assert(g_kb_col == 1 && !strcmp(val_name(kb_zl), "Q"));
+            press(1); assert(g_cap == kb_zl); Sleep(60); g_scan_vk = 'Z'; Sleep(60); g_scan_vk = 0; Sleep(80);
+            assert(g_cap < 0 && g_kb_stub[slot] == ('Q' | 'Z' << 8));
+            int r[4]; unsigned gen; assert(pcmenu_panel_size(1280, 720, r, &gen));
+            panel(dir, "pcmenu_kb_slots_1280x720", 1280, 720);
+            assert(unbind_row(kb_zl) && g_kb_stub[slot] == 'Q');
+            press(1 << 12); assert(g_kb_col == 0);
+            click_at(g_val_x1[kb_zl] - 30, g_row_y[kb_zl] + g_row_h / 2); assert(g_cap == kb_zl && g_kb_col == 1);
+            Sleep(60); g_cap = -1;
+            g_wheel = -2; Sleep(80); assert(g_sel == kb_zl + 2); g_wheel = 100; Sleep(80); assert(!strcmp(k_rows[g_sel].key, "mouse_camera"));
+            g_kb_col = 0; unbind_row(kb_l);
+        }
         assert(activate(kb_rst, 1) && g_reset_ask == 1 && !strcmp(val_name(kb_rst), "Press again to reset"));
-        assert(activate(kb_rst, 1) && !g_reset_ask && !strcmp(val_name(kb_l), "R") && !strcmp(g_mcam, "on"));
+        assert(activate(kb_rst, 1) && !g_reset_ask && !strcmp(val_name(kb_l), "R") && !strcmp(g_mcam, "on") && g_cur[row_of("mouse_spin")] == 1);
         /* scroll down to the bottom of the page */
         g_sel = kb_rst; ensure_visible(); assert(g_scroll > 0);
         /* back to the tab it came from, then Controller Buttons */
