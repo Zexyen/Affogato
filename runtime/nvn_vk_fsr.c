@@ -1069,6 +1069,7 @@ static int taa_run(int w, int h, int uw, int uh, int reset) {
 
 /* render thread, at a draw whose fragment stage reads `col` (the scene's colour) with `depth` the scene's depth */
 static void fsr_run(Tex *col, Tex *depth, int fx) {
+    if (F.ok == 0) g_fsr_ldr = !fsr_hdr(vt_get(col));      /* before whichever path calls fsr_setup first (fsr_mv_only too) */
     if (!fsr_temporal()) {
         if (fg_is_warp() && F.cam_frame == F.frame) fsr_mv_only(depth);
         if (fsr_is_fsr1(g_rs_mode)) fsr1_scene_run(col, fx);
@@ -1097,7 +1098,6 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
         }
         if (fix && fmt_supported(of, VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) uw = F.ow, uh = F.oh;
     }
-    if (F.ok == 0) g_fsr_ldr = !fsr_hdr(vc);
     if (F.ok == 0 && !fsr_setup()) { if (rs_render_scale() != rs_scale()) rs_apply(); return; }      /* a quality mode without FSR: the scene back at the picture's scale (fsr_ratio is 1 now) */
     if (!is_taa && (F.no_fsr3 || fsr_unable())) {
         if (!F.no_fsr3) { printf("nvn_vk_fsr: FSR 3.1 is off: %s\n", fsr_unable()); F.no_fsr3 = 1; }
