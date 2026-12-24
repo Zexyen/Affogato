@@ -54,6 +54,7 @@ t rs_pyramid
 t fsr_dither
 t scene_step
 t step_whole
+t fps_counters -lm
 
 failed=0
 for i in ${names[@]+"${!names[@]}"}; do

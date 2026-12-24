@@ -91,8 +91,8 @@ Every project built on Affogato must implement full Ultrawide and Arbitrary FPS 
 
 ### Arbitrary FPS Support
 - Support **arbitrary target frame rates** (not capped at 60 or hardcoded to 120): lift the `120` upper clamp in `runtime/gfx_options.c` and update `runtime/display.c` pacing (`gfx_pace_rate`, VSync modes `auto`, `display`, `clock`, `off`, `mailbox`) so arbitrary refresh rates and custom caps (e.g. 60, 90, 120, 144, 165, 240, or uncapped) pace cleanly with VRR (G-Sync / FreeSync) and fixed-refresh monitors.
-- Hook the game's frame clock / delta-time step and remove hardcoded 30/60 fps caps in gameplay, menus, and cutscenes (`cutscene_fps`, `HOST_OVERRIDES` in `games/<slug>/runtime/game_shim_eh.c`).
-- Identify and convert frame-counting timers (`games/<slug>/lifter/fps_counters.txt`, `<slug>build fps-census`) so physics, animations, effects, camera movement, and input windows stay at real-time speed at any frame rate.
+- Hook the game's frame clock / delta-time step and remove hardcoded 30/60 fps caps in gameplay, menus, and cutscenes (`cutscene_fps`, `HOST_OVERRIDES` in `games/<slug>/runtime/game_shim_eh.c`; the step of a cutscene's frame: `runtime/scene_step.h`, `runtime/step_whole.h`).
+- Identify and convert frame-counting timers (`games/<slug>/lifter/fps_counters.txt`, `<slug>build fps-census`; the frame clock's host override calls `fps_counters_tick`, `runtime/fps_counters.h`) so physics, animations, effects, camera movement, and input windows stay at real-time speed at any frame rate.
 - Expose `frame_rate` (with common high-refresh presets plus custom INI values) and `cutscene_fps` (where applicable) in both `runtime/pcmenu.c` and `launcher/src/app.cpp`.
 
 ---

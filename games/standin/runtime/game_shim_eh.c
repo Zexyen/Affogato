@@ -20,7 +20,13 @@ __declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *
 /* Host versions of game functions go here: the lifter sends the direct calls of an address listed in HOST_OVERRIDES
  * (../agbuild/mod.rs) to h_<name>(Ctx *c), defined in this file. The stand-in has none. */
 
-/* Cutscene frame rate override (30 or 60; runtime/pcmenu.c updates this live). */
+/* Frame counters (fps_ci, fps_cf, fps_fs, fps_census): what the lifted code calls once ../lifter/fps_counters.txt lists a site
+ * or the lift is a census build. A game's host override of its frame clock calls fps_counters_tick(c, step) after the clock's
+ * own function, once per update, with the update's step (1.0 = one 60 Hz frame). Without that call every counter moves as made. */
+#include "fps_counters.h"
+
+/* Cutscene frame rate override (30 or 60; runtime/pcmenu.c updates this live). A game's frame clock hook reads it: scene_step.h
+ * has the step of a scene's frame at any rate, step_whole.h whole steps for a game that keeps more than one cutscene time. */
 __declspec(dllexport) volatile int game_cutscene_fps;
 
 /* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and

@@ -664,13 +664,13 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         f += &format!("void u_{}(Ctx *c, uint64_t rp);\n", hx(a));
     }
     if !im.fps_counters.is_empty() {
-        // games/standin/runtime/game_shim_eh.c; without counters (a stand-in) funcs.h has none of them
+        // runtime/fps_counters.h; without counters (a stand-in) funcs.h has none of them
         f += "uint32_t fps_ci(Ctx *c, uint64_t key, uint64_t field, uint32_t wb, int k, int sign);\n";
         f += "int fps_cf(Ctx *c, uint64_t key, uint64_t field, float w, int sign);\n";
         f += "float fps_fs(Ctx *c, uint64_t key, uint64_t field);\n";
     }
     if fps::census_on() {
-        // the census build: every counter site reports its store (games/standin/runtime/game_shim_eh.c), and the list of the sites
+        // the census build: every counter site reports its store (runtime/fps_counters.h), and the list of the sites
         f += "void fps_census(Ctx *c, uint64_t site, uint64_t field, uint64_t v, int code);\n";
         let mut t = String::from("# store function load op kind field (lifter/fps.rs; AGBUILD_FPS_CENSUS=1)\n");
         for &a in &all_funcs {
