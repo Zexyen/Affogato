@@ -219,6 +219,11 @@ fn run(root: &Path, tmp: &Path, t: Target, prebuilt: Option<&Path>, libs: &[Path
         .env("SDL_AUDIO_DRIVER", "dummy")
         .env("AG_ROMFS", tmp.join("romfs"));
     let (_, text, _) = compile::run(&mut cmd, Some(60));
+    cmd.env("AG_IMPORT_SELFTEST", "1"); // the runtime's own handlers (runtime/boot.c), before anything of the image is used
+    let (code, tests, _) = compile::run(&mut cmd, Some(60));
+    if code != Some(0) {
+        return Err(format!("AG_IMPORT_SELFTEST failed (exit {:?}):\n{}", code, compile::tail(&tests, 3000)));
+    }
     let mapped: Vec<&str> = text
         .lines()
         .filter(|l| ["host address table:", "image mapped at", "image protection:"].iter().any(|p| l.starts_with(p)))
@@ -226,6 +231,7 @@ fn run(root: &Path, tmp: &Path, t: Target, prebuilt: Option<&Path>, libs: &[Path
     if mapped.len() < 3 {
         return Err(format!("{} did not map the stand-in main:\n{}", t.game_exe(), compile::tail(&text, 3000)));
     }
+    print!("{}", tests);
     println!("{}\nsmoke: ok", mapped.join("\n"));
     Ok(())
 }

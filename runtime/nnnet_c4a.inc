@@ -106,15 +106,17 @@
  *
  * ------------------------------------------------------------------ nn::ldn
  * [sdk 0x2bc7c0] Initialize: creates the user service and calls its Initialize (vtable +0x100); only on success the
- *     service is stored in .bss 0xcae718 / 0xcae720. [sdk 0x2bcda0] GetState: 0 while no service is stored. Every
- *     other function loads the service pointer and calls through it without a check ([sdk 0x2bcfb0] etc.).
- * Platform fact modelled: this machine has NO local-wireless radio; that is a console whose wireless communication
- *     is switched off. [suyu] hle/service/ldn/user_local_communication_service.cpp Initialize: no usable interface
- *     -> ResultAirplaneModeEnabled (module 203, description 23) = 0x2ecb. So Initialize fails with 0x2ecb, GetState
- *     stays 0 (None), and (upstream, Smash) the game puts the Result in an ErrorResultVariant and does not go on;
- *     it calls Finalize / SetWirelessControllerRestriction only when GetState() != 0. Any other nn::ldn call after a failed Initialize dereferences a null service pointer on a
- *     console: those handlers stop with that message. (The alternative, "wireless on, nobody around", would need the
- *     real module's NetworkInfo contents for CreateNetwork, which the reference invents: not established.)
+ *     service is stored in .bss 0xcae718 / 0xcae720. [sdk 0x2bcda0] GetState: 0 while no service is stored.
+ * Modelled: wireless on, nobody nearby (Hotel Luigi #150: a game's local play, solo too, opens an access point and
+ *     creates a network first; Pia turns GetState() == None after a successful Initialize into its error
+ *     0x10c08, "The connection has been lost."). The states, NetworkInfo layout and Results follow the reference
+ *     ([eden] hle/service/ldn/lan_discovery.cpp, ldn_types.h, ldn_results.h): None 0, Initialized 1,
+ *     AccessPointOpened 2, AccessPointCreated 3, StationOpened 4, StationConnected 5; a call in the wrong state ->
+ *     ResultBadState (203-32 = 0x40cb). Scan finds nobody, so Connect fails (203-31 = 0x3ecb). The station event of
+ *     AttachStateChangeEvent is signalled on every state change, as the module does. This console's address is
+ *     127.0.0.1 / 255.0.0.0 (no other console can be reached; the address Pia's sockets then use is the host's
+ *     loopback). NOT VERIFIED: Pia's own traffic over that address, and the module's exact Result when a call comes
+ *     in the wrong state (the reference's are used).
  *
  * ------------------------------------------------------------------ nn::ec::ShopServiceAccessor
  * [sdk 0x18e690] InitializeForShopServiceAccessors(buffer, size): builds the proxy and opens the nim:eca session
@@ -274,7 +276,9 @@ static uint32_t so_addr_out(uint64_t p, uint32_t cap, const struct sockaddr_in *
     return 16;
 }
 
-static void socket_InitializeConfig(Ctx *c) {             /* [Recomps#1] finding 133: Initialize(const Config &), the overload B2's online library uses */
+/* Initialize(const Config &) ([Recomps#1] finding 133, B2's online library) and Initialize(pool, size, allocatorPoolSize,
+ * concurrency): the pool is the SDK's, the host sockets need none. */
+static void socket_InitializeConfig(Ctx *c) {
     if (g_so_init) guest_trap("nn::socket::Initialize(Config): [sdk] abort (already initialised)", c->x[30] - 4);
     if (!g_so_wsa) { WSADATA d; if (WSAStartup(MAKEWORD(2, 2), &d) == 0) g_so_wsa = 1; }
     g_so_init = 1;
@@ -522,6 +526,129 @@ static uint64_t g_ssl_count;                              /* [sdk] .bss 0xcd10a8
 static int g_ssl_session;
 
 
+/* ================================================================== nn::ldn */
+void os_signal_event(uint64_t key);                       /* os_threads.c */
+enum { LDN_NONE, LDN_INIT, LDN_AP_OPEN, LDN_AP_CREATED, LDN_ST_OPEN, LDN_ST_CONNECTED };
+#define LDN_BAD_STATE 0x40cbu                             /* 203-32 */
+#define LDN_CONNECTION_FAILED 0x3ecbu                     /* 203-31 */
+#define LDN_ADDRESS 0x7f000001u                           /* 127.0.0.1, host byte order as nn::ldn::Ipv4Address */
+#define LDN_MASK 0xff000000u
+static CRITICAL_SECTION g_ldn_cs; static INIT_ONCE g_ldn_once = INIT_ONCE_STATIC_INIT;
+static uint32_t g_ldn_state;
+static uint64_t g_ldn_event;                              /* the game's SystemEventType, 0 = none attached */
+static uint8_t g_ldn_info[0x480], g_ldn_config[0x20];     /* NetworkInfo, NetworkConfig of the network this console hosts */
+static BOOL CALLBACK ldn_once(PINIT_ONCE o, PVOID p, PVOID *x) { (void)o; (void)p; (void)x; InitializeCriticalSection(&g_ldn_cs); return TRUE; }
+static void ldn_lock(void) { InitOnceExecuteOnce(&g_ldn_once, ldn_once, NULL, NULL); EnterCriticalSection(&g_ldn_cs); }
+static void ldn_set(uint32_t st) { if (st != g_ldn_state) { g_ldn_state = st; if (g_ldn_event) os_signal_event(g_ldn_event); } }
+/* r = 0: go from one of the states allowed (bit mask) to `to`; else answer ResultBadState */
+static void ldn_move(Ctx *c, unsigned from_mask, uint32_t to) {
+    ldn_lock();
+    uint32_t r = from_mask >> g_ldn_state & 1 ? 0 : LDN_BAD_STATE;
+    if (!r) ldn_set(to);
+    LeaveCriticalSection(&g_ldn_cs);
+    RET(r);
+}
+#define ANY_UP 0x3eu                                      /* every state but None */
+static void ldn_Initialize(Ctx *c) { ldn_lock(); if (g_ldn_state == LDN_NONE) ldn_set(LDN_INIT); LeaveCriticalSection(&g_ldn_cs); RET(0); }
+static void ldn_Finalize(Ctx *c) { ldn_lock(); ldn_set(LDN_NONE); g_ldn_event = 0; LeaveCriticalSection(&g_ldn_cs); RET(0); }
+static void ldn_GetState(Ctx *c) { RET(g_ldn_state); }
+static void ldn_AttachStateChangeEvent(Ctx *c) { ldn_lock(); os_init_event(A0, 1); g_ldn_event = A0; LeaveCriticalSection(&g_ldn_cs); }
+static void ldn_OpenAccessPoint(Ctx *c) { ldn_move(c, ANY_UP, LDN_AP_OPEN); }
+static void ldn_CloseAccessPoint(Ctx *c) { ldn_move(c, ANY_UP, LDN_INIT); }
+static void ldn_OpenStation(Ctx *c) { ldn_move(c, ANY_UP, LDN_ST_OPEN); }
+static void ldn_CloseStation(Ctx *c) { ldn_move(c, ANY_UP, LDN_INIT); }
+static void ldn_DestroyNetwork(Ctx *c) { ldn_move(c, 1u << LDN_AP_CREATED, LDN_AP_OPEN); }
+static void ldn_Disconnect(Ctx *c) { ldn_move(c, 1u << LDN_ST_CONNECTED, LDN_ST_OPEN); }
+/* (const NetworkConfig &, const SecurityConfig &, [const SecurityParameter &,] const UserConfig &): node 0 is this console */
+static void ldn_create(Ctx *c, uint64_t net, uint64_t sec, uint64_t param, uint64_t user) {
+    ldn_lock();
+    if (g_ldn_state != LDN_AP_OPEN) { LeaveCriticalSection(&g_ldn_cs); RET(LDN_BAD_STATE); return; }
+    uint8_t *n = g_ldn_info, *adv = n + 0x26c; uint16_t adv_size = M16(n + 0x26a);
+    uint8_t keep[0x180], policy = M8(n + 0x62); memcpy(keep, adv, sizeof keep);   /* SetAdvertiseData / SetStationAcceptPolicy may come first */
+    memset(n, 0, sizeof g_ldn_info);
+    memcpy(g_ldn_config, (void *)(uintptr_t)net, 0x20);
+    LARGE_INTEGER t; QueryPerformanceCounter(&t);
+    memcpy(n, g_ldn_config, 0x10);                         /* NetworkId: IntentId of the config, a session id of our own */
+    M64(n + 0x10) = (uint64_t)t.QuadPart * 0x9e3779b97f4a7c15ull; M64(n + 0x18) = (uint64_t)GetCurrentProcessId() ^ M64(n + 0x10) >> 7;
+    if (param) { memcpy(n + 0x50, (void *)(uintptr_t)param, 0x10); memcpy(n + 0x10, (void *)(uintptr_t)(param + 0x10), 0x10); }   /* Private: the caller's data and session id */
+    static const uint8_t mac[6] = {0x02, 0x00, 0x7f, 0x00, 0x00, 0x01};
+    memcpy(n + 0x20, mac, 6);                              /* CommonNetworkInfo: bssid, ssid, channel, link level, type Ldn */
+    M8(n + 0x26) = 16; memcpy(n + 0x27, "AffogatoLocal0", 16);
+    M16(n + 0x48) = M16(g_ldn_config + 0x10) ? M16(g_ldn_config + 0x10) : 6;
+    M8(n + 0x4a) = 3; M8(n + 0x4b) = 2;
+    M16(n + 0x60) = M16(sec); M8(n + 0x62) = policy;      /* LdnNetworkInfo: security mode, accept policy, node count max, one node */
+    M8(n + 0x66) = M8(g_ldn_config + 0x12); M8(n + 0x67) = 1;
+    for (int i = 0; i < 8; i++) M8(n + 0x68 + i * 0x40 + 0xa) = (uint8_t)i;
+    uint8_t *node = n + 0x68;
+    M32(node) = LDN_ADDRESS; memcpy(node + 4, mac, 6); M8(node + 0xb) = 1;
+    memcpy(node + 0xc, (void *)(uintptr_t)user, 0x20); M16(node + 0x2e) = M16(g_ldn_config + 0x14);
+    M16(n + 0x26a) = adv_size; memcpy(adv, keep, sizeof keep);
+    ldn_set(LDN_AP_CREATED);
+    LeaveCriticalSection(&g_ldn_cs);
+    RET(0);
+}
+static void ldn_CreateNetwork(Ctx *c) { ldn_create(c, A0, A1, 0, A2); }
+static void ldn_CreateNetworkPrivate(Ctx *c) { ldn_create(c, A0, A1, A2, A3); }
+static void ldn_SetAdvertiseData(Ctx *c) {                /* (const void *, size_t) */
+    if (A1 > 0x180) { RET(0x14cb); return; }               /* 203-10 ResultAdvertiseDataTooLarge */
+    ldn_lock(); memcpy(g_ldn_info + 0x26c, (void *)(uintptr_t)A0, A1); M16(g_ldn_info + 0x26a) = (uint16_t)A1; LeaveCriticalSection(&g_ldn_cs);
+    RET(0);
+}
+static int ldn_hosting(void) { return g_ldn_state == LDN_AP_CREATED; }
+static void ldn_GetNetworkInfo(Ctx *c) {                  /* (NetworkInfo *) */
+    ldn_lock(); int ok = ldn_hosting(); if (ok) memcpy((void *)(uintptr_t)A0, g_ldn_info, sizeof g_ldn_info); LeaveCriticalSection(&g_ldn_cs);
+    RET(ok ? 0 : LDN_BAD_STATE);
+}
+static void ldn_GetNetworkConfig(Ctx *c) {                /* (NetworkConfig *) */
+    ldn_lock(); int ok = ldn_hosting(); if (ok) memcpy((void *)(uintptr_t)A0, g_ldn_config, sizeof g_ldn_config); LeaveCriticalSection(&g_ldn_cs);
+    RET(ok ? 0 : LDN_BAD_STATE);
+}
+static void ldn_GetSecurityParameter(Ctx *c) {            /* (SecurityParameter *): 16 bytes of data, the session id */
+    ldn_lock(); int ok = ldn_hosting();
+    if (ok) { memcpy((void *)(uintptr_t)A0, g_ldn_info + 0x50, 0x10); memcpy((void *)(uintptr_t)(A0 + 0x10), g_ldn_info + 0x10, 0x10); }
+    LeaveCriticalSection(&g_ldn_cs);
+    RET(ok ? 0 : LDN_BAD_STATE);
+}
+static void ldn_GetIpv4Address(Ctx *c) {                  /* (Ipv4Address *, SubnetMask *) */
+    if (g_ldn_state == LDN_NONE) { RET(LDN_BAD_STATE); return; }
+    wr32(A0, LDN_ADDRESS); wr32(A1, LDN_MASK); RET(0);
+}
+static void ldn_Scan(Ctx *c) {                            /* (NetworkInfo *, int *count, int bufferCount, const ScanFilter &, int channel): nobody */
+    if (g_ldn_state != LDN_ST_OPEN) { RET(LDN_BAD_STATE); return; }
+    wr32(A1, 0); RET(0);
+}
+static void ldn_Connect(Ctx *c) { RET(g_ldn_state == LDN_ST_OPEN ? LDN_CONNECTION_FAILED : LDN_BAD_STATE); }
+static void ldn_SetStationAcceptPolicy(Ctx *c) { ldn_lock(); M8(g_ldn_info + 0x62) = (uint8_t)A0; LeaveCriticalSection(&g_ldn_cs); RET(0); }   /* read back by Pia */
+static void ldn_ret0(Ctx *c) { RET(0); }                  /* Reject: no station ever joins */
+static void ldn_GetDisconnectReason(Ctx *c) { RET(0); }   /* None */
+static void ldn_MakeBroadcastAddress(Ctx *c) { RET((uint32_t)A0 | ~(uint32_t)A1); }   /* (Ipv4Address, SubnetMask): host order */
+/* AG_IMPORT_SELFTEST (boot.c): host a network alone, find nobody as a station, come back down */
+int nnnet_ldn_selftest(void) {
+    Ctx c; static uint8_t ev[0x40], net[0x20], sec[0x44], user[0x30], info[0x480]; uint32_t ip = 0, mask = 0; int32_t n = -1;
+    memset(&c, 0, sizeof c);
+    #define P(x) ((uint64_t)(uintptr_t)(x))
+    int ok = 1;
+    ldn_Initialize(&c); ok &= (uint32_t)c.x[0] == 0; ldn_GetState(&c); ok &= c.x[0] == LDN_INIT;
+    c.x[0] = P(ev); ldn_AttachStateChangeEvent(&c);
+    c.x[0] = P(info); ldn_GetNetworkInfo(&c); ok &= (uint32_t)c.x[0] == LDN_BAD_STATE;
+    ldn_OpenAccessPoint(&c); ok &= (uint32_t)c.x[0] == 0;
+    c.x[0] = 1; ldn_SetStationAcceptPolicy(&c);
+    M8(net + 0x12) = 4; M16(net + 0x14) = 7; memcpy(user, "Guest", 6);
+    c.x[0] = P(net); c.x[1] = P(sec); c.x[2] = P(user); ldn_CreateNetwork(&c); ok &= (uint32_t)c.x[0] == 0;
+    c.x[0] = P(info); ldn_GetNetworkInfo(&c);
+    ok &= (uint32_t)c.x[0] == 0 && M8(info + 0x66) == 4 && M8(info + 0x67) == 1 && M32(info + 0x68) == LDN_ADDRESS && M8(info + 0x68 + 0xb) == 1 && M8(info + 0x62) == 1
+          && !strcmp((char *)info + 0x68 + 0xc, "Guest") && M16(info + 0x68 + 0x2e) == 7;
+    c.x[0] = P(&ip); c.x[1] = P(&mask); ldn_GetIpv4Address(&c); ok &= (uint32_t)c.x[0] == 0 && ip == LDN_ADDRESS && mask == LDN_MASK;
+    ldn_CloseAccessPoint(&c); ldn_OpenStation(&c);
+    c.x[0] = P(info); c.x[1] = P(&n); c.x[2] = 1; ldn_Scan(&c); ok &= (uint32_t)c.x[0] == 0 && n == 0;
+    ldn_Connect(&c); ok &= (uint32_t)c.x[0] == LDN_CONNECTION_FAILED;
+    c.x[0] = LDN_ADDRESS; c.x[1] = LDN_MASK; ldn_MakeBroadcastAddress(&c); ok &= (uint32_t)c.x[0] == 0x7fffffffu;
+    ldn_Finalize(&c); ldn_GetState(&c); ok &= c.x[0] == LDN_NONE;
+    #undef P
+    printf("  ldn: wireless on, nobody nearby: host alone, scan finds nobody, back to None: %s\n", ok ? "ok" : "FAILED");
+    return !ok;
+}
+
 /* ================================================================== nn::ec::ShopServiceAccessor */
 static uint64_t g_ec_list[2];                             /* the proxy's list of accessors ([sdk] proxy + 0x70) */
 static int g_ec_ready;
@@ -533,7 +660,8 @@ static void c4a_register(void) {
     static const ImportDef defs[] = {
         {"_ZN2nn4nifm22GetCurrentProxySettingEPNS0_12ProxySettingE", nifm_GetCurrentProxySetting},
         {"_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", nifm_HandleNetworkRequestErrorResult},
-         {SOK("10InitializeERKNS0_6ConfigE"), socket_InitializeConfig}, {SOK("8FinalizeEv"), socket_Finalize},
+         {SOK("10InitializeERKNS0_6ConfigE"), socket_InitializeConfig},
+         {SOK("8FinalizeEv"), socket_Finalize},
          {SOK("6SocketENS0_6FamilyENS0_4TypeENS0_8ProtocolE"), socket_Socket}, {"nnsocketSocket", socket_Socket},
         {SOK("5CloseEi"), socket_Close}, {"nnsocketClose", socket_Close},
          {SOK("4BindEiPKNS0_8SockAddrEj"), socket_BindSockAddr}, {"nnsocketBind", socket_Bind},
@@ -545,11 +673,34 @@ static void c4a_register(void) {
          {"nnsocketGetSockOpt", socket_GetSockOpt},
          {"nnsocketSetSockOpt", socket_SetSockOpt},
     };
+#define LDN(n) "_ZN2nn3ldn" n
+    static const ImportDef quiet_defs[] = {                 /* a game imports few or none of these: no message */
+        {SOK("10InitializeEPvmmi"), socket_InitializeConfig},
+        {LDN("10InitializeEv"), ldn_Initialize}, {LDN("8FinalizeEv"), ldn_Finalize}, {LDN("8GetStateEv"), ldn_GetState},
+        {LDN("22AttachStateChangeEventEPNS_2os15SystemEventTypeE"), ldn_AttachStateChangeEvent},
+        {LDN("15OpenAccessPointEv"), ldn_OpenAccessPoint}, {LDN("16CloseAccessPointEv"), ldn_CloseAccessPoint},
+        {LDN("11OpenStationEv"), ldn_OpenStation}, {LDN("12CloseStationEv"), ldn_CloseStation},
+        {LDN("13CreateNetworkERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_10UserConfigE"), ldn_CreateNetwork},
+        {LDN("20CreateNetworkPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiPKNS0_12AddressEntryE"), ldn_CreateNetworkPrivate},
+        {LDN("14DestroyNetworkEv"), ldn_DestroyNetwork}, {LDN("10DisconnectEv"), ldn_Disconnect},
+        {LDN("16SetAdvertiseDataEPKvm"), ldn_SetAdvertiseData},
+        {LDN("14GetNetworkInfoEPNS0_11NetworkInfoE"), ldn_GetNetworkInfo}, {LDN("16GetNetworkConfigEPNS0_13NetworkConfigE"), ldn_GetNetworkConfig},
+        {LDN("20GetSecurityParameterEPNS0_17SecurityParameterE"), ldn_GetSecurityParameter},
+        {LDN("14GetIpv4AddressEPNS0_11Ipv4AddressEPNS0_10SubnetMaskE"), ldn_GetIpv4Address},
+        {LDN("4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi"), ldn_Scan}, {LDN("11ScanPrivateEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi"), ldn_Scan},
+        {LDN("7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE"), ldn_Connect},
+        {LDN("14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiNS0_13ConnectOptionE"), ldn_Connect},
+        {LDN("22SetStationAcceptPolicyENS0_12AcceptPolicyE"), ldn_SetStationAcceptPolicy}, {LDN("6RejectENS0_11Ipv4AddressE"), ldn_ret0},
+        {LDN("19GetDisconnectReasonEv"), ldn_GetDisconnectReason},
+        {LDN("20MakeBroadcastAddressENS0_11Ipv4AddressENS0_10SubnetMaskE"), ldn_MakeBroadcastAddress},
+    };
+#undef LDN
     int n = (int)(sizeof defs / sizeof defs[0]);
     for (int i = 0; i < n; i++)
         if (!import_data(defs[i].name)) printf("nnnet: \"%s\" is not an import of the game (typo?)\n", defs[i].name);
     g_nifm_initialize_prev = import_lookup("_ZN2nn4nifm10InitializeEv");
     register_imports(defs, n);
+    register_imports(quiet_defs, (int)(sizeof quiet_defs / sizeof quiet_defs[0]));
     {
         static const ImportDef wrap = {"_ZN2nn4nifm10InitializeEv", nifm_Initialize};
         if (g_nifm_initialize_prev != nifm_Initialize) register_imports(&wrap, 1);

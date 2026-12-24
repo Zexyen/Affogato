@@ -305,6 +305,8 @@ static int b3_main(int argc, char **argv) {
         int nnhid_pad_selftest(void), nnpad_tool(int, char **);
         int tool;
         if (getenv("AG_PAD_SELFTEST")) return nnhid_pad_selftest() != 0;
+        int os_tls_selftest(void), nnnet_ldn_selftest(void);
+        if (getenv("AG_IMPORT_SELFTEST")) return os_tls_selftest() + nnnet_ldn_selftest() != 0;   /* reused TLS slots, nn::ldn */
         if ((tool = nnpad_tool(argc, argv)) >= 0) return tool;
     }
     /* track V: `--prepare-shaders [folder]` translates every stage of the shader containers in the folder (default
