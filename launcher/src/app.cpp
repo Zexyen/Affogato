@@ -348,6 +348,12 @@ bool App::init(int argc, char** argv)
 		tab = std::atoi(t) % 4, model.DirtyVariable("tab");   // (the model was made with section 0)
 	if (const char* s = std::getenv("LAUNCHER_SCREEN"))    // test aid: start on another screen (setup, build, mods, settings)
 		go(s);
+	if (const char* shot = std::getenv("LAUNCHER_SHOT"); shot && shot[0])
+	{                                                      // test aid: a picture of the first screen, the window never shown
+		save_shot(shot);
+		running = false;
+		return true;
+	}
 	SDL_ShowWindow(window);
 	rescale();
 	return true;
@@ -725,6 +731,12 @@ void App::draw()
 		SDL_CancelGPUCommandBuffer(cmd);
 		return;
 	}
+	render_to(cmd, target, w, h);
+	SDL_SubmitGPUCommandBuffer(cmd);
+}
+
+void App::render_to(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, Uint32 w, Uint32 h)
+{
 	SDL_GPUColorTargetInfo clear{};
 	clear.texture = target;
 	clear.clear_color = {238 / 255.f, 237 / 255.f, 242 / 255.f, 1};   // pearl, the screens' ground
@@ -735,7 +747,72 @@ void App::draw()
 	render->BeginFrame(cmd, target, w, h);
 	ctx->Render();
 	render->EndFrame();
-	SDL_SubmitGPUCommandBuffer(cmd);
+}
+
+// LAUNCHER_SHOT=<file.png>: the screen at its layout size, drawn off screen (a .bmp's bytes with an SDL before 3.4)
+void App::save_shot(const char* path)
+{
+	const Uint32 w = Uint32(LAYOUT_W), h = Uint32(LAYOUT_H);
+	ctx->SetDimensions({int(w), int(h)});
+	ctx->SetDensityIndependentPixelRatio(1);
+	ctx->Update();
+	focus_first();
+	for (int i = 0; i < 10; i++)                 // past the screen's fade-in (RmlUi takes an animation on by 0.1 s at most)
+	{
+		SDL_Delay(40);
+		ctx->Update();
+	}
+	const SDL_GPUTextureFormat fmt = SDL_GetGPUSwapchainTextureFormat(gpu, window);
+	SDL_GPUTextureCreateInfo ti{};
+	ti.type = SDL_GPU_TEXTURETYPE_2D;
+	ti.format = fmt;
+	ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+	ti.width = w;
+	ti.height = h;
+	ti.layer_count_or_depth = 1;
+	ti.num_levels = 1;
+	SDL_GPUTransferBufferCreateInfo bi{};
+	bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+	bi.size = w * h * 4;
+	SDL_GPUTexture* tex = SDL_CreateGPUTexture(gpu, &ti);
+	SDL_GPUTransferBuffer* buf = SDL_CreateGPUTransferBuffer(gpu, &bi);
+	SDL_GPUCommandBuffer* cmd = tex && buf ? SDL_AcquireGPUCommandBuffer(gpu) : nullptr;
+	bool ok = false;
+	if (cmd)
+	{
+		render_to(cmd, tex, w, h);
+		SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+		SDL_GPUTextureRegion src{};
+		src.texture = tex;
+		src.w = w;
+		src.h = h;
+		src.d = 1;
+		SDL_GPUTextureTransferInfo dst{};
+		dst.transfer_buffer = buf;
+		SDL_DownloadFromGPUTexture(copy, &src, &dst);
+		SDL_EndGPUCopyPass(copy);
+		if (SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd))
+		{
+			SDL_WaitForGPUFences(gpu, true, &fence, 1);
+			SDL_ReleaseGPUFence(gpu, fence);
+		}
+		if (void* mem = SDL_MapGPUTransferBuffer(gpu, buf, false))
+		{
+			const bool bgra = fmt == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM || fmt == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB;
+			SDL_Surface* s = SDL_CreateSurfaceFrom(int(w), int(h), bgra ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32, mem, int(w * 4));
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+			ok = s && SDL_SavePNG(s, path);
+#else
+			ok = s && SDL_SaveBMP(s, path);
+#endif
+			SDL_DestroySurface(s);
+			SDL_UnmapGPUTransferBuffer(gpu, buf);
+		}
+	}
+	if (!ok)
+		std::fprintf(stderr, "launcher: no picture written to %s: %s\n", path, SDL_GetError());
+	SDL_ReleaseGPUTransferBuffer(gpu, buf);
+	SDL_ReleaseGPUTexture(gpu, tex);
 }
 
 void App::rescale()

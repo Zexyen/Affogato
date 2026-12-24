@@ -67,7 +67,8 @@ runtime itself.
   When the game exits through `ExitProcess`, `plat_exit_hook` starts the launcher again (`affogato-launcher --returned
   <code>`), unless the player closed the window or it was started with `--play`. If `libaffogato.so` is missing or fails to load, the launcher hides its
   window and runs `build/affogato-game` instead. On Windows the game always runs that way, as
-  `build\affogato-game.exe` with its own window. Either way the game's output goes to `build/run/affogato-game.log`.
+  `build\affogato-game.exe` with its own window. Either way the game's output goes to `build/run/affogato-game.log`. Each start of the launcher itself writes `launcher.log` there (versions,
+  drivers, why it stopped).
 - **Updates.** A release build (`AG_VERSION` `vX.Y.Z`) asks GitHub for the latest release at start (when `UPDATE_REPO` is set) and, if it is
   newer, offers "Update to vX.Y.Z" on the title menu. That downloads this platform's archive with the system's `curl`,
   checks it against the SHA-256 digest GitHub lists for it (`build/agbuild sha256`), unpacks it with `tar`,
@@ -76,6 +77,10 @@ runtime itself.
   when it does, for a Steam shortcut (Steam Deck game mode), Playnite, LaunchBox or a desktop entry.
 - **Input.** Mouse, keyboard (arrows, Enter, Escape) and controllers (d-pad or stick, A/Cross select, B/Circle back;
   left and right change a setting).
+- **Test aids.** `LAUNCHER_SHOT=<file.png>` writes a picture of the first screen and ends, the window never shown;
+  `LAUNCHER_SCREEN` (`setup`, `build`, `mods`, `settings`) and `LAUNCHER_TAB` (a number) pick that screen,
+  `LAUNCHER_SLOWMO=<n>` slows the animations, `LAUNCHER_BUILD_DEMO=<n>` shows n finished stages, and
+  `LAUNCHER_NO_DIALOG` keeps a failed start from showing its message box on Windows.
 
 Fonts in `ui/fonts` (Source Sans 3) are under the SIL Open Font License (`OFL-SourceSans3.txt`). The generic Affogato
 icons (`ui/img/icon.png`, `win32/launcher.ico`) are original project assets.

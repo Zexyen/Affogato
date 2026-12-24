@@ -154,6 +154,8 @@ private:
 	void back();
 	void tick();
 	void draw();
+	void render_to(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, Uint32 w, Uint32 h);
+	void save_shot(const char* path);
 	void rescale();
 	void focus_first();
 
