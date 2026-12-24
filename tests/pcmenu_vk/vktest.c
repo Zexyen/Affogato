@@ -1,7 +1,7 @@
 /* A Linux test of nvn_vk_pcmenu.c's GPU path: the panel (screen 1) or the first-start screen (3) composed by the pipeline
  * against the CPU composition at the same clock; stubs stand in for nvn_vk_draw.c. Needs libvulkan, glslangValidator and a
  * Vulkan 1.3 device (lavapipe does: mesa-vulkan-drivers). Writes cpu<n>.bmp, gpu<n>.bmp, diff<n>.bmp.
- *   RT=../../runtime; FL="-O1 -w -I $RT/posix -I $RT -I $RT/gen -D_GNU_SOURCE -D__declspec(x)= -D__stdcall= -D__cdecl="
+ *   RT=../../runtime; FL="-O1 -w -I $RT/posix -I $RT -I $RT/gen -I ../../games/standin/runtime -D_GNU_SOURCE -D__declspec(x)= -D__stdcall= -D__cdecl="
  *   clang $FL -c t_pcm.c && clang $FL -I . -c vktest.c && clang $FL -c $RT/plat_posix.c && clang t_pcm.o vktest.o plat_posix.o -lvulkan -lm -lpthread -o vktest
  *   VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation ./vktest 1920 1080 1
  * (the clock is frozen in t_pcm.c; the hands follow the wall clock, so a second's change between the two renders shows as a

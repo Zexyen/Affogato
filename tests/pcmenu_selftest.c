@@ -1,6 +1,6 @@
 /* Self-test of the PC settings menu without the game: graphics.ini rewritten in place (gfx_option_set, gfx_ini_get) and the
  * panel drawn at two window sizes (pcmenu.c), the pictures written as BMP into the folder given (for a look).
- *   clang -D_GNU_SOURCE -D'__declspec(x)=' -Iruntime/posix -Iruntime -Iruntime/gen tests/pcmenu_selftest.c runtime/gfx_options.c \
+ *   clang -D_GNU_SOURCE -D'__declspec(x)=' -Iruntime/posix -Iruntime -Iruntime/gen -Igames/standin/runtime tests/pcmenu_selftest.c runtime/gfx_options.c \
  *         runtime/plat_posix.c -lm -o /tmp/pcmenu_selftest && /tmp/pcmenu_selftest /tmp/pcmenu_test */
 #include "../runtime/pcmenu.c"
 #include <assert.h>
@@ -377,6 +377,13 @@ int main(int argc, char **argv) {
         int w0 = r2[2]; assert(pcmenu_panel_size(1280, 720, r2, &g3) == 2 && r2[2] > w0 && r2[0] > 0 && r2[0] + r2[2] <= 1280);
         change(ov, -1, 0); assert(!gfx_options()->overlay && pcmenu_kind() == 2 && pcmenu_panel_size(1280, 720, r2, &g3) == 2);
         g_note_until = 0; assert(!pcmenu_kind() && !pcmenu_panel_size(1280, 720, r2, &g3));
+    }
+    {   /* language: the game's own list, saved for the next start */
+        int lr = row_of("language"); char lv[32];
+        assert(lr >= 0 && k_rows[lr].page == PG_GENERAL && row_count(lr) == 11 && g_cur[lr] == 0 && !strcmp(val_name(lr), "Auto"));
+        change(lr, 1, 0); assert(gfx_ini_get("language", lv, sizeof lv) && !strcmp(lv, "en-US") && row_restart(lr) && !gfx_options()->language[0]);
+        change(lr, 1, 0); assert(gfx_ini_get("language", lv, sizeof lv) && !strcmp(lv, "fr") && !strcmp(val_name(lr), "French"));
+        set_value(lr, 0); assert(!row_restart(lr));
     }
     /* a new version over a player's file: its comments and keys, the player's values and keys, the old file kept */
     char old[320], bak[330];

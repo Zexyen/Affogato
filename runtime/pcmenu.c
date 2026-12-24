@@ -35,6 +35,7 @@
 #include <stdint.h>
 #include <time.h>
 #include "gfx_options.h"
+#include "game_options.h"               /* the game's: its languages, which rows it has */
 #include "nnpad.h"
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -72,7 +73,7 @@ enum {
 };
 enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLS, PG_GENERAL, PG_TABS, PG_KB = PG_TABS, PG_PAD, PG_ALL = -1 };      /* PG_TABS: how many are tabs; PG_ALL: on every tab */
 static const char *const k_tabs[PG_TABS] = {"Display", "Graphics", "Controls", "General"};
-#define ROW_VALUES 16
+#define ROW_VALUES 20                                      /* (the values end with a NULL) */
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
     int apply, optional;
@@ -142,6 +143,10 @@ static const Row k_rows[] = {
      {"open"}, {"Configure"}, PG_CONTROLS},
 
     /* ---- General ---- */
+#define LANG_CODE(code, name) code,
+#define LANG_NAME(code, name) name,
+    {"language", "Language", "The game's language. Auto follows your system's display language. Applies at the next start.", "AG_LANGUAGE", "auto", A_RESTART, 0,
+     {"auto", GAME_LANGUAGES(LANG_CODE)}, {"Auto", GAME_LANGUAGES(LANG_NAME)}, PG_GENERAL},
     {"frame_time_overlay", "Performance overlay", "The frame rate and the frame time of the last second, at the top right of the picture.", NULL, "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}, PG_GENERAL},
     /* ---- On every tab ---- */
@@ -307,7 +312,7 @@ static void menu_init(void) {                              /* the first opening:
         else if (r->apply == A_MINV) snprintf(v, sizeof v, "%s", nnpad_mouse_inv_setting());
         else if (r->apply == A_MSENS) nnpad_mouse_sens_setting(v, sizeof v);
         else if (!have) snprintf(v, sizeof v, "%s", r->dflt ? r->dflt : "");
-        g_shown[i] = !r->optional || have;
+        g_shown[i] = game_row(r->key) && (!r->optional || have);
         if ((g_cur[i] = find_val(i, v)) < 0) {
             if (!strcmp(r->key, "frame_rate")) snprintf(g_raw[i], sizeof g_raw[i], "%s fps", v);
             else snprintf(g_raw[i], sizeof g_raw[i], "%s", v);

@@ -3,6 +3,7 @@
 #include "platform.h"
 #include "ui_render.h"
 #include "update.h"
+#include "../../games/standin/runtime/game_options.h"   // the game's languages, and which rows it has
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -64,7 +65,7 @@ const char* phase_of(const std::string& step)
 struct SettingDef {
 	const char *key, *name, *note;
 	std::vector<std::pair<const char*, const char*>> options;   // value in the file, what the screen shows
-	int tab = 0;                                                // the section of the settings screen: 0 Display, 1 Graphics, 2 Upscaling, 3 Controls
+	int tab = 0;                                                // the section of the settings screen: 0 Display, 1 Graphics, 2 Upscaling, 3 Controls, 4 General
 	const char *dflt = nullptr;                                 // the reader's value when the key is not in the file; else the first option
 	const char *file = "/graphics.ini", *section = "";
 };
@@ -89,8 +90,6 @@ const std::vector<SettingDef>& setting_defs()
 			 {"240", "240 fps"}, {"360", "360 fps"}, {"480", "480 fps"}, {"720", "720 fps"}, {"960", "960 fps"}}, 0},
 		{"cutscene_fps", "Cutscene frame rate", "30 or 60 fps when frame rate is 60; matches target above 60",
 			{{"30", "30 fps"}, {"60", "60 fps"}}, 0},
-		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
-		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 0, nullptr, "/launcher.ini"},
 		{"resolution_scale", "Internal resolution", "What the game renders at, times its own size",
 			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
@@ -125,6 +124,12 @@ const std::vector<SettingDef>& setting_defs()
 			{{"off", "Off"}, {"stick", "Right stick"}, {"on", "On"}}, 3, "on", "/controllers.ini", "keyboard"},
 		{"mouse_invert_y", "Mouse invert Y", "On: the mouse up turns the camera down",
 			{{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "keyboard"},
+#define LANG_OPTION(code, name) {code, name},
+		{"language", "Language", "The game's language; Auto follows the system's; next start", {{"auto", "Auto"}, GAME_LANGUAGES(LANG_OPTION)}, 4},
+#undef LANG_OPTION
+		{"frame_time_overlay", "Performance overlay", "Frame rate and frame time at the top right of the picture", {{"off", "Off"}, {"on", "On"}}, 4},
+		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
+		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 	};
 	return d;
 }
@@ -281,7 +286,7 @@ bool App::init(int argc, char** argv)
 	refresh_build();
 	update::check(paths);
 	if (const char* t = std::getenv("LAUNCHER_TAB"))       // test aid: the settings' section
-		tab = std::atoi(t) % 4, model.DirtyVariable("tab");   // (the model was made with section 0)
+		tab = std::atoi(t) % 5, model.DirtyVariable("tab");   // (the model was made with section 0)
 	if (const char* s = std::getenv("LAUNCHER_SCREEN"))    // test aid: start on another screen (setup, build, mods, settings)
 		go(s);
 	return true;
@@ -1177,7 +1182,7 @@ void App::refresh_settings(int bumped)
 	for (size_t n = 0; n < defs.size(); n++)
 	{
 		const SettingDef& d = defs[n];
-		if (d.tab != tab)
+		if (d.tab != tab || !game_row(d.key))
 			continue;
 		std::string v = read_setting(paths.config, d);
 		int i = option_index(d, v);
@@ -1297,7 +1302,7 @@ void App::get_runtimes(const char* vendor)
 
 void App::set_tab(int t)
 {
-	tab = (t + 4) % 4;
+	tab = (t + 5) % 5;
 	model.DirtyVariable("tab");
 	refresh_settings();
 	want_focus = true;

@@ -70,9 +70,9 @@ static const char *const k_default_ini =
 ";   'nvn_vk: device 0: ...'. Examples: gpu = 1      gpu = Intel      gpu = RTX\r\n"
 "gpu = auto\r\n"
 "\r\n"
-"; console_mode = docked | handheld\r\n"
-";   What nn::oe::GetOperationMode answers. It does not set the render size (resolution_scale does); kept for study,\r\n"
-";   leave it at docked.\r\n"
+"; console_mode = docked | handheld      (applies at the next start)\r\n"
+";   What nn::oe::GetOperationMode answers. Many games render smaller and lighter when told they run handheld;\r\n"
+";   resolution_scale multiplies either.\r\n"
 "console_mode = docked\r\n"
 "\r\n"
 "; resolution_scale = 1.0\r\n"
@@ -136,6 +136,11 @@ static const char *const k_default_ini =
 ";   on: the frame rate and the average frame time of the last second at the top right of the picture (Vulkan), in the\r\n"
 ";   window title and as a 'frame-time:' line in the log. Applies while the game runs.\r\n"
 "frame_time_overlay = off\r\n"
+"\r\n"
+"; language = auto | <code>      (applies at the next start)\r\n"
+";   The game's language. auto follows the system's display language. The codes are those of the Language row (en-US, fr,\r\n"
+";   de, ja, ...); a code the game does not have gives the nearest it has. The environment variable AG_LANGUAGE wins.\r\n"
+"language = auto\r\n"
 "\r\n"
 "; frame_rate = 60      (60 .. 960; any integer in this range)\r\n"
 ";   60: 60 fps. 61 .. 960: the game's frame clock measures real time (its 1.0 floor lowered,\r\n"
@@ -317,6 +322,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "gpu")) { if (_stricmp(val, "auto")) snprintf(o->gpu, sizeof o->gpu, "%s", val); }
         else if (!_stricmp(key, "console_mode")) o->handheld = !_stricmp(val, "handheld");
         else if (!_stricmp(key, "resolution_scale")) { float v = (float)atof(val); if (v > 0) o->scale = v; }
+        else if (!_stricmp(key, "language")) { if (_stricmp(val, "auto")) snprintf(o->language, sizeof o->language, "%s", val); }
         else if (!_stricmp(key, "ray_tracing")) o->ray_tracing = ray_tracing_of(val);      /* [affogato] experimental hardware ray tracing */
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias")) { }      /* [witchtime] keys of older files: not used any more */
         else if (!_stricmp(key, "frame_time_overlay")) o->overlay = !_stricmp(val, "on") || !strcmp(val, "1");
