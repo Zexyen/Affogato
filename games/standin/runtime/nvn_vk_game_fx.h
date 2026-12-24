@@ -57,6 +57,15 @@ static int game_shadow_map(int format, int target, int w, int h, int layers) {
  * compiled without HDR, and the scene's alpha is put back after the upscaler (Moon River #43). */
 #define GAME_SCENE_LDR 0
 
+/* Ambient occlusion (nvn_vk_ao.c, for a game without its own): drawn with FSR's scene and camera, so those have to be found first.
+ * The game's units in a metre, and what of the scene's draws is opaque: AO goes onto the scene before the frame's first that is not.
+ * func: NVN's depth function (3 EQUAL, on a pre-pass's depth), blend: the colours are really blended. AG_AO=1 | show tries it; the
+ * rows show once GAME_HAS_AO is set in game_options.h. */
+#define GAME_AO_UNIT 1.0f
+static int game_ao_opaque(int depth_test, unsigned func, int depth_write, int blend) {
+    return depth_test && (func == 3 || (depth_write && !blend));
+}
+
 /* Motion vectors of moving objects: the vertex stage's constant buffers (NVN's bindings + 3) that hold the camera and an object's
  * matrices or bones. GAME_MV_PAIR 0: last frame's block is the one the game library names (game_mv_pairs, game_shim_eh.c).
  * 1: no hook, the block is found by its draw's vertex streams, size and closest first matrix (mv_match.h mv_pair), and the scene's

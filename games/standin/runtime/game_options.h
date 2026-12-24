@@ -35,6 +35,11 @@
 #define GAME_HAS_SHADOW_SCALE 0
 #endif
 
+/* 1 = nvn_vk_ao.c draws on the game's scene (nvn_vk_game_fx.h GAME_AO_UNIT, game_ao_opaque): the Ambient occlusion rows are there. */
+#ifndef GAME_HAS_AO
+#define GAME_HAS_AO 0
+#endif
+
 /* 1 = the game takes game_mouse_spin / game_mash_assist (game_shim_eh.c), its prompts.c has coloured Xbox pictures
  * (nnpad_xbox_coloured): the Mouse spin, Mash assist and Xbox buttons rows are there. */
 #ifndef GAME_HAS_MOUSE_SPIN
@@ -61,6 +66,7 @@ static inline int game_row(const char *key) {
     if (!strcmp(key, "model_lod")) return GAME_HAS_MODEL_LOD;
     if (!strcmp(key, "effects")) return GAME_HAS_EFFECTS;
     if (!strcmp(key, "shadow_scale")) return GAME_HAS_SHADOW_SCALE;
+    if (!strncmp(key, "ambient_occlusion", 17)) return GAME_HAS_AO;
     if (!strcmp(key, "mouse_spin")) return GAME_HAS_MOUSE_SPIN;
     if (!strcmp(key, "mash_assist")) return GAME_HAS_MASH_ASSIST;
     if (!strcmp(key, "audio_output")) return GAME_HAS_SURROUND;

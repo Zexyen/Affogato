@@ -11,6 +11,7 @@
 #define GAME_HAS_XBOX_COLOURED 1
 #define GAME_HAS_SURROUND 1
 #define GAME_HAS_SHADOW_SCALE 1
+#define GAME_HAS_AO 1
 #include "../runtime/pcmenu.c"
 #include <assert.h>
 #include <sys/stat.h>
@@ -479,6 +480,18 @@ int main(int argc, char **argv) {
         assert(gfx_option_set("shadow_scale", "9") && gfx_options()->shadow_scale == 4.0f && gfx_option_set("shadow_scale", "nan") && gfx_options()->shadow_scale == 1.0f);
         set_value(shr, 0); assert(gfx_options()->shadow_scale == 1.0f);
         g_open = was;
+    }
+    {   /* ambient_occlusion, its strength and radius: live */
+        int on = row_of("ambient_occlusion"), st = row_of("ambient_occlusion_strength"), ra = row_of("ambient_occlusion_radius"); char v[32];
+        assert(on >= 0 && g_shown[on] && row_count(on) == 2 && gfx_options()->ambient_occlusion == 0);
+        change(on, 1, 0); assert(gfx_options()->ambient_occlusion == 1 && !row_restart(on) && gfx_ini_get("ambient_occlusion", v, sizeof v) && !strcmp(v, "on"));
+        set_value(on, 0); assert(gfx_options()->ambient_occlusion == 0);
+        assert(st >= 0 && g_shown[st] && row_count(st) == 4 && gfx_options()->ao_strength == 0.75f && !strcmp(k_rows[st].val[g_cur[st]], "75"));
+        assert(ra >= 0 && g_shown[ra] && row_count(ra) == 4 && gfx_options()->ao_radius == 1.0f && !strcmp(k_rows[ra].val[g_cur[ra]], "1"));
+        change(st, 1, 0); assert(gfx_options()->ao_strength == 1.0f && !row_restart(st));
+        set_value(ra, 1); assert(gfx_options()->ao_radius == 0.5f && !row_restart(ra));
+        assert(gfx_option_set("ambient_occlusion_strength", "nan") && gfx_options()->ao_strength == 0.0f && gfx_option_set("ambient_occlusion_radius", "nan") && gfx_options()->ao_radius == 0.1f);
+        set_value(st, 2); set_value(ra, 2); assert(gfx_options()->ao_strength == 0.75f && gfx_options()->ao_radius == 1.0f);
     }
     {   /* audio_output (next start) and volume (live, 0 .. 200 %) */
         int ao = row_of("audio_output"), vo = row_of("volume");

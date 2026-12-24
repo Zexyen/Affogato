@@ -430,7 +430,7 @@ static struct {
     Tex *col; VTex *col_vt; LONG64 up_frame, missed;      /* col, col_vt: the scene colour of the last run (a game may have a second texture over the same storage: fsr_is_col); up_frame: FI_OUT filled from it without FSR (fsr_up_view) */
     FsrConst k; uint32_t res_index; int fresh;    /* fresh: resources just made: clear them, reset */
     double prev_vp[16]; float prev_fwd[3], prev_pos[3]; int have_prev;
-    LONG64 frame, ran, depth_frame, cam_frame; LONG64 t_last;
+    LONG64 frame, ran, depth_frame, cam_frame, ao_frame; LONG64 t_last;      /* ao_frame: the frame of the last AO pass (nvn_vk_ao.c) */
     Tex *scene, *run_at, *reader;                  /* scene: the colour target of this frame's scene draws; GAME_SCENE_READER: run_at: the target whose draw runs the upscaler, learnt last frame (NULL: the first reader), reader: this frame's first target that read the scene since its last scene draw */
     Tex *depth; float c3[64]; int cam_jit;           /* cam_jit: the c3 kept this frame carries our jitter ([1][2] != 0: Halton(k, 3) - 0.5 never is) */
     VkImageView col_view, depth_view; VkImageLayout col_layout, depth_layout;
@@ -459,6 +459,7 @@ static struct {
 static int fsr_is_fsr1(int mode) { return mode >= 21 && mode <= 25; }
 static int fsr_is_taa(int mode) { return mode >= 26 && mode <= 30; }
 static int fg_is_warp(void) { return gfx_options()->frame_gen == 3; }      /* FG_WARP (nvn_vk_fg.c) */
+static int ao_want(void); static void ao_run(Tex *col, Tex *depth, int mode); static void ao_shutdown(void);      /* nvn_vk_ao.c */
 static int fsr_want(void) { rs_scale(); return g_rs_mode >= 1 && (fsr_is_fsr1(g_rs_mode) ? F1.ok >= 0 : fsr_is_taa(g_rs_mode) ? (F.ok >= 0 && T.ok >= 0) : F.ok >= 0); }      /* the mode as latched with the scales (rs_scale) */
 static int fsr_temporal(void) { rs_scale(); return g_rs_mode >= 1 && !fsr_is_fsr1(g_rs_mode) && F.ok >= 0 && (!fsr_is_taa(g_rs_mode) || T.ok >= 0); }      /* temporal upscalers only (jitter, dither, temporal history) */
 static int fsr_need_mv(void) { return fsr_temporal() || (fg_is_warp() && F.ok >= 0); }      /* motion vectors needed: temporal upscaler or Motion Warp FG */
@@ -1401,7 +1402,8 @@ static void fsr_draw(VStage *fs) {
     int jit = 0;
     Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex;
     if (g_fsr_rescale && !g_dp_potential) { g_fsr_rescale = 0; if (rs_render_scale() != rs_scale()) rs_apply(); }
-    if (!fsr_want() && !fg_is_warp()) goto out;
+    int up = fsr_want() || fg_is_warp(), ao = ao_want();      /* the scene is tracked for AO too (the jitter and the steps after it stay the upscaler's) */
+    if (!up && !ao) goto out;
     /* the jitter without a game hook: every draw into last frame's scene depth, with no colour or a colour of its size that is
      * not the window's. Any colour format: a draw tested against the jittered depth must be jittered too */
     if ((g_fsr_jit[0] != 0.0f || g_fsr_jit[1] != 0.0f) && d && d == F.depth && F.depth_frame >= F.frame - 1 && !d->dead &&
@@ -1435,9 +1437,15 @@ static void fsr_draw(VStage *fs) {
                     if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f && (F.cam_frame != F.frame || jt || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jt; }
                 }
             }
+            if (ao && F.ao_frame != F.frame && F.cam_frame == F.frame && c == F.scene && !game_ao_opaque((R.ds & 1) != 0, (unsigned)(R.ds >> 4) & 15, (R.ds >> 1 & 1) != 0, (R.blend_on & 1) && !(R.blend[0][0] == 2 && R.blend[0][1] == 1))) ao_run(c, d, ao);      /* the opaque scene is finished */
             goto out;
         }
     }
+    /* no draw of the scene came that was not opaque: AO before the first draw that reads the finished scene (and before the upscaler);
+     * a target of the scene's size is a copy in the middle of the scene */
+    if (ao && F.ao_frame != F.frame && fs && c && !c->dead && c != F.scene && F.scene && F.depth && F.depth_frame == F.frame && F.cam_frame == F.frame && !F.depth->dead && !F.scene->dead &&
+        (wintex_is(c) || c->b.width != F.scene->b.width || c->b.height != F.scene->b.height) && fsr_reads_vt(fs, F.scene, F.scene->vk)) ao_run(F.scene, F.depth, ao);
+    if (!up) goto out;
     if (GAME_SCENE_READER) {
         /* the first draw that reads the finished scene into another target: a smaller one (the bloom's first downsample) or the window
          * texture (the composite). A target of the scene's own size is left alone: a copy made in the middle of the scene.
@@ -1805,7 +1813,7 @@ static void fsr_mv_streams(int from_cb, VStage *vs) { if (g_mvlog.on > 0 && !R.n
 /* nvn_vk_draw.c, at shutdown (the GPU is idle; the images went with the others) */
 static void fsr_shutdown(void) {
     rt_shutdown();
-    fg_shutdown(); dlss_shutdown(); fsr4_shutdown(); xess_shutdown();
+    fg_shutdown(); dlss_shutdown(); fsr4_shutdown(); xess_shutdown(); ao_shutdown();
     for (int i = 0; i < 2; i++) { free(g_mv.s[i].b); free(g_mv.s[i].d); }
     memset(&g_mv, 0, sizeof g_mv);
     for (int i = 0; i < 2; i++) { free(g_mvf[i].e); free(g_mvf[i].d); }
