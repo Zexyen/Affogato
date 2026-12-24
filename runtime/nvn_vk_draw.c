@@ -64,6 +64,8 @@ static struct {
     VkPhysicalDeviceDriverProperties drv;
     VkPhysicalDeviceMemoryProperties mp;
 } D;
+static uint32_t g_ckn;                             /* ckpt, below: read at a submission */
+static int g_ck_rec;                               /* AG_VK_CHECKPOINTS on any driver: records + ckpt_stuck (2 = self-test) */
 static int g_ck_on;                                /* [issue 26] AG_VK_CHECKPOINTS (ckpt, after nvn_vk_m4.c) */
 static void vkd_fail(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt); printf("nvn_vk: FATAL: "); vprintf(fmt, ap); printf("\n"); va_end(ap); fflush(stdout); ExitProcess(6);
@@ -144,11 +146,12 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     if (D.ext_gpl && !D.use_rp && (gpl_m >= 2 || (gpl_m == 1 && eds3_want))) { D.exts[D.next++] = "VK_KHR_pipeline_library"; EXT(has_gpl, "VK_EXT_graphics_pipeline_library", gpl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT) }
     EXT(has_fault, "VK_EXT_device_fault", fault, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT)      /* [issue 140] a lost device says what faulted (fault_dump) */
 #undef EXT
-    {   /* [issue 26] AG_VK_CHECKPOINTS=1: NVIDIA's diagnostic checkpoints (ckpt) */
+    {   /* [Witch Time #26] AG_VK_CHECKPOINTS=1: draw / dispatch records on any driver (ckpt, ckpt_stuck); NVIDIA's diagnostic checkpoints where the driver has them */
         const char *e = getenv("AG_VK_CHECKPOINTS");
-        g_ck_on = e && atoi(e) && has_name(dext, ndext, "VK_NV_device_diagnostic_checkpoints");
+        g_ck_rec = e ? atoi(e) : 0;
+        g_ck_on = g_ck_rec && has_name(dext, ndext, "VK_NV_device_diagnostic_checkpoints");
         if (g_ck_on) D.exts[D.next++] = "VK_NV_device_diagnostic_checkpoints";
-        if (e && atoi(e)) printf("nvn_vk: AG_VK_CHECKPOINTS=1: %s\n", g_ck_on ? "a checkpoint before every draw and dispatch (VK_NV_device_diagnostic_checkpoints); a lost device prints the last ones the GPU passed" : "the driver has no VK_NV_device_diagnostic_checkpoints: off");
+        if (e && atoi(e)) printf("nvn_vk: AG_VK_CHECKPOINTS=1: %s\n", g_ck_on ? "a checkpoint before every draw and dispatch (VK_NV_device_diagnostic_checkpoints); a lost device prints the last ones the GPU passed" : "the driver has no VK_NV_device_diagnostic_checkpoints: records only; a wait for the GPU of over 0.5 s prints the submissions in flight and the draws of the first unfinished one (\"nvn_vk_stuck:\"; AG_VK_SPLIT=1 makes about one submission per pass)");
     }
     tail = rt_device_exts(dext, ndext, tail);      /* [affogato] AG_RAY_TRACING=1 (nvn_vk_rt.c) */
     dlss_device_exts(dext, ndext);                 /* [witchtime] issue 190 (nvn_vk_dlss.c) */
@@ -176,6 +179,12 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
          * without extended dynamic state 3. AG_VK_DYN_A2C=0 / 1 forces either way. */
         const char *e = getenv("AG_VK_DYN_A2C");
         int amd_sc = D.drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && strstr(D.drv.driverInfo, "shader compiler") != NULL;
+        /* [Hotel Luigi #131] AMD's frozen Windows driver for Polaris / Vega (2.0.279) gets the wave loop's quad neighbours wrong along
+         * triangle edges (a dotted mesh): forward-jump fragment stages run in order there. RDNA 2 on the newer driver is fine the usual
+         * way (Witch Time #66). Here, before any stage is hashed: the variant is part of the hash. */
+        int amd_frozen = D.drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && V.props.vendorID == 0x1002 && V.props.driverVersion == 0x00800117;
+        if (amd_frozen) mx_quadtest_set(4);
+        if (mx_quadtest()) printf("nvn_vk: fragment quad reads (SHFL): variant %d%s\n", mx_quadtest(), getenv("AG_VK_QUADTEST") ? " (AG_VK_QUADTEST)" : ": fragment stages with forward jumps only run in order on AMD's Polaris / Vega Windows driver 2.0.279 (AG_VK_QUADTEST=6 adds float neighbours, 0 = the usual way)");
         D.dyn_a2c = D.has_eds3 && (e && e[0] ? atoi(e) != 0 : !(amd_sc || intel_old));
         printf("nvn_vk: driver: %s, %s (id %d); alpha to coverage: %s\n", D.drv.driverName, D.drv.driverInfo, (int)D.drv.driverID,
                !D.has_eds3 ? "in the pipeline key" : D.dyn_a2c ? "dynamic state" : e && e[0] ? "in the pipeline key (AG_VK_DYN_A2C=0)" : amd_sc ? "in the pipeline key: AMD's driver for RDNA 2 and older applies it while the dynamic state says off (issue 50)" : "in the pipeline key: Intel Windows driver below 101.5000 (issue 55)");
@@ -372,6 +381,7 @@ typedef struct {
     VkDescriptorPool pool[16]; int npool, ipool, pending, up_rec, up_ovl; uint64_t serial; LONG64 ts_frame;
     uint8_t ring_halves;                            /* stream-ring halves (bit 0 = [0, half), bit 1 = [half, size)) referenced by this slot */
     uint32_t bc0, bc1;                              /* [issue 398] AG_VK_BREADCRUMB: GPU breadcrumb range (bc0 + 1 .. bc1) */
+    uint32_t ck0, ck1;                              /* AG_VK_CHECKPOINTS: its records are the markers ck0 + 1 .. ck1 */
     VkDescriptorPool buf_pool[BUFSET_PAGES]; VkDescriptorSet buf_set[BUFSET_PAGES * BUFSET_PAGE];
     unsigned buf_used, buf_count; int buf_full;
 } Slot;
@@ -635,7 +645,7 @@ static BcRec g_bc_rec[BC_RING];
 static void bc_init_check(void) {
     if (g_bc_on >= 0) return;
     const char *e = getenv("AG_VK_BREADCRUMB");
-    g_bc_on = e && e[0] ? atoi(e) : (D.intel_old || (getenv("AG_VK_CHECKPOINTS") && atoi(getenv("AG_VK_CHECKPOINTS"))) ? 1 : 0);
+    g_bc_on = e && e[0] ? atoi(e) : (D.intel_old || g_ck_rec ? 1 : 0);
     if (g_bc_on > 0) {
         g_bc_buf = vbuf_new((uint64_t)BC_RING * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_bc_mem);
         if (!g_bc_mem.map) { vkDestroyBuffer(V.device, g_bc_buf, NULL); vmem_free(g_bc_mem); g_bc_buf = VK_NULL_HANDLE; g_bc_on = 0; return; }
@@ -796,11 +806,23 @@ static LONG64 g_fu_frames, g_fu_total, g_fu_linked, g_fu_made, g_fu_newsig, g_fu
 #define VK_SPLIT_DEFAULT 0
 static LONG64 g_tl_t0, g_tl_first, g_tl_last, g_tl_sum[8], g_tl_n;      /* sums: 0 first submission, 1 last submission, 2 present job, 3 fence waits (count), 4 fence wait ticks, 5 end of a fence wait after the batch start */
 void nvn_front_done_moved(void);                   /* nvn_gl.c (finding 138): R.done moved, a game thread may wait for it */
+/* AG_VK_CHECKPOINTS=1 on a driver without NVIDIA's checkpoints or VK_EXT_device_fault (Intel: the GPU hangs, Windows
+ * resets it 2 s later and nothing says where): a wait that lasts over 0.5 s reports, while the device still answers,
+ * which submissions are finished and the draws of the first that is not (ckpt_stuck). =2 is the self-test: no 0.5 s. */
+static void ckpt_stuck(void);
+static VkResult ck_wait(Slot *s, uint64_t ns) {
+    uint64_t first = g_ck_rec > 1 ? 0 : 500000000ull;
+    if (!g_ck_rec || ns <= first) return vkWaitForFences(V.device, 1, &s->fence, VK_TRUE, ns);
+    VkResult r = vkWaitForFences(V.device, 1, &s->fence, VK_TRUE, first);
+    if (r != VK_TIMEOUT) return r;
+    ckpt_stuck();
+    return vkWaitForFences(V.device, 1, &s->fence, VK_TRUE, ns - first);
+}
 static void slot_wait(Slot *s) {
     if (!s->pending) return;
     for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && R.slot[i].serial < s->serial) slot_wait(&R.slot[i]);   /* [Recomps#1] in submission order (oq_land) */
     LONG64 t0 = tk();
-    VkResult r = vkWaitForFences(V.device, 1, &s->fence, VK_TRUE, 20000000000ull);
+    VkResult r = ck_wait(s, 20000000000ull);
     g_tm[0] += tk() - t0;
     if (r != VK_SUCCESS) { if (r == VK_ERROR_DEVICE_LOST) { fault_dump(); bc_dump(); } ckpt_dump(); vkd_fail(r == VK_TIMEOUT ? "a submitted command buffer did not finish within 20 s (%s): the GPU is stuck" : "the wait for a submitted command buffer ended with %s (no 20 s passed): the GPU hung or faulted and the driver or the system reset it", vk_result_name(r)); }      /* [issue 163] a lost device ends the wait at once: "within 20 s" was read as a 20 s wait */
     VKC(vkResetFences(V.device, 1, &s->fence));
@@ -959,6 +981,7 @@ static uint64_t cmd_submit(VkSemaphore wait, VkSemaphore signal) {
     VKC(vkQueueSubmit(V.queue, 1, &sb, s->fence));
     g_bc_sub_slot = -1;
     s->pending = 1; s->serial = ++R.serial;
+    { static uint32_t sub; s->ck0 = sub; s->ck1 = sub = g_ckn; }      /* AG_VK_CHECKPOINTS: this submission's records */
     R.recording = 0; R.cmd = NULL; R.flushes++;
     return R.serial;
 }
@@ -1860,6 +1883,21 @@ static VTex *vt_get2(Tex *t, int sync) {
     return vt;
 }
 static VTex *vt_get(Tex *t) { return vt_get2(t, 1); }
+/* One blit per aspect for combined depth+stencil images: a combined depth+stencil vkCmdBlitImage wrote nothing on Mesa RADV
+ * (the copied shadow map stayed zero = a dark rectangle on the ground; Moon River, from B2recomp #55). */
+static void blit_image_aspects(VkImage src, VkImage dst, const VkImageBlit *b, VkFilter filter) {
+    const VkImageAspectFlags ds = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    if ((b->srcSubresource.aspectMask & ds) == ds && (b->dstSubresource.aspectMask & ds) == ds) {
+        static const VkImageAspectFlags aspects[2] = {VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT};
+        VkImageBlit r = *b;
+        for (int i = 0; i < 2; i++) {
+            r.srcSubresource.aspectMask = r.dstSubresource.aspectMask = aspects[i];
+            vkCmdBlitImage(R.cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_NEAREST);
+        }
+        return;
+    }
+    vkCmdBlitImage(R.cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, b, filter);
+}
 /* [witchtime] The scale changed while the game runs (nvn_vk_pcmenu_job): render thread, between two commands of the game, perhaps
  * in a frame. Every target of the screen class gets an image of the new size with the old texels blitted over (the game does
  * not draw them all again: a paused scene is a picture it drew once); R.col and R.depth name textures, so the next pass takes
@@ -1888,7 +1926,7 @@ static void rs_apply(void) {
                 b.srcSubresource.aspectMask = vt->aspect; b.srcSubresource.mipLevel = (uint32_t)l; b.srcSubresource.layerCount = (uint32_t)vt->layers; b.dstSubresource = b.srcSubresource;
                 b.srcOffsets[1].x = lvl_(vt->w, l); b.srcOffsets[1].y = lvl_(vt->h, l); b.srcOffsets[1].z = 1;
                 b.dstOffsets[1].x = lvl_(nv->w, l); b.dstOffsets[1].y = lvl_(nv->h, l); b.dstOffsets[1].z = 1;
-                vkCmdBlitImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, nv->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, rs_filter(vt));
+                blit_image_aspects(vt->img, nv->img, &b, rs_filter(vt));
             }
         }
         vt_garbage(vt);
@@ -2117,11 +2155,11 @@ typedef struct { long long frame; uint32_t draw; uint8_t kind; uint64_t hb[3]; }
 static CkRec g_ck[CK_N];
 static uint32_t g_ckn;                             /* records made; marker = 1 + the record's number */
 static void ckpt(int kind, const VStage *a, const VStage *b, const VStage *c) {
-    if (!g_ck_on || !vkCmdSetCheckpointNV_ || !R.cmd) return;
+    if (!g_ck_rec || !R.cmd) return;
     uint32_t i = g_ckn++ % CK_N;
     g_ck[i].frame = nvn_front_frame_next(); g_ck[i].draw = (uint32_t)R.frame_draws; g_ck[i].kind = (uint8_t)kind;
     g_ck[i].hb[0] = a ? a->hb : 0; g_ck[i].hb[1] = b ? b->hb : 0; g_ck[i].hb[2] = c ? c->hb : 0;
-    vkCmdSetCheckpointNV_(R.cmd, (void *)(uintptr_t)g_ckn);
+    if (vkCmdSetCheckpointNV_) vkCmdSetCheckpointNV_(R.cmd, (void *)(uintptr_t)g_ckn);
 }
 static void ckpt_print(const char *what, uint32_t m) {
     if (!m || m > g_ckn || g_ckn - m >= CK_N) { printf("  %s: marker %u (no record)\n", what, m); return; }
@@ -2129,6 +2167,27 @@ static void ckpt_print(const char *what, uint32_t m) {
     printf("  %s: marker %u of %u: frame %lld, draw %u of the frame, %s, stages hb %016llx %016llx %016llx\n", what, m, g_ckn, k->frame, k->draw,
            k->kind == 3 ? "before an FSR pass (stages hb = the pass: 0 motion vectors, 1 prepare inputs, 2 luma pyramid, 3 shading change pyramid, 4 shading change, 5 reactivity, 6 luma instability, 7 accumulate, then its blit)" :
            k->kind == 2 ? "END of that draw or dispatch" : k->kind ? "before a compute dispatch" : k->hb[2] ? "before a draw (vertex, fragment, tessellation evaluation)" : "before a draw (vertex, fragment)", (unsigned long long)k->hb[0], (unsigned long long)k->hb[1], (unsigned long long)k->hb[2]);
+}
+static void ckpt_stuck(void) {
+    static uint64_t told; static int tests;
+    const Slot *stuck = NULL;
+    uint64_t prev = 0;
+    for (;;) {                                      /* in submission order: the GPU works through them one after the other */
+        const Slot *s = NULL;
+        for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && R.slot[i].serial > prev && (!s || R.slot[i].serial < s->serial)) s = &R.slot[i];
+        if (!s) break;
+        prev = s->serial;
+        VkResult r = vkGetFenceStatus(V.device, s->fence);
+        if (r == VK_SUCCESS) continue;
+        if (!stuck) { if (s->serial == told || (g_ck_rec > 1 && tests++ >= 2)) return; stuck = s; told = s->serial; printf("nvn_vk_stuck: a wait for the GPU lasts over %s; submissions in flight that are not finished, the oldest first (the GPU is in the first one):\n", g_ck_rec > 1 ? "0 s (AG_VK_CHECKPOINTS=2: self-test, the GPU is fine)" : "0.5 s"); }
+        printf("  submission %llu: %s, %u draw / dispatch records (markers %u..%u)\n", (unsigned long long)s->serial, r == VK_NOT_READY ? "NOT finished" : vk_result_name(r), (s->ck1 - s->ck0 + 1) / 2, s->ck0 + 1, s->ck1);
+    }
+    if (!stuck) return;
+    uint32_t n = 0;
+    for (uint32_t m = stuck->ck0 + 1; m - 1 != stuck->ck1 && n < 400; m++)
+        if (g_ckn - m >= CK_N || g_ck[(m - 1) % CK_N].kind != 2) { ckpt_print("in the first unfinished submission", m); n++; }
+    if (n == 400) printf("  (400 lines shown; AG_VK_SPLIT=1 makes about one submission per pass)\n");
+    fflush(stdout);
 }
 static void ckpt_dump(void) {
     if (!g_ck_on || !vkGetQueueCheckpointDataNV_) return;
@@ -5971,7 +6030,31 @@ static void blit_tex(Tex *s, const View *sv, const int *sr, Tex *d, const View *
         return;
     }
     if (vs->samples > 1 || vd->samples > 1) { nvn_vk_missing("a scaled or depth copy of a multisample texture"); return; }
-    if (!fmt_supported(vs->fmt, VK_FORMAT_FEATURE_BLIT_SRC_BIT) || !fmt_supported(vd->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
+    {   /* a 1:1 unflipped 2D copy within one format is a vkCmdCopyImage: D32_SFLOAT_S8_UINT (NVN 0x35 on AMD) has
+         * TRANSFER_SRC / DST but no BLIT_DST, where a blit is invalid (Moon River #28) */
+        int slw = lvl_(vs->w, (int)b.srcSubresource.mipLevel), slh = lvl_(vs->h, (int)b.srcSubresource.mipLevel);
+        int dlw = lvl_(vd->w, (int)b.dstSubresource.mipLevel), dlh = lvl_(vd->h, (int)b.dstSubresource.mipLevel);
+        if (vs->fmt == vd->fmt && vs->bw == 1 && vs->bh == 1 &&
+            !vs->is3d && !vd->is3d && s->b.target != 0 && s->b.target != 3 && d->b.target != 0 && d->b.target != 3 &&
+            rs_sw > 0 && rs_sh > 0 && rs_sw == rs_dw && rs_sh == rs_dh &&
+            b.srcOffsets[0].x >= 0 && b.srcOffsets[0].y >= 0 && b.srcOffsets[1].x <= slw && b.srcOffsets[1].y <= slh &&
+            b.dstOffsets[0].x >= 0 && b.dstOffsets[0].y >= 0 && b.dstOffsets[1].x <= dlw && b.dstOffsets[1].y <= dlh &&
+            fmt_supported(vs->fmt, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) {
+            VkImageCopy cp;
+            memset(&cp, 0, sizeof cp);
+            cp.srcSubresource = b.srcSubresource; cp.dstSubresource = b.dstSubresource;
+            cp.srcOffset = b.srcOffsets[0]; cp.dstOffset = b.dstOffsets[0];
+            cp.extent.width = (uint32_t)rs_sw; cp.extent.height = (uint32_t)rs_sh; cp.extent.depth = 1;
+            bc_mark(BC_BLIT, (int)vs->fmt, (int)vd->fmt, rs_sw, rs_sh, (uint32_t)rs_dw, (uint32_t)rs_dh, 1, 0, 0);
+            vkCmdCopyImage(R.cmd, vs->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vd->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+            return;
+        }
+    }
+    /* RADV's D32_SFLOAT_S8_UINT lacks BLIT_DST but blits per aspect; the colour route below drops stencil and skips large
+     * copies, so a combined depth+stencil copy takes it only on old Intel (Witch Time #398). */
+    int ds_aspects = (vs->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+    if ((!ds_aspects || D.intel_old) &&
+        (!fmt_supported(vs->fmt, VK_FORMAT_FEATURE_BLIT_SRC_BIT) || !fmt_supported(vd->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT))) {
         if ((vs->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && blit_depth_via_color(vs, vd, &b)) {
             static int dbl_log;
             if (dbl_log++ < 4) printf("nvn_vk: scaled depth copy routed via integer colour blit (format %d lacks BLIT_SRC/BLIT_DST)\n", (int)vs->fmt);
@@ -5984,7 +6067,7 @@ static void blit_tex(Tex *s, const View *sv, const int *sr, Tex *d, const View *
     /* glBlitFramebuffer with FRAMEBUFFER_SRGB off copies the stored values; vkCmdBlitImage converts between an sRGB and a
      * linear format. Same class on both sides = the same values. */
     bc_mark(BC_BLIT, (int)vs->fmt, (int)vd->fmt, rs_sw, rs_sh, (uint32_t)rs_dw, (uint32_t)rs_dh, 2, 0, 0);
-    vkCmdBlitImage(R.cmd, vs->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vd->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, linear && vs->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    blit_image_aspects(vs->img, vd->img, &b, linear && vs->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
 }
 
 /* ---------------------------------------------------------------- replay */
@@ -6714,25 +6797,27 @@ static void vk_flush(void *arg) { (void)arg; if (V.alive) cmd_submit(NULL, NULL)
 /* [lm3] nvnQueueFinish. Luigi's Mansion 3 calls it once a frame, so the wait for the GPU (1 ms in its lobby) was part of
  * every frame. By the time this job runs, the batches before it are replayed: what they read from the game's memory is
  * in the ring or in kept buffers, and the game may write its buffers again. The wait itself is only owed when the GPU
- * still has a read-back or GPU copy to bring back into the game's memory (SAMPLES_PASSED occlusion queries are
- * triple-buffered and land via oq_poll / slot_poll / vk_sync_wait before the game's fence wait returns).
- * AG_VK_FINISH_WAIT=1: always wait, as before. */
+ * still has something to bring back into the game's memory (a read-back, a counter report, a GPU copy).
+ * AG_VK_FINISH_WAIT=1: always wait, as before; =0: not for counter reports either (Hotel Luigi #128: its game waits for a
+ * fence before it reads its SAMPLES_PASSED counts, and they land before that wait returns; the drain cost it a frame's
+ * overlap. A game that reads them right after the finish needs the wait). */
 static void vk_finish(void *arg) {
-    static int always = -1;
+    static int mode = -2;
     (void)arg;
     if (!V.alive) return;
-    if (always < 0) always = getenv("AG_VK_FINISH_WAIT") && atoi(getenv("AG_VK_FINISH_WAIT"));
-    int owed = always || g_ngcp || g_cb_live;      /* not g_cb_nkept: a kept compute buffer lands when the game touches its range (cb_kept_land) */
-    for (int i = 0; i < NSLOT && !owed; i++) owed = g_lr_nev[i] || g_cbrb_nev[i];
+    if (mode == -2) { const char *e = getenv("AG_VK_FINISH_WAIT"); mode = e && e[0] ? atoi(e) : -1; }
+    int owed = mode > 0 || g_ngcp || g_cb_live;      /* not g_cb_nkept: a kept compute buffer lands when the game touches its range (cb_kept_land) */
+    for (int i = 0; i < NSLOT && !owed; i++) owed = g_lr_nev[i] || g_cbrb_nev[i] || (mode && g_oq_nev[i]);
     if (owed) cmd_wait_all();
-    else { oq_poll(); cmd_submit(NULL, NULL); }
+    else { if (!mode) oq_poll(); cmd_submit(NULL, NULL); }
 }
 static void sync_ran(SyncObj *o) { if (InterlockedIncrement(&o->ran) > o->posted) o->unsafe = 1; nvn_front_done_moved(); }      /* finding 138: after s (nvn_gl.c sync_fast_done reads ran, then s); a game thread waiting for it looks again */
 static void vk_fence(void *arg) { SyncJob *j = arg; if (j->o->dead || !V.alive) return; j->o->s = (void *)(uintptr_t)(cmd_submit(NULL, NULL) + 1); sync_ran(j->o); }
 static void vk_sync_wait(void *arg) {
     SyncJob *j = arg;
     uint64_t want = (uint64_t)(uintptr_t)j->o->s;
-    if (!want || !V.alive) { j->result = 3; return; }       /* never fenced */
+    if (!V.alive) { j->result = 0; return; }                /* the shutdown at exit took the device: a game thread's wait during report_and_exit is not a failure */
+    if (!want) { j->result = 3; return; }                   /* never fenced */
     want--;
     gcp_settle_done();                             /* [witchtime] the game reads what GPU copies wrote once its fence is signalled */
     if (want <= R.done) { j->result = 0; return; }
@@ -6740,14 +6825,14 @@ static void vk_sync_wait(void *arg) {
         Slot *s = &R.slot[i];
         if (!s->pending || s->serial != want) continue;
         LONG64 tw0 = tk();
-        VkResult r = vkWaitForFences(V.device, 1, &s->fence, VK_TRUE, j->timeout);
+        VkResult r = ck_wait(s, j->timeout);
         if (g_tl_t0 && j->timeout && !j->flags) { LONG64 now = tk(); g_tl_sum[3]++; g_tl_sum[4] += now - tw0; g_tl_sum[5] += now - g_tl_t0; }
         if (r == VK_SUCCESS) { slot_wait(s); j->result = 1; cb_poll(); }      /* [Recomps#1] slot_wait: older slots and counter reports land first */ else j->result = r == VK_TIMEOUT ? 2 : 3;
         return;
     }
     j->result = 0;                                  /* its command buffer was reused: finished long ago */
 }
-static void vk_server_wait(void *arg) { SyncJob *j = arg; j->timeout = ~0ull; if (j->o->s) vk_sync_wait(j); j->result = j->o->s != NULL; }
+static void vk_server_wait(void *arg) { SyncJob *j = arg; j->timeout = ~0ull; if (!V.alive) { j->result = 1; return; } if (j->o->s) vk_sync_wait(j); j->result = j->o->s != NULL; }
 static void vk_sync_drop(void *arg) { SyncObj *o = arg; o->s = NULL; }
 static void vk_reset_status(void *arg) { *(int *)arg = 0; }       /* NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR: a lost device ends the process with its own message */
 static void vk_no_grid(void *arg) { nvn_vk_missing("nvnMultisampleStateGetSampleLocationsGrid"); ((int *)arg)[0] = ((int *)arg)[1] = 1; }
