@@ -9,6 +9,8 @@
  *      Scan discovery -> wrong-passphrase rejection -> Connect handshake -> NodeInfo sync ->
  *      unicast & broadcast virtual UDP datagrams -> live AdvertiseData update notification ->
  *      clean Disconnect notification; mp_node_count on both sides.
+ *   6. The same against a bare UDP socket: packets of a stranger are not taken for the host's or a player's, a node id
+ *      that cannot be ours fails the join, no PONG outside a room, and the mode row changed in a room leaves it
  *
  * Run by tests/run.sh with GAME_MULTIPLAYER=1, and as mp_off with 0: a game that has not turned it on. */
 #include <assert.h>
@@ -20,6 +22,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
 #endif
 
 #include "mp_net.h"
@@ -145,11 +149,12 @@ static void test_scan_filter(void) {
 }
 
 #ifndef _WIN32
-static volatile int g_notify_count;
+static volatile int g_notify_count, g_last_state = -1;
 static uint8_t g_last_notify_info[MP_LDN_INFO_SIZE];
 
 static void on_ldn_notify(int new_state, int disc_reason, const uint8_t *net_info, const uint8_t *net_cfg) {
     (void)new_state; (void)disc_reason; (void)net_cfg;
+    g_last_state = new_state;
     if (net_info) memcpy(g_last_notify_info, net_info, MP_LDN_INFO_SIZE);
     __atomic_fetch_add(&g_notify_count, 1, __ATOMIC_SEQ_CST);
 }
@@ -334,6 +339,124 @@ static void test_two_process_lan_session(void) {
     mp_host_stop(MP_DISC_DESTROYED_BY_USER);
     mp_shutdown();
     printf("  mp_net_test: 2-process LAN LDN + virtual UDP (scan, auth, join, unicast, broadcast, adv update, leave) ok\n");
+}
+
+/* ---- a bare socket as the other side. Packets: magic, version, type (mp_net.c), their fields from byte 8 */
+enum { T_SCAN_REQ = 2, T_SCAN_RSP, T_JOIN_REQ, T_JOIN_ACK, T_NETINFO, T_LEAVE, T_PING = 8, T_PONG };
+#define T_DIR 128
+static int t_sock(void) {
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    struct timeval tv = {.tv_usec = 300000};
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    assert(s >= 0 && bind(s, (struct sockaddr *)&a, sizeof a) == 0);
+    assert(setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) == 0);
+    return s;
+}
+static uint16_t t_port(int s) { struct sockaddr_in a; socklen_t n = sizeof a; assert(getsockname(s, (struct sockaddr *)&a, &n) == 0); return ntohs(a.sin_port); }
+static uint8_t g_tpkt[2048];
+static uint8_t *t_pkt(int type) { memset(g_tpkt, 0, sizeof g_tpkt); memcpy(g_tpkt, GAME_MP_MAGIC, 4); g_tpkt[4] = 1; g_tpkt[5] = (uint8_t)type; return g_tpkt; }
+static void t_send(int s, uint16_t port, size_t len) {
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons(port)};
+    assert(sendto(s, g_tpkt, len, 0, (struct sockaddr *)&to, sizeof to) == (ssize_t)len);
+}
+/* waits for a packet of this type (tries x 0.3 s); its byte 12, a LEAVE's node id, in *b12 */
+static int t_wait(int s, int type, int tries, uint16_t *port, uint8_t *b12) {
+    uint8_t b[2048];
+    struct sockaddr_in from;
+    while (tries--) {
+        socklen_t n = sizeof from;
+        ssize_t r = recvfrom(s, b, sizeof b, 0, (struct sockaddr *)&from, &n);
+        if (r < 13 && !(r >= 12 && type == T_SCAN_REQ)) continue;
+        if (b[5] != type) { tries++; continue; }
+        if (port) *port = ntohs(from.sin_port);
+        if (b12) *b12 = b[12];
+        return 1;
+    }
+    return 0;
+}
+static void t_leave(int s, uint16_t port, uint8_t nid) { t_pkt(T_LEAVE)[12] = nid; t_send(s, port, 16); }
+/* the host's directory: itself and node 2; entry: Steam id, address, port, flag */
+static void t_dir(uint8_t *d) { d[15] = 1; d[2 * 16 + 15] = 1; }
+static void t_ack(int s, uint16_t port, uint8_t id, const uint8_t *info) {
+    uint8_t *p = t_pkt(T_JOIN_ACK);
+    p[12] = id; memcpy(p + 16, info, MP_LDN_INFO_SIZE); t_dir(p + 16 + MP_LDN_INFO_SIZE + MP_LDN_CONFIG_SIZE);
+    t_send(s, port, 16 + MP_LDN_INFO_SIZE + MP_LDN_CONFIG_SIZE + T_DIR);
+}
+static void test_strangers(void) {
+    uint8_t info[MP_LDN_INFO_SIZE], cfg[MP_LDN_CONFIG_SIZE], sec[MP_LDN_SEC_SIZE], user[MP_LDN_USER_SIZE];
+    uint16_t port = (uint16_t)(44000 + getpid() % 1000), from = 0;
+    int peer = t_sock(), stranger = t_sock();
+    build_host_network(info, cfg, sec, user);
+    wr_le16(sec, 0);
+
+    /* we host: a player joins from `peer` */
+    mp_set_ldn_notify(on_ldn_notify);
+    mp_test_configure_lan(port, NULL, 0);
+    mp_init();
+    assert(mp_host_start(info, cfg, sec, user));
+    t_pkt(T_JOIN_REQ); t_send(peer, port, 12 + MP_LDN_USER_SIZE + MP_LDN_SEC_SIZE);
+    assert(t_wait(peer, T_JOIN_ACK, 10, NULL, NULL) && mp_node_count() == 2);
+    t_pkt(T_PING); t_send(peer, port, 20);
+    assert(t_wait(peer, T_PONG, 10, NULL, NULL));
+    t_leave(stranger, port, 1);                            /* a stranger removes nobody and gets no PONG */
+    t_pkt(T_PING); t_send(stranger, port, 20);
+    assert(!t_wait(stranger, T_PONG, 1, NULL, NULL) && mp_node_count() == 2);
+    mp_host_stop(MP_DISC_DESTROYED_BY_USER);
+    assert(t_wait(peer, T_LEAVE, 10, NULL, NULL));
+    t_pkt(T_PING); t_send(peer, port, 20);                 /* had that LEAVE been lost, the player's timeout has to work */
+    assert(!t_wait(peer, T_PONG, 1, NULL, NULL));
+    mp_shutdown();
+
+    /* we join: `peer` is the host, in a process of its own as mp_scan and mp_connect wait for it */
+    int go[2];
+    assert(pipe(go) == 0);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        char c;
+        close(go[1]);
+        assert(t_wait(peer, T_SCAN_REQ, 20, &from, NULL));
+        memcpy(t_pkt(T_SCAN_RSP) + 12, info, sizeof info); t_send(peer, from, 12 + sizeof info);
+        assert(t_wait(peer, T_JOIN_REQ, 20, &from, NULL));
+        t_ack(stranger, from, 3, info);                    /* not the host asked */
+        usleep(100000);
+        t_ack(peer, from, 0, info);                        /* the host's own id: no join */
+        assert(read(go[0], &c, 1) == 1);
+        assert(t_wait(peer, T_JOIN_REQ, 20, &from, NULL));
+        t_ack(peer, from, 2, info);
+        assert(read(go[0], &c, 1) == 1);
+        t_leave(stranger, from, 0);
+        uint8_t *p = t_pkt(T_NETINFO); p[8 + 0x67] = 7; t_dir(p + 8 + MP_LDN_INFO_SIZE); t_send(stranger, from, 8 + MP_LDN_INFO_SIZE + T_DIR);
+        usleep(100000);
+        p = t_pkt(T_NETINFO); memcpy(p + 8, info, sizeof info); p[8 + 0x67] = 3; t_dir(p + 8 + MP_LDN_INFO_SIZE); t_send(peer, from, 8 + MP_LDN_INFO_SIZE + T_DIR);
+        uint8_t nid = 0;
+        assert(t_wait(peer, T_LEAVE, 20, NULL, &nid) && nid == 2);
+        _exit(0);
+    }
+    close(go[0]);
+    uint8_t found[MP_LDN_INFO_SIZE];
+    uint32_t ip = 0;
+    mp_test_configure_lan(port, "127.0.0.1", t_port(peer));
+    mp_init();
+    assert(mp_scan(found, 1, NULL, 0) == 1);
+    assert(!mp_connect(found, sec, user, NULL, NULL, &ip) && !mp_node_count());
+    assert(write(go[1], "", 1) == 1);
+    assert(mp_connect(found, sec, user, NULL, NULL, &ip) && ip == MP_LDN_NODE_IP(2) && !mp_is_host());
+    int before = __atomic_load_n(&g_notify_count, __ATOMIC_SEQ_CST);
+    assert(write(go[1], "", 1) == 1);
+    for (int t = 0; t < 300 && __atomic_load_n(&g_notify_count, __ATOMIC_SEQ_CST) == before; t++) usleep(10000);
+    assert(mp_node_count() == 3 && g_last_state == 5);     /* the host's own news, none of the stranger's */
+
+    /* Multiplayer: Off in PC Settings, in the room */
+    setenv("AG_MULTIPLAYER", "off", 1);
+    mp_apply_options();
+    assert(mp_active_mode() == MP_MODE_OFF && !mp_node_count() && g_last_state == 4);
+    unsetenv("AG_MULTIPLAYER");
+    int st = 0;
+    assert(waitpid(child, &st, 0) == child && WIFEXITED(st) && WEXITSTATUS(st) == 0);      /* it was told */
+    mp_shutdown();
+    close(go[1]); close(peer); close(stranger);
+    printf("  mp_net_test: strangers, bad node ids, PING outside a room, mode change in a room ok\n");
 }
 #endif
 
@@ -525,6 +648,7 @@ int main(void) {
     test_pia_aes128_and_sha1();
 #ifndef _WIN32
     test_two_process_lan_session();
+    test_strangers();
 #endif
     printf("mp_net_test: all checks passed\n");
     return 0;

@@ -36,7 +36,9 @@ __declspec(dllexport) volatile int game_cutscene_fps;
 
 /* The ticks a second display.c releases the game at now: frame_rate, or frame generation's cap from 60 up to it (0 = not
  * yet). A frame clock hook that gives a fixed-step scene an even step takes the rate from here, not from AG_PACE_RATE:
- *     rate > 60 && game_pace_hz >= 60 && game_pace_hz < rate ? game_pace_hz : rate */
+ *     rate > 60 && game_pace_hz >= 60 && game_pace_hz < rate ? game_pace_hz : rate
+ * frame_rate is 30 .. 960 (RECOMPS_TARGET_FPS): below 60 as above it the hook makes the step the real time a frame took, else
+ * a game that steps 1/60 s a frame runs slow at 40. */
 __declspec(dllexport) volatile int game_pace_hz;
 
 /* Model detail (model_lod = game | highest) and Effects (effects = game | reduced): 0 = not read yet, 1 the game's own,

@@ -1313,8 +1313,10 @@ static int applet_btn(int vk, int btn) {    /* any player. B, not Escape: that i
 /* With two or more pads the panel is the console's "press L + R on the controller": the pads that do become players
  * 1.. in the order of the presses (nnpad_pick), so the player decides who is player 1 and not the order in which the
  * system (or Steam) listed the pads. It closes once playerCountMax (the argument's second byte; 1 with enableSingleMode,
- * its sixth) or every pad has joined, or on A. With one pad or none it only waits for enough of them, as before. */
+ * its sixth) or every pad has joined, or on A: with nobody joined that keeps the players as they are, for one at the keyboard
+ * with pads plugged in. With one pad or none it only waits for enough of them, as before. */
 static void hid_ShowControllerSupport(Ctx *c) {
+    extern volatile LONG g_display_close;                  /* display.c: the window is being closed, the game must run to exit */
     int need = (int8_t)rd32(A0), max = (int8_t)(rd32(A0) >> 8), have = 0, shown = 0, back = 0, pick = 0;
     int can_pick = sdl_on() && !g_pad_test && !scripted_run(), heldb = applet_btn('X', BTN_B), helda = applet_btn('Z', BTN_A);
     if (rd32(A0 + 4) >> 8 & 0xff) max = 1;
@@ -1335,11 +1337,11 @@ static void hid_ShowControllerSupport(Ctx *c) {
             for (int i = 0; i < n; i++) snprintf(row[i], sizeof row[i], "Player %d: %s", i + 1, i < in ? names[i] : "press L + R on the controller");
         } else snprintf(row[0], sizeof row[0], "%d of %d connected", have, need);
         for (int i = 0; i < n; i++) rows[i] = row[i];
-        pcmenu_debug_list(pick ? "Controllers" : "Connect controllers", rows, n, -1, pick ? "L + R: join    A: done    B: back" : "B: back");
+        pcmenu_debug_list(pick ? "Controllers" : "Connect controllers", rows, n, -1, !pick ? "B: back" : have >= need ? "L + R: join    A: done    B: back" : "L + R: join    B: back");
         shown = 1;
         int b = applet_btn('X', BTN_B), a = applet_btn('Z', BTN_A);
-        if (b && !heldb) { back = 1; break; }              /* a new press: the one that opened the applet does not count */
-        if (in && have >= need && (in >= max || in >= pads || (a && !helda))) break;
+        if ((b && !heldb) || g_display_close) { back = 1; break; }              /* a new press: the one that opened the applet does not count */
+        if (have >= need && ((in && (in >= max || in >= pads)) || (pick && a && !helda))) break;
         heldb = b; helda = a;
         Sleep(30);
     }

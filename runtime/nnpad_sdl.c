@@ -564,6 +564,7 @@ static void cfg_parse(Cfg *c, char *text) {
         else if (sect == 1 && !_stricmp(key, "swap_confirm")) c->menu_swap = !_stricmp(val, "on");
         else if (sect == 1 && !_stricmp(key, "mash_assist")) c->mash_assist = parse_bool(val);
         else if (sect == 1 && !_stricmp(key, "xbox_buttons")) c->xbox_coloured = !_stricmp(val, "coloured");
+        else if (sect == 1 && !_stricmp(key, "ignore")) { if (c->nignore < 16) snprintf(c->ignore[c->nignore++], sizeof c->ignore[0], "%s", val); }
         else if (sect == 1) {
             for (int i = 0; i < KB_N; i++) if (!_stricmp(key, g_kbn[i])) say("nn::pad: [general] \"%s = %s\" belongs under [keyboard], ignored\n", key, val);
             cfg_set(c, &c->def, 0, key, val);
@@ -639,16 +640,19 @@ static void cfg_ensure_keyboard_section(const char *path) {      /* a partial fi
     char *text = read_file(path, &len);
     if (!text) return;
     if (!has_section(text, "keyboard")) {
-        const char *sec = strstr(g_default_ini, has_section(text, "players") ? "[keyboard]" : "[players]");
-        if (sec) {
-            FILE *f = fopen(path, "ab");
-            if (f) {
-                if (len && text[len - 1] != '\n') fwrite("\r\n", 1, 2, f);
-                fwrite("\r\n", 1, 2, f);
-                fwrite(sec, 1, strlen(sec), f);
-                fclose(f);
-                say("nn::pad: added missing [keyboard] defaults to %s\n", path);
+        FILE *f = fopen(path, "ab");
+        if (f) {
+            static const char *const k_sec[3] = {"players", "keyboard", "controller"};
+            if (len && text[len - 1] != '\n') fwrite("\r\n", 1, 2, f);
+            for (int k = 0; k < 3; k++) {     /* only the missing sections: a second [players] or [controller], read last, would undo the user's */
+                char head[24];
+                if (has_section(text, k_sec[k])) continue;
+                snprintf(head, sizeof head, "\r\n[%s]\r\n", k_sec[k]);
+                const char *sec = strstr(g_default_ini, head), *end = strstr(sec + 2, "\r\n[");
+                fwrite(sec, 1, end ? (size_t)(end - sec) : strlen(sec), f);
             }
+            fclose(f);
+            say("nn::pad: added missing [keyboard] defaults to %s\n", path);
         }
     }
     free(text);
@@ -2902,6 +2906,18 @@ int nnpad_selftest(const NnHidHooks *h) {
             size_t n2 = 0; char *t2 = read_file(p2, &n2);
             check(t2 && strstr(t2, "button_prompts = keyboard") && strstr(t2, "[keyboard]") && strstr(t2, "ZR = LSHIFT"),
                   "partial controllers.ini (launcher-created [general] only) keeps its setting and gets [keyboard] defaults appended");
+            free(t2);
+            /* the user's own [players] and [controller] are not added again: the last line read wins */
+            write_text(p2, "[general]\r\nignore = 03000000aa\r\nignore = 03000000bb\r\n[players]\r\nplayer2 = none\r\n[controller]\r\nL = ZL\r\nZL = L");
+            cfg_ensure_keyboard_section(p2);
+            static Cfg c2;
+            cfg_defaults(&c2);
+            if ((t2 = read_file(p2, &n2)) != NULL) cfg_parse(&c2, t2);
+            free(t2); t2 = read_file(p2, &n2);
+            check(t2 && has_section(t2, "keyboard") && !strstr(strstr(t2, "[controller]") + 1, "[controller]") && !strstr(strstr(t2, "[players]") + 1, "[players]") &&
+                  c2.pad_map[6] == 1 << 8 && c2.pad_map[8] == 1 << 6 && c2.pnone[1],
+                  "a file without [keyboard] keeps its own [players] and remapped [controller], each once");
+            check(c2.nignore == 2 && !strcmp(c2.ignore[0], "03000000aa") && !strcmp(c2.ignore[1], "03000000bb"), "[general] ignore = <GUID>: one device a line");
             free(t2); DeleteFileA(p2);
         }
         Sleep(1100);

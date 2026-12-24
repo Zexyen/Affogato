@@ -481,9 +481,9 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
                     why.trim_end_matches(": the runtime is built here"),
                     if t.windows() { "the release" } else { "the release, or install your distribution's C headers" },
                     if t.windows() {
-                        ". If the antivirus removed affogato-runtime.exe from prebuilt\\, restore it and allow the game folder first"
+                        format!(". If the antivirus removed {} from prebuilt\\, restore it and allow the game folder first", t.game_exe())
                     } else {
-                        ""
+                        String::new()
                     },
                     e
                 ),

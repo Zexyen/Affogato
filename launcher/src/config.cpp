@@ -304,6 +304,8 @@ std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir,
 		return mods;
 	}
 	argv.push_back(mods_dir);
+	if (const std::string nso = paths.repo + "/targets/exefs/main"; file_exists(nso))
+		argv.push_back(nso);   // without it no mod is known to switch without a rebuild (pchtxt.rs tree)
 	std::string out = run_capture(argv, paths.repo, &code);
 	if (code)
 	{
