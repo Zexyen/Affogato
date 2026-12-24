@@ -832,7 +832,7 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
     if (ls->n == ls->cap) { ls->cap = ls->cap ? ls->cap * 2 : 256; ls->d = realloc(ls->d, (size_t)ls->cap * sizeof *ls->d); }
     RtDraw *rd = &ls->d[ls->n];
     MvDraw *e = &rd->d;
-    e->gen = (uint32_t)R.ring_gen; e->p = p; e->nb = 0;
+    e->gen = g_draw_gen; e->p = p; e->nb = 0;
     const float *cm = H.cam.m;
     int cam_ok = kind == 1 && R.cam_seq && cm[28] == 0.0f && cm[29] == 0.0f && cm[30] < -0.5f && cm[31] == 0.0f;
     int32_t mq[12];
@@ -866,7 +866,7 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
     for (unsigned n = 1, ib = 0; n < 18; n++) {
         if (!(vs->cbufs >> n & 1)) continue;
         const BufRef *b = &bufs[ib++];
-        if (!b->zero && b->buf != R.ring) { H.left_out++; return; }
+        if (!b->zero && b->buf != R.ring_gpu) { H.left_out++; return; }
         e->b[e->nb].binding = n; e->b[e->nb].buf = b->zero ? R.zero : b->buf; e->b[e->nb].off = b->zero ? 0 : b->off; e->b[e->nb].range = b->zero ? 65536 : b->size; e->nb++;
         if (is_st && n != 3) {
             uint64_t bn = ((uint64_t)n << 32) | (b->zero ? 0u : (uint32_t)b->size);
@@ -956,7 +956,7 @@ static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType 
     if (!inst) inst = 1;
     count -= count % 3;
     uint64_t nv = (uint64_t)count * inst;
-    if (!count || (indexed && ib != R.ring && !ikept)) { H.left_out++; return; }
+    if (!count || (indexed && ib != R.ring_gpu && !ikept)) { H.left_out++; return; }
     if (((uint64_t)ls->verts + nv) * (RT_VF * 4) > (ls == &H.main ? H.geo.vb.size : 256ull << 20)) { H.over++; return; }
     if (ikept && ikept->busy < R.serial + 256) ikept->busy = R.serial + 256;
     RtDraw *rd = &ls->d[ls->n];
@@ -1019,7 +1019,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
         for (int i = 0; i < ls->n; i++) {
             if (filter == 1 && !ls->d[i].is_static) continue;
             if (filter == 2 && ls->d[i].is_static) continue;
-            if (ls->d[i].d.gen != (uint32_t)R.ring_gen) { H.stale++; cmd_begin(); return ~0u; }
+            if (ring_lost(ls->d[i].d.gen)) { H.stale++; cmd_begin(); return ~0u; }
         }
         if (!sel_n) { b_off[0] = b_off[1] = at0 / 3; b_cnt[0] = b_cnt[1] = 0; return 0; }
         int bp[2] = {0, bn[0]};
@@ -1050,7 +1050,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
         for (int i = 0; i < ls->n; i++) ord[i] = i;
     }
     cmd_begin();
-    if (ip) fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT, VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT);
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT, VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT);
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea.extent.width = ri.renderArea.extent.height = 1; ri.layerCount = 1;
     vkCmdBeginRendering(R.cmd, &ri);
@@ -1070,7 +1070,8 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
         VkWriteDescriptorSet wr[20]; VkDescriptorBufferInfo bi[20];
         int k;
         RtLight *l = ip ? NULL : ls->d[i].l;
-        if (e->gen != (uint32_t)R.ring_gen) { H.left_out++; continue; }
+        if (ring_lost(e->gen)) { H.left_out++; if (l) l->skip = 1; continue; }
+        ring_keep(e->gen);
         if (l) {
             if (l->skip) continue;
             if (l != xfb_l) {
@@ -1087,7 +1088,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
             bi[k].buffer = e->b[k].buf; bi[k].offset = e->b[k].off; bi[k].range = e->b[k].range;
             wr[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, NULL, e->b[k].binding, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[k], NULL};
         }
-        bi[k].buffer = R.ring; bi[k].offset = off[i]; bi[k].range = 80;
+        bi[k].buffer = R.ring_gpu; bi[k].offset = off[i]; bi[k].range = 80;
         wr[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, NULL, 60, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[k], NULL}; k++;
         if (e->p != bound) { vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, e->p); bound = e->p; }
         vkCmdSetVertexInputEXT(R.cmd, e->vnb, e->vbd, e->vna, e->vad);
@@ -1332,7 +1333,7 @@ static void rt_cast_flush(void) {
 static VkImageView g_rt_ta; static VkSampler g_rt_s1;
 static void rt_dispatch(int p, VkImageView dep, VkImageLayout dl, VkImageView gao, VkImageLayout gl, VkImageView gb, VkImageLayout gbl, VkImageView out, int ow, int oh, const float *k, uint32_t kn, const uint32_t *rect) {
     VkWriteDescriptorSet w[9];
-    VkDescriptorBufferInfo li = {H.lb_n ? R.ring : H.geo.vb.buf, H.lb_n ? H.lb_off : 0, H.lb_n ? 16 + (uint64_t)H.lb_n * RT_LF * 4 : 16};
+    VkDescriptorBufferInfo li = {H.lb_n ? R.ring_gpu : H.geo.vb.buf, H.lb_n ? H.lb_off : 0, H.lb_n ? 16 + (uint64_t)H.lb_n * RT_LF * 4 : 16};
     VkImageView ta = g_rt_ta ? g_rt_ta : H.img[RT_A].vt ? H.img[RT_A].all : out;
     VkDescriptorImageInfo ii[5] = {{H.smp, dep, dl}, {g_rt_s1 ? g_rt_s1 : H.smp, gao, gl}, {H.smp, ta, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, out, VK_IMAGE_LAYOUT_GENERAL}, {H.smp, gb, gbl}};
     VkDescriptorBufferInfo bi = {H.geo.vb.buf, 0, VK_WHOLE_SIZE}, ei = {H.em_buf.buf, 0, VK_WHOLE_SIZE};
