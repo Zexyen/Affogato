@@ -626,7 +626,6 @@ static void ldn_MakeBroadcastAddress(Ctx *c) { RET((uint32_t)A0 | ~(uint32_t)A1)
 int nnnet_ldn_selftest(void) {
     Ctx c; static uint8_t ev[0x40], net[0x20], sec[0x44], user[0x30], info[0x480]; uint32_t ip = 0, mask = 0; int32_t n = -1;
     memset(&c, 0, sizeof c);
-    #define P(x) ((uint64_t)(uintptr_t)(x))
     int ok = 1;
     ldn_Initialize(&c); ok &= (uint32_t)c.x[0] == 0; ldn_GetState(&c); ok &= c.x[0] == LDN_INIT;
     c.x[0] = P(ev); ldn_AttachStateChangeEvent(&c);
@@ -644,7 +643,6 @@ int nnnet_ldn_selftest(void) {
     ldn_Connect(&c); ok &= (uint32_t)c.x[0] == LDN_CONNECTION_FAILED;
     c.x[0] = LDN_ADDRESS; c.x[1] = LDN_MASK; ldn_MakeBroadcastAddress(&c); ok &= (uint32_t)c.x[0] == 0x7fffffffu;
     ldn_Finalize(&c); ldn_GetState(&c); ok &= c.x[0] == LDN_NONE;
-    #undef P
     printf("  ldn: wireless on, nobody nearby: host alone, scan finds nobody, back to None: %s\n", ok ? "ok" : "FAILED");
     return !ok;
 }
