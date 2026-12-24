@@ -74,7 +74,7 @@ enum {
 };
 enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLS, PG_GENERAL, PG_TABS, PG_KB = PG_TABS, PG_PAD, PG_ALL = -1 };      /* PG_TABS: how many are tabs; PG_ALL: on every tab */
 static const char *const k_tabs[PG_TABS] = {"Display", "Graphics", "Controls", "General"};
-#define ROW_VALUES 20                                      /* (the values end with a NULL) */
+#define ROW_VALUES 32                                      /* (the values end with a NULL) */
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
     int apply, optional;
@@ -117,12 +117,12 @@ static const Row k_rows[] = {
      {"docked", "handheld"}, {"Docked", "Handheld"}, PG_GRAPHICS},
     {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces direct lighting with ray-traced light, bounce GI and reflections; Hybrid adds RT occlusion, shadows, GI and reflections. Press F6 to cycle live. Applies at the next start.", "AG_RAY_TRACING", "off", A_RESTART, 0,
      {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}, PG_GRAPHICS},
-    {"upscaler", "Upscaling", "Experimental: FSR 3.1, DLSS or FSR 4. Native AA smooths jagged edges, shimmer and fading objects over frames. Quality to Ultra Performance draw the scene smaller and upscale it (above 900p). DLAA and DLSS (Windows and Linux) and FSR 4 (Windows) need their vendor's files beside affogato-launcher (Get DLSS and Get FSR 4 in the launcher's Upscaling settings download them), else FSR 3.1 runs. Applies when this panel closes.", "AG_UPSCALER", "off", A_SCALE, 0,
+    {"upscaler", "Upscaling", "Experimental: FSR 3.1, DLSS, FSR 4 or XeSS. Native AA smooths jagged edges, shimmer and fading objects over frames. Quality to Ultra Performance draw the scene smaller and upscale it (above 900p). DLAA and DLSS (Windows and Linux), FSR 4 and XeSS (Windows) need their vendor's files beside affogato-launcher (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings download them), else FSR 3.1 runs. Applies when this panel closes.", "AG_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
-      "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance"},
+      "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance"},
      {"Off", "FSR 3 Native AA", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance", "FSR 3 Ultra Performance", "DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "DLSS Ultra Performance",
-      "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance"}, PG_GRAPHICS},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
-    {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 3, DLSS or FSR 4 alike). Needs Upscaling on. High values can show bright outlines and more noise.", "AG_SHARPNESS", "0", A_LIVE, 0,
+      "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance", "XeSS Native AA", "XeSS Quality", "XeSS Balanced", "XeSS Performance", "XeSS Ultra Performance"}, PG_GRAPHICS},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
+    {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 3, DLSS, FSR 4 or XeSS alike). Needs Upscaling on. High values can show bright outlines and more noise.", "AG_SHARPNESS", "0", A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
     {"frame_generation", "Frame generation", "Experimental, Windows. A generated picture between every two frames: twice the frame rate on screen, about half a frame more delay. Needs Upscaling on, a 120 Hz display (or vsync off) and the vendor's files beside affogato-launcher.exe (Get FSR 4 or Get DLSS in the launcher's Upscaling settings).", "AG_FRAMEGEN", "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fg.c) */

@@ -80,10 +80,10 @@ Mostly for developers; `--repo <folder>` names the checkout (default: the curren
 - `mods-tree <mods folder> [<main NSO>] [--ini=<mods.ini>]` (the launcher's Mods window),
   `mods-apply <mods folder> <main NSO> <in.elf> <out.elf> [--ini=<mods.ini>]`.
 - `sha256 <file>` (the launcher's updater).
-- `runtimes --accept-licenses <nvidia,amd>`: the vendors' upscaler files (`src/runtimes.rs`), downloaded once the player
-  accepted that vendor's licence: NVIDIA DLSS (Windows and Linux) and AMD FSR 4 (Windows), each from the vendor's GitHub
-  at one pinned commit, checked against its SHA-256 and put beside `affogato-launcher(.exe)`. The launcher's Get DLSS / Get FSR 4
-  run it, and `setup --accept-licenses` does the same before the build. A file already there
+- `runtimes --accept-licenses <nvidia,amd,intel>`: the vendors' upscaler files (`src/runtimes.rs`), downloaded once the
+  player accepted that vendor's licence: NVIDIA DLSS (Windows and Linux), AMD FSR 4 and Intel XeSS (Windows), each from the
+  vendor's GitHub at one pinned commit, checked against its SHA-256 and put beside `affogato-launcher(.exe)`. The launcher's Get
+  DLSS / Get FSR 4 / Get XeSS run it, and `setup --accept-licenses` does the same before the build. A file already there
   with the pinned SHA-256 is kept; a vendor whose files are there in another version (the player's own) is left alone.
 - `textures [--romfs <dir>] [--out <dir>]`: converts the game's ASTC textures to BC7 once, with the runtime's own decoder
   and encoder, into an LZ4 texture pack (default `build/cache/bc7`; `bc7_textures` in `config/graphics.ini`). On a GPU

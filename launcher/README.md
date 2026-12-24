@@ -78,7 +78,7 @@ runtime itself.
   `build/` and `targets/`. Nothing is copied in from `config/` or `build/userdata`.
 - **Building with no window.** `affogato-launcher --prepare <agbuild setup's arguments>` is the Build screen's build for
   RecompLauncher (`recomplauncher.json`): it prints `progress <0..1> <what>` lines, stops at SIGTERM and resumes at the
-  next run, ends with the reason and a non-zero code when a step fails, and says so when the DLSS / FSR 4 files that were
+  next run, ends with the reason and a non-zero code when a step fails, and says so when the DLSS / FSR 4 / XeSS files that were
   ticked did not download.
 - **Updates.** A release build (`AG_VERSION` `vX.Y.Z`) asks GitHub for the latest release at start (when `UPDATE_REPO` is set) and, if it is
   newer, offers "Update to vX.Y.Z" on the title menu. That downloads this platform's archive with the system's `curl`,
