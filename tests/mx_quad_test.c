@@ -59,6 +59,34 @@ int main(void) {
         if (!ok2 && s) puts(s);
         ok = ok && ok2;
     }
+    {   /* [Witch Time #161] mx_quadtest bit 4 (AMD's frozen Polaris / Vega driver): the short stage above runs in order too */
+        mx_quadtest_set(4);
+        char *s = translate(1, code, sizeof code);
+        int ok3 = s && !strstr(s, "subgroupAny") && !strstr(s, "switch (pc)") && strstr(s, "mq_r1 = mx_quad3(r1);");
+        if (!ok3 && s) puts(s);
+        mx_quadtest_set(0);
+        ok = ok && ok3;
+    }
+    {   /* [Hotel Luigi #94] SHFL.XOR + raw gl_FragCoord.x -> F2I (TemporalAAResolve outer +/-1 texel parity) gets
+         * quad-parity mx_fcx; SHFL.XOR where gl_FragCoord.x is multiplied first (G-buffer UV) keeps gl_FragCoord.x * mx_fcs */
+        MxIn in; MxOut out[2];
+        for (int k = 0; k < 2; k++) {
+            w[1] = 0xe000000000000000ull | 7ull << 16 | 1 | 255ull << 8 | 0x1cull << 30;                                 /* IPA R1, pixel x */
+            w[2] = k == 0
+                ? (0x5cb0000000000000ull | 7ull << 16 | 1 | 2ull << 8 | 2ull << 10 | 1ull << 12 | 1ull << 20 | 3ull << 39) /* F2I.S32.F32.TRUNC R1, R1 */
+                : (0x5c68000000000000ull | 7ull << 16 | 1 | 1ull << 8 | 2ull << 20);                                      /* FMUL R1, R1, R2 */
+            w[3] = 0xef10000000000000ull | 7ull << 16 | 3 | 2ull << 8 | 1ull << 20 | 3ull << 28 | 3ull << 30 | 0x1c03ull << 34; /* SHFL.BFLY R3, R2, 1, 0x1c03 */
+            memcpy(code + 0x50, w, sizeof w);
+            memset(&in, 0, sizeof in); memset(&out[k], 0, sizeof out[k]);
+            in.stage = 1; in.code = code; in.code_len = sizeof code; in.target = 1; in.screen_scale = 1;
+            mx_translate(&in, &out[k]);
+        }
+        int ok4 = out[0].glsl && out[1].glsl &&
+                  strstr(out[0].glsl, "float mx_fcx() { return 2.0 * floor(gl_FragCoord.x * mx_fcs * 0.5) + float(uint(gl_FragCoord.x) & 1u) + 0.5; }") &&
+                  strstr(out[1].glsl, "float mx_fcx() { return (gl_FragCoord.x * mx_fcs); }") && !strstr(out[1].glsl, "floor(gl_FragCoord");
+        if (!ok4) { if (out[0].glsl) puts(out[0].glsl); if (out[1].glsl) puts(out[1].glsl); }
+        ok = ok && ok4;
+    }
     printf("mx_quad_test: %s\n", ok ? "ok" : "FAILED");
     return !ok;
 }

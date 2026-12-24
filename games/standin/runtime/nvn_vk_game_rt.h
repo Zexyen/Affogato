@@ -16,6 +16,11 @@
 /* GLSL body of `vec3 rt_decode_normal(vec2 uv)` decoding a view-space unit normal from `gb`. */
 #define GAME_RT_DECODE_NORMAL_GLSL "return normalize(textureLod(gb, uv, 0.0).xyz * 2.0 - 1.0);"
 
+/* Optional: GLSL expression (of `vec2 uv`, reading `gb`) for a pixel's roughness, 0..1. Reflections then spread by it squared
+ * (AG_RT_REFL_SPREAD scales, 1.0) in place of one spread for every surface. Undefined here: the stand-in knows no packing.
+ * Example, a uint G-buffer with the roughness in its low byte: "float(textureLod(gb, uv, 0.0).r & 0xffu) / 255.0" */
+/* #define GAME_RT_ROUGHNESS_GLSL "..." */
+
 /* Vertex-stage output attribute carrying primary material UVs for XFB capture (-1 = none).
  * Example: 9 for games whose vertex stages emit primary UVs in out_attr9.xy. */
 #define GAME_RT_VS_UV_ATTR (-1)

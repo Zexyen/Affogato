@@ -5,6 +5,7 @@
 //! This is the stand-in: it accepts no dump and has no addresses. A project made from the template fills it in.
 
 use crate::lifter::Image;
+use std::path::{Path, PathBuf};
 
 /// the folder under games/
 pub const NAME: &str = "standin";
@@ -17,6 +18,8 @@ pub const EXPORTS: &[&str] = &[
     "game_fsr_w",
     "game_fsr_h",
     "game_fsr_phases",
+    "game_rs_sx",
+    "game_rs_sy",
     "game_mv_pairs",
     "game_cam_ring",
     "game_cam_seq",
@@ -49,6 +52,17 @@ pub fn is_game(_img: &[u8]) -> bool {
 
 /// game functions whose direct calls (BL) go to a host function instead: (address, name) calls h_<name>(Ctx *c)
 pub const HOST_OVERRIDES: &[(i64, &str)] = &[];
+
+/// `agbuild textures`: the pieces of the RomFS to look for BNTX textures in: file, offset, size. The stand-in takes every
+/// file as it is; a game that keeps them in archives lists the archives' members, so that one piece fits into memory
+pub fn texture_pieces(romfs: &Path) -> Result<Vec<(PathBuf, u64, usize)>, String> {
+    crate::textures::romfs_files(romfs)
+}
+
+/// one piece of texture_pieces as read, unpacked when the game compresses it
+pub fn texture_unpack(raw: Vec<u8>) -> Vec<u8> {
+    raw
+}
 
 /// instruction patches of main, checked against the words the binary has (im.patches), and its frame counters
 pub fn patches(im: &mut Image) -> Result<(), String> {

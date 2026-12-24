@@ -250,6 +250,7 @@ static void rc_SetScissor(VkCommandBuffer c, uint32_t first, uint32_t n, const V
 #define vkCmdSetCheckpointNV_(...) (rc_flush(), vkCmdSetCheckpointNV_(__VA_ARGS__))
 #define vkCmdSetColorBlendEnableEXT(...) (rc_flush(), vkCmdSetColorBlendEnableEXT(__VA_ARGS__))
 #define vkCmdSetColorBlendEquationEXT(...) (rc_flush(), vkCmdSetColorBlendEquationEXT(__VA_ARGS__))
+#define vkCmdSetColorBlendAdvancedEXT(...) (rc_flush(), vkCmdSetColorBlendAdvancedEXT(__VA_ARGS__))
 #define vkCmdSetColorWriteMaskEXT(...) (rc_flush(), vkCmdSetColorWriteMaskEXT(__VA_ARGS__))
 #define vkCmdSetDepthBias(...) (rc_flush(), vkCmdSetDepthBias(__VA_ARGS__))
 #define vkCmdSetDepthBounds(...) (rc_flush(), vkCmdSetDepthBounds(__VA_ARGS__))

@@ -56,7 +56,7 @@ Tex *nvn_front_tex_first(void);            /* the newest texture record; ->all_n
 typedef struct { Tex *tex; View view; } TexPoolEnt;
 typedef struct { int count; TexPoolEnt *e; uint64_t mempool, offset; } TexPool;
 typedef struct { int count; SamplerParams *e; uint8_t *used; uint64_t mempool, offset; } SamplerPool;
-typedef struct { char *text; int len, state, nbuf; GLuint gl; uint8_t map[16]; uint32_t storage, storage_w, glsl_ssbo_w, local[3], smem_bytes, lmem_bytes, glsl_images, glsl_images_w, glsl_images_r; uint16_t glsl_img_key[8], glsl_img_fmt[8]; const uint8_t *code; int code_len, dumped, glsl_state, glsl_alpha; GLuint glsl; uint32_t glsl_cbufs, glsl_ssbos, glsl_dep, glsl_tex, glsl_key[4], ctl[8], tess[4], rs_flips, code_fnv; const uint8_t *fx_code; int fx, nograin, rtsh, rt_gen; uint32_t hdr; void *vk; } Stage;   /* state: 0 none, 1 text ready, 2 compiled, 3 rejected, 4 machine code only; vk: the Vulkan back end's last variant of this stage; rs_flips, fx_code, fx, nograin, hdr, rtsh, rt_gen: vstage_get, stage_fx, nvn_vk_rt.c; code_fnv: stage_fnv (nvn_vk_draw.c) */
+typedef struct { char *text; int len, state, nbuf; GLuint gl; uint8_t map[16]; uint32_t storage, storage_w, glsl_ssbo_w, local[3], smem_bytes, lmem_bytes, glsl_images, glsl_images_w, glsl_images_r; uint16_t glsl_img_key[8], glsl_img_fmt[8]; const uint8_t *code; int code_len, dumped, glsl_state, glsl_alpha; GLuint glsl; uint32_t glsl_cbufs, glsl_ssbos, glsl_dep, glsl_tex, glsl_key[4], ctl[8], tess[4], rs_flips, code_fnv; const uint8_t *fx_code; int fx, nograin, rtsh, rt_gen; uint32_t hdr, iout; void *vk; } Stage;   /* state: 0 none, 1 text ready, 2 compiled, 3 rejected, 4 machine code only; vk: the Vulkan back end's last variant of this stage; rs_flips, fx_code, fx, nograin, hdr, iout, rtsh, rt_gen: vstage_get, stage_fx, nvn_vk_rt.c; code_fnv: stage_fnv (nvn_vk_draw.c) */
 typedef struct { Stage st[6]; int serial, sample_shading, label_dirty; volatile LONG dead; uint64_t guest; } Prog;
 typedef struct { uint8_t op, nargs; uint16_t next_scan; uint32_t size; uint64_t a[]; } Cmd; /* args, then optional blob; next_scan in 8-byte units */
 _Static_assert(sizeof(Cmd) == 8, "command arguments must be aligned");
@@ -92,6 +92,7 @@ typedef struct { Window *win; int index; int shot_fight; } PresentJob;      /* s
 typedef struct { SyncObj *o; int flags; uint64_t timeout; int result; } SyncJob;
 typedef struct { Tex *tex; View view; int has_view; int region[6]; const void *data; int64_t row_stride; } WriteJob;
 typedef struct { Tex *tex; View view; int has_view, to_pool; int region[6]; void *out; int64_t row_stride, image_stride; } ReadJob;      /* to_pool: nvnTextureInvalidateTexels */
+typedef struct { uint64_t addr, size; } InvalJob;
 
 /* Seam step S2: what a render back end is. Every member runs on the render thread with the argument the entry point
  * built (the type is named beside it); the entry points call rb_run / rb_post (g_rb-><member>, argument). A member a
@@ -109,6 +110,7 @@ typedef struct RBackend {
     void (*finish)(void *);
     void (*write_texels)(void *);           /* WriteJob (nvn_gl.c) */
     void (*read_texels)(void *);            /* ReadJob (nvn_gl.c) */
+    void (*invalidate_range)(void *);       /* InvalJob (nvn_stub.c / nvn_vk_draw.c) */
     void (*housekeeping)(void *);           /* deferred deletion of what finalized objects held */
     void (*reset_status)(void *);           /* int * */
     void (*sample_grid)(void *);            /* int[2] */
@@ -136,12 +138,16 @@ int nvn_front_tex_levels(const Tex *t);                                     /* l
 int nvn_front_tex_changed(Tex *t, uint32_t gen);
 int nvn_front_tex_cluster_hit(uint64_t addr, uint64_t size);
 /* Calls put() once per (level, layer) with tightly packed texels de-swizzled from the texture's memory; decode != 0 turns
- * every level into RGBA8 with tex_decode_rgba8 (rgba8 = 1 in the call); decode == 2 into BC3 blocks after that (tex_encode_bc3,
- * rgba8 = 0); decode == 3 into BC7 blocks from the pack (tex_pack.c), by tex_encode_bc7 where the pack lacks those bytes. Returns 0 when the memory is not readable. */
+ * every level into RGBA8 with tex_decode_rgba8 (rgba8 = 1 in the call); decode == 2 into BC3 blocks (tex_encode_bc3);
+ * decode == 3 into BC7 blocks (from the pack or live tex_encode_bc7); decode == 4 / 5 / 6 into BC1 / BC3 / RGBA8 from the
+ * texture pack. Returns 0 when the memory is not readable. */
 typedef void nvn_front_put_fn(Tex *t, int level, int layer, int w, int h, int d, const void *data, size_t size, int rgba8, int64_t row_stride);
 int nvn_front_tex_read(Tex *t, int decode, nvn_front_put_fn *put);
-int nvn_front_tex_prep(Tex *t, size_t *bytes);                               /* #45: starts the decode of an ASTC texture; 1 = done (*bytes of RGBA8/BC3/BC7), 0 = not yet, -1 = not this way */
-int nvn_front_tex_bc7(Tex *t);                                               /* #54, #215: 3 = BC7 from the pack, 1 = lossless RGBA8 (pack miss while pack is on), 0 = BC3 */
+int nvn_front_tex_prep(Tex *t, size_t *bytes, int pack_only);                /* #45: starts the decode or pack read of an ASTC texture; 1 = done (*bytes of RGBA8/BC), 0 = not yet, -1 = not this way */
+void nvn_front_tex_set_live_bc7(int on);                                     /* ASTC decoded here becomes BC7, not BC3 */
+int nvn_front_tex_pack_on(void);                                             /* #54: 1 = a texture pack is loaded */
+int nvn_front_tex_bc7(Tex *t);                                               /* #54, #215: 4/5/6 = BC1/BC3/RGBA8 from the pack, 3 = BC7 (pack or made here), 1 = lossless RGBA8 (pack miss while pack is on), 0 = BC3 */
+int nvn_front_tex_pack_override(Tex *t);                                     /* a GPU with ASTC: 4/5/6 on such a pack hit, else 0 (its own ASTC) */
 void nvn_front_tex_prep_drop(Tex *t);
 void nvn_front_tex_prep_report(void);
 /* Texture pool / sampler pool lookup of an NVN texture handle: returns bit 0 = live texture (*t, *v), bit 1 = sampler (*p). */

@@ -39,6 +39,7 @@ typedef struct {
     uint32_t cdata_size;
     uint32_t int_attrs, sint_attrs;  /* vertex: generic inputs with an integer format (and which of them are signed) */
     uint32_t int_tex, sint_tex;      /* texture units holding integer formats (and which are signed) */
+    uint32_t int_out, sint_out;      /* fragment: colour targets with an integer format (and which are signed): their outputs are the registers' bits */
     unsigned binding_base;           /* storage binding of constant buffer 0 */
     unsigned ssbo_base;              /* storage binding of the game's storage buffer 0 of this stage */
     int fragdebug;                   /* fragment: write magenta */
@@ -48,6 +49,7 @@ typedef struct {
     uint16_t image_format[8];        /* OpenGL internal format of the texture bound as image k, 0 = unknown (needed by typeless image loads) */
     int track_writes;                /* storage block "uint mx_wm" at binding wmask_binding gets bit k set when storage buffer k is written */
     unsigned wmask_binding;
+    int no_wave;                     /* [Witch Time #251] compute: the write mask is flushed per lane (no subgroupOr / subgroupElect): the GPU has no basic + arithmetic subgroup ops in compute stages */
     /* V1 (plan\phases\V1_vulkan.md, section 4). target 0 = OpenGL text exactly as before. target 1 = Vulkan GLSL (for glslang):
      * "#version 460", every block and image with "set = 0" (buffers: the binding numbers above) or "set = 1" (images, textures);
      * texture unit u is a named sampler "uniform <type> mx_t<u>_<type>" at set 1, binding tex_base + u (a second sampler type on
@@ -57,6 +59,7 @@ typedef struct {
      * gl_PointSize is always the push constant's (the OpenGL path never enables program point size). */
     int target;
     int no_int64;                    /* Vulkan: the GPU has no shaderInt64: 64-bit integer ops in 32-bit halves */
+    int cb_ubo;                      /* Vulkan: the constant buffers are uniform blocks of uvec4 (std140), not storage blocks of uint: an Adreno reads those far faster in a vertex stage */
     int no_fc;                       /* Vulkan: no SignedZeroInfNanPreserve execution mode (the driver does not offer it for 32-bit floats) */
     unsigned tex_base;
     /* vertex stage: generic outputs to declare (and leave at (0, 0, 0, 1)) although the code never writes them: the inputs
@@ -111,6 +114,12 @@ typedef struct {
 /* MxIn.force_out of a FRAGMENT stage (not used there otherwise): the variant for draws whose alpha test or alpha-to-coverage
  * can discard, translated without early fragment tests (nvn_vk_draw.c draw_prepare) */
 #define MX_FO_NO_EARLY 0x80000000u
+/* MxIn.force_out of a FRAGMENT stage: the variant for a draw with NVN's advanced blend OVERLAY on a GPU without
+ * VK_EXT_blend_operation_advanced (nvn_vk_draw.c OP_BLEND): frag0.rgb becomes 0.5 + a * (rgb - 0.5) for a 2 * src * dst blend */
+#define MX_FO_ADV_OVERLAY 0x40000000u
+int mx_quadtest(void);                /* [Hotel Luigi #131] the fragment SHFL emulation's variant (mx_translate.c) */
+void mx_quadtest_set(int bits);
+int mx_invariant(void);               /* AG_VK_INVARIANT: gl_Position is invariant (default 1; 0 = off, 2 = also precise) */
 
 /* Returns 1 on success. out->glsl must be freed by the caller. */
 int mx_translate(const MxIn *in, MxOut *out);

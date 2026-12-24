@@ -22,6 +22,7 @@ mod smoke;
 mod switch;
 mod tables;
 mod target;
+mod textures;
 mod util;
 
 use std::io::{BufRead, Write};
@@ -216,6 +217,7 @@ fn main() {
             }
         }
         Some("runtimes") => std::process::exit(runtimes::main(&repo_root(&args), &args[1..])),
+        Some("textures") => textures::main(&args[1..], &repo_root(&args)).unwrap_or_else(|e| die(e)),
         Some("sha256") if args.len() == 2 => {
             // the launcher's updater checks a downloaded release with it
             println!("{}", util::sha256_file(Path::new(&args[1])).unwrap_or_else(|e| die(format!("{}: {}", args[1], e))));

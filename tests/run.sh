@@ -43,6 +43,8 @@ fi
 run='"$B" && "$B" old' t mx_loop_guard runtime/mx_translate.c
 t mx_prev runtime/mx_translate.c
 t mx_quad runtime/mx_translate.c
+t mx_nan runtime/mx_translate.c -ldl -lm
+t tex_layout runtime/tex_decode.c -lm
 t bc7_encode runtime/tex_decode.c -lm
 t bc3_encode runtime/tex_decode.c -lm
 run='cd "$D" && "$B"' t tex_pack runtime/tex_pack.c

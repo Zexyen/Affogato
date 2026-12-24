@@ -200,8 +200,8 @@ std::string minutes(double s)
 	return b;
 }
 
-// converted textures (a BC7 pack of the game's ASTC textures, runtime/tex_pack.c): off until the game's build tool has a
-// `textures` command that makes the pack; the sizes below are the first game's and want measuring again
+// converted textures (a BC7 pack of the game's ASTC textures, runtime/tex_pack.c), made by `agbuild textures`: off until
+// games/<slug>/agbuild/mod.rs finds the game's textures; the sizes here and in the notes below want measuring then
 const bool TEXTURES = false;
 const double TEX_NEED = 19.5e9;
 double folder_bytes(const std::string& dir)
@@ -1034,9 +1034,9 @@ void App::refresh_build()
 		progress = runner.to_compile > 0 ? float(runner.compiled) / float(runner.to_compile) : 0;
 		percent = int(progress * 100 + .5f);
 		phase = "converting textures";
-		build_aside = "archive " + std::to_string(runner.compiled) + " of " + std::to_string(runner.to_compile) + " · " + minutes(now_seconds() - runner.started_at) + " so far";
-		build_line = stale ? "Converting textures. Stop it to rebuild; Settings goes on with it later."
-			: "Converting textures. Play stops it; Settings goes on with it later.";
+		build_aside = "file " + std::to_string(runner.compiled) + " of " + std::to_string(runner.to_compile) + " · " + minutes(now_seconds() - runner.started_at) + " so far";
+		build_line = stale ? "Converting textures. Stop it to rebuild; Settings starts it again later."
+			: "Converting textures. Play stops it; Settings starts it again later.";
 		log.clear();
 		for (size_t i = runner.lines.size() > 6 ? runner.lines.size() - 6 : 0; i < runner.lines.size(); i++)
 			log.push_back(runner.lines[i]);
@@ -1211,17 +1211,17 @@ void App::refresh_settings(int bumped)
 	const bool on = ini_get(paths.config + "/graphics.ini", "", "bc7_textures", "on") == "on";
 	char note[320];
 	if (complete && !on)
-		std::snprintf(note, sizeof note, "Turned off: %.1f GB kept in build/cache/bc7, and the game decodes textures as it comes to them. Turn them on for a sharper picture and less CPU work.", used / 1e9);
+		std::snprintf(note, sizeof note, "Turned off: %.1f GB kept in build/cache/bc7, and the game decodes textures as it comes to them. Turn them on for less CPU work and shorter stutters where an area starts.", used / 1e9);
 	else if (complete)
 		std::snprintf(note, sizeof note, "In use: %.1f GB in build/cache/bc7. On a hard disk they can freeze cutscenes: turn them off there. Remove them to get the space back.", used / 1e9);
 	else if (room + used < need)
 		std::snprintf(note, sizeof note, "Needs about %.0f GB free on this drive, and it has %.1f GB.", need / 1e9, room / 1e9);
 	else if (used > 0)
-		std::snprintf(note, sizeof note, "Stopped part way, %.1f GB so far of about 16 GB. Continue, or remove them.", used / 1e9);
+		std::snprintf(note, sizeof note, "Stopped part way, %.1f GB so far of about 16 GB. Convert starts again, or remove them.", used / 1e9);
 	else
-		std::snprintf(note, sizeof note, "Normally made after a build. Takes about 16 GB of disk (%.0f GB free), 16 minutes on 4 cores, roughly 33 on a Steam Deck. Less CPU work while playing, a sharper picture.", room / 1e9);
+		std::snprintf(note, sizeof note, "Normally made after a build. Takes about 16 GB of disk (%.0f GB free), 16 minutes on 4 cores, roughly 33 on a Steam Deck. Less CPU work while playing, shorter stutters where an area starts.", room / 1e9);
 	tex_note = TEXTURES ? note : "";
-	tex_action = !TEXTURES || !built || complete || room + used < need ? "" : used > 0 ? "CONTINUE" : "CONVERT";
+	tex_action = !TEXTURES || !built || complete || room + used < need ? "" : "CONVERT";
 	tex_remove = TEXTURES && used > 0;
 	tex_switch = !TEXTURES || !complete ? "" : on ? "Turn off" : "Turn on";
 	for (const char* v : {"tex_note", "tex_action", "tex_remove", "tex_switch"})
@@ -1551,7 +1551,7 @@ void App::tick()
 				if (const size_t at = l.find("agbuild: "); build_error.empty() && at != std::string::npos)
 					build_error = l.substr(at + 9);
 			if (build_error.empty())
-				build_error = !built_game ? "The texture conversion was stopped. Settings goes on with it."
+				build_error = !built_game ? "The texture conversion was stopped. Settings starts it again."
 					: runner.failed.empty() ? "The build was stopped." : "The " + runner.failed + " step failed; see build/logs.";
 		}
 		else if (built_game)
@@ -1611,7 +1611,7 @@ void App::play()
 		return;
 	}
 	if (runner.running() && !stale)
-	{                                            // the textures: optional, and Settings goes on with them; stopped, then tick() plays
+	{                                            // the textures: optional, and Settings starts them again; stopped, then tick() plays
 		play_after_stop = true;
 		runner.stop();
 		return;
