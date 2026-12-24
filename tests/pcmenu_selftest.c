@@ -1,17 +1,27 @@
 /* Self-test of the PC settings menu without the game: graphics.ini rewritten in place (gfx_option_set, gfx_ini_get) and the
  * panel drawn at two window sizes (pcmenu.c), the pictures written as BMP into the folder given (for a look).
- *   clang -D_GNU_SOURCE -D'__declspec(x)=' -Iruntime/posix -Iruntime -Iruntime/gen tests/pcmenu_selftest.c runtime/gfx_options.c \
+ *   clang -D_GNU_SOURCE -D'__declspec(x)=' -Iruntime/posix -Iruntime -Iruntime/gen -Igames/standin/runtime tests/pcmenu_selftest.c runtime/gfx_options.c \
  *         runtime/plat_posix.c -lm -o /tmp/pcmenu_selftest && /tmp/pcmenu_selftest /tmp/pcmenu_test */
+#define GAME_NATIVE_H_DOCKED 1080                          /* a game with every row (game_options.h) */
+#define GAME_NATIVE_H_HANDHELD 720
+#define GAME_HAS_MODEL_LOD 1
+#define GAME_HAS_EFFECTS 1
+#define GAME_HAS_MOUSE_SPIN 1
+#define GAME_HAS_MASH_ASSIST 1
+#define GAME_HAS_XBOX_COLOURED 1
+#define GAME_HAS_SURROUND 1
 #include "../runtime/pcmenu.c"
 #include <assert.h>
 #include <sys/stat.h>
 
 volatile LONG g_guest_frozen, g_display_close;
-volatile int game_cutscene_fps;
+volatile int game_cutscene_fps, game_model_lod, game_effects;
 static int g_vsync_applied, g_win_applied;
-void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int swap_ab) { (void)swap_ab; *b = 0; *lx = *ly = 0; }
+static volatile uint64_t g_btn; static volatile int g_mx = -1, g_my = -1, g_mdown;      /* what the menu's thread reads */
+void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int swap_ab) { (void)swap_ab; *b = g_btn; *lx = *ly = 0; }
 int nnhid_menu_key(int vk) { (void)vk; return 0; }
-int nvn_front_post_pcmenu(void) { return 1; }
+static int g_posts;
+int nvn_front_post_pcmenu(void) { g_posts++; return 1; }
 static int g_hdr_on;
 int nvn_vk_hdr_on(void) { return g_hdr_on; }
 void display_vsync_apply(void) { g_vsync_applied++; }
@@ -19,6 +29,8 @@ int display_window_apply(void) { g_win_applied++; return 1; }
 static int g_quits;
 void display_quit(void) { g_quits++; }
 void display_mouse_want(int on) { (void)on; }
+static volatile LONG g_wheel;
+int display_mouse_wheel_take(void) { return (int)InterlockedExchange(&g_wheel, 0); }
 int nnpad_mouse_cfg(float *s, int *i) { (void)s; (void)i; return 0; }
 static const char *g_prompts = "playstation";
 const char *nnpad_prompts_setting(void) { return g_prompts; }
@@ -37,8 +49,8 @@ static int g_scan_vk;
 static int row_of(const char *key) { for (int i = 0; i < NROW; i++) if (!strcmp(k_rows[i].key, key)) return i; return -1; }
 uint32_t nnhid_menu_pad(void) { return g_pad; }
 int nnhid_menu_scan_vk(void) { return g_scan_vk; }
-int display_mouse_pixels(int *x, int *y) { *x = *y = -1; return 0; }
-SHORT GetAsyncKeyState(int vk) { (void)vk; return 0; }
+int display_mouse_pixels(int *x, int *y) { *x = g_mx; *y = g_my; return g_mx >= 0; }
+SHORT GetAsyncKeyState(int vk) { return vk == VK_LBUTTON && g_mdown ? (SHORT)0x8000 : 0; }
 
 /* In-memory stubs for nnpad remapping APIs so pcmenu_selftest runs standalone without SDL */
 static int g_kb_stub[KB_N] = {
@@ -62,7 +74,24 @@ int nnpad_kb_bind_key(int idx, int vk, int clear_conflicts) {
     g_kb_stub[idx] = vk & 0xff;
     return 1;
 }
-int nnpad_kb_reset(void) { g_kb_stub[6] = 'R'; g_kb_stub[8] = 'Q' | (VK_XBUTTON1 << 8); g_mcam = "on"; g_minv = "off"; g_msens = "1.0"; return 1; }
+int nnpad_kb_bind_slot(int idx, int slot, int vk) {
+    int k[2] = {g_kb_stub[idx] & 0xff, g_kb_stub[idx] >> 8 & 0xff};
+    k[slot] = vk;
+    if (!k[0]) { k[0] = k[1]; k[1] = 0; }
+    g_kb_stub[idx] = k[0] | k[1] << 8;
+    return 1;
+}
+static int g_kb_default_now = 1;
+int nnpad_kb_is_default(void) { return g_kb_default_now; }
+#define SETTING(name, var, dflt) static const char *var = dflt; const char *nnpad_##name##_setting(void) { return var; } int nnpad_##name##_set(const char *v) { var = v; return 1; }
+SETTING(deadzone, g_dead, "0.12") SETTING(rumble, g_rstr, "1.00") SETTING(hd_rumble, g_hd, "on")
+SETTING(invert_camera_x, g_invx, "off") SETTING(invert_camera_y, g_invy, "off") SETTING(xbox_buttons, g_xbox, "plain")
+static int g_mash, g_spin = 1;
+int nnpad_mash_assist(void) { return g_mash; }
+int nnpad_mash_assist_set(const char *v) { g_mash = !strcmp(v, "on"); return 1; }
+int nnpad_mouse_spin(void) { return g_spin; }
+int nnpad_mouse_spin_set(const char *v) { g_spin = !strcmp(v, "on"); return 1; }
+int nnpad_kb_reset(void) { g_kb_stub[6] = 'R'; g_kb_stub[8] = 'Q' | (VK_XBUTTON1 << 8); g_mcam = "on"; g_minv = "off"; g_msens = "1.0"; g_spin = 1; return 1; }
 const char *nnpad_kb_key_name(int idx) { static char b[16]; snprintf(b, sizeof b, "KB%d", idx); return b; }
 const char *nnpad_pro_name(int btn) { static const char *const n[16] = {"A","B","X","Y","STICK_L","STICK_R","L","R","ZL","ZR","PLUS","MINUS","LEFT","UP","RIGHT","DOWN"}; return btn >= 0 && btn < 16 ? n[btn] : ""; }
 void nnpad_vk_label(int vk, char *out, size_t n) {
@@ -101,7 +130,7 @@ int nnpad_pad_bind(int b, int phys, int swap) {
 }
 int nnpad_pad_reset(void) { for (int i = 0; i < 16; i++) g_pad_stub[i] = (uint16_t)(1u << i); return 1; }
 
-static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[16384]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
+static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[65536]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
 static void spit(const char *path, const char *s) { FILE *f = fopen(path, "wb"); fputs(s, f); fclose(f); }
 static void save_bmp(const char *path, const uint8_t *px, int w, int h) {
     FILE *f = fopen(path, "wb");
@@ -124,6 +153,16 @@ static void panel(const char *dir, const char *name, int W, int H) {
     printf("panel %dx%d in a %dx%d window: %s\n", r[2], r[3], W, H, path);
     free(px);
 }
+
+static void to_row(int i) {                                /* the tab of a row, and the row */
+    AcquireSRWLockExclusive(&g_lock);
+    if (k_rows[i].page != PG_ALL && k_rows[i].page != g_page) page_switch(k_rows[i].page, i);
+    g_sel = i; ensure_visible(); g_ver++;
+    ReleaseSRWLockExclusive(&g_lock);
+    assert(row_on(i));
+}
+static void press(uint64_t b) { g_btn = b; Sleep(80); g_btn = 0; Sleep(80); }
+static void click_at(int x, int y) { g_mx = x; g_my = y; Sleep(60); g_mdown = 1; Sleep(60); g_mdown = 0; Sleep(60); g_mx = g_my = -1; Sleep(40); }
 
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : "/tmp";
@@ -216,14 +255,14 @@ int main(int argc, char **argv) {
     pcmenu_take_work(); change(rs, 1, 0); assert(row_restart(rs) && !(g_work & 4));      /* 1.6 -> 2.0: applies when the panel closes */
     change(rs, 1, 0); change(rs, 1, 0); change(rs, 1, 0); assert(g_cur[rs] == 10);      /* 3.0, the last: right stops there */
     change(rs, 1, 1); assert(g_cur[rs] == 0);              /* A goes round */
-    g_sel = rs; g_ver++;
+    to_row(rs);
     panel(dir, "pcmenu_1280x720", 1280, 720);
     panel(dir, "pcmenu_3840x2160", 3840, 2160);
-    g_sel = vsr; g_ver++;
+    to_row(vsr);
     panel(dir, "pcmenu_1920x1080", 1920, 1080);
     {   /* ray_tracing: Off / Path tracing / Hybrid, labeled Experimental, glyphs in embedded font subsets, requires restart */
         int rtr = row_of("ray_tracing");
-        assert(rtr >= 0 && row_count(rtr) == 3 && k_rows[rtr].apply == A_RESTART && k_rows[rtr].page == 0);
+        assert(rtr >= 0 && row_count(rtr) == 3 && k_rows[rtr].apply == A_RESTART && k_rows[rtr].page == PG_GRAPHICS);
         assert(strstr(k_rows[rtr].label, "Experimental") != NULL);
         for (const char *c = k_rows[rtr].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
         for (int k = 0; k < row_count(rtr); k++)
@@ -242,7 +281,7 @@ int main(int argc, char **argv) {
     }
     {   /* hud_upscale: off / 2x / 4x, applies live, glyphs in embedded font subsets */
         int hur = row_of("hud_upscale");
-        assert(hur >= 0 && row_count(hur) == 3 && k_rows[hur].apply == A_LIVE && k_rows[hur].page == 0);
+        assert(hur >= 0 && row_count(hur) == 3 && k_rows[hur].apply == A_LIVE && k_rows[hur].page == PG_GRAPHICS);
         for (const char *c = k_rows[hur].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
         for (int k = 0; k < row_count(hur); k++)
             for (const char *c = k_rows[hur].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
@@ -252,6 +291,26 @@ int main(int argc, char **argv) {
         change(hur, 1, 0); assert(gfx_options()->hud_upscale == 4 && !row_restart(hur) && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "4x"));
         assert(gfx_option_set("hud_upscale", "bogus") && gfx_options()->hud_upscale == 0);
         set_value(hur, 0); assert(gfx_options()->hud_upscale == 0 && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "off"));
+    }
+    {   /* the tabs: L / R go round, a click chooses one; every row is on a page; a page with more rows than fit scrolls, its bar takes a click and a drag */
+        for (int i = 0; i < NROW; i++) assert(k_rows[i].page >= PG_ALL && k_rows[i].page <= PG_PAD);
+        AcquireSRWLockExclusive(&g_lock); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        assert(g_page == PG_DISPLAY && g_sel == 0);
+        press(1 << 7); assert(g_page == PG_GRAPHICS && row_on(g_sel) && k_rows[g_sel].page == PG_GRAPHICS);
+        press(1 << 6); press(1 << 6); assert(g_page == PG_TABS - 1);
+        press(1 << 7); assert(g_page == PG_DISPLAY);
+        int r[4]; unsigned gen;
+        assert(pcmenu_panel_size(1280, 720, r, &gen));
+        click_at((g_tab_x[PG_CONTROLS][0] + g_tab_x[PG_CONTROLS][1]) / 2, (g_tab_y[0] + g_tab_y[1]) / 2); assert(g_page == PG_CONTROLS);
+        assert(g_tab_x[PG_TABS - 1][1] < 1280);
+        AcquireSRWLockExclusive(&g_lock); page_switch(PG_KB, -1); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        assert(pcmenu_panel_size(1280, 720, r, &gen) && g_sb_r[2] > 0);
+        int rowh = g_row_h, top = g_sb_r[1];
+        click_at(g_sb_r[0] + 4, g_sb_r[1] + g_sb_r[3] - 2); assert(k_rows[g_sel].apply == A_KB_RESET && g_scroll > 0);
+        g_mx = g_sb_r[0] + 4; g_my = g_sb_r[1] + g_sb_r[3] / 2; g_mdown = 1; Sleep(60); g_my = top + 1; Sleep(60); g_mdown = 0; Sleep(40); g_mx = g_my = -1; Sleep(40);
+        assert(!strcmp(k_rows[g_sel].key, "mouse_camera") && g_scroll == 0);
+        AcquireSRWLockExclusive(&g_lock); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        assert(pcmenu_panel_size(1280, 720, r, &gen) && g_row_h == rowh);      /* one row size on every page */
     }
     /* Quit to desktop (issues 212, 277): the first press asks, a move away forgets it, the second press quits; left / right do nothing */
     int quit = row_of("quit");
@@ -266,8 +325,21 @@ int main(int argc, char **argv) {
     /* Keyboard & Mouse and Controller Buttons remapping pages */
     {
         int kb_page = row_of("kb_controls"), pad_page = row_of("pad_controls");
-        assert(kb_page >= 0 && pad_page >= 0 && row_on(kb_page) && row_on(pad_page));
-        assert(activate(kb_page, 1) && g_page == 1);
+        assert(kb_page >= 0 && pad_page >= 0);
+        to_row(kb_page); assert(row_on(pad_page));
+        panel(dir, "pcmenu_controls_1280x720", 1280, 720);
+        assert(activate(kb_page, 1) && g_page == PG_KB && g_tab_sel == kb_page);
+        {   /* the pads' rows (controllers.ini); a value of the file that is none of the row's is shown, the next one that way chosen */
+            int dz = row_of("deadzone"), ix = row_of("invert_camera_x"), iy = row_of("invert_camera_y"), ru = row_of("rumble_strength"), hd = row_of("hd_rumble"), ma = row_of("mash_assist"), xb = row_of("xbox_buttons"), ms = row_of("mouse_spin");
+            assert(k_rows[dz].page == PG_CONTROLS && k_rows[ma].page == PG_CONTROLS && k_rows[ms].page == PG_KB);
+            assert(!strcmp(val_name(dz), "0.12")); change(dz, 1, 0); assert(!strcmp(g_dead, "0.15") && !strcmp(val_name(dz), "15 %"));
+            change(ix, 1, 0); change(iy, 1, 0); assert(!strcmp(g_invx, "on") && !strcmp(g_invy, "on"));
+            assert(!strcmp(val_name(ru), "100 %")); change(ru, 1, 0); assert(!strcmp(g_rstr, "1.00")); set_value(ru, 0); assert(!strcmp(g_rstr, "0.00") && !strcmp(val_name(ru), "Off"));
+            change(hd, -1, 0); assert(!strcmp(g_hd, "off")); change(xb, 1, 0); assert(!strcmp(g_xbox, "coloured"));
+            change(ma, 1, 0); assert(g_mash == 1 && !row_restart(ma)); change(ms, -1, 0); assert(!g_spin);
+            for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_PADKEY) assert(find_val(i, k_rows[i].dflt) >= 0 && !strcmp(k_pad_keys[pad_key(k_rows[i].key)].key, k_rows[i].key));
+            g_kb_default_now = 0; assert(!strcmp(val_name(kb_page), "Custom")); g_kb_default_now = 1; assert(!strcmp(val_name(kb_page), "Configure"));
+        }
         int kb_l = row_of("kb_l"), kb_zl = row_of("kb_zl"), kb_rst = row_of("kb_reset"), mcam = row_of("mouse_camera");
         assert(kb_l >= 0 && kb_zl >= 0 && kb_rst >= 0 && mcam >= 0);
         assert(g_cur[mcam] == 2); change(mcam, -1, 0); assert(!strcmp(g_mcam, "stick") && g_cur[mcam] == 1);      /* off, right stick, on (Witch Time #405) */
@@ -279,13 +351,28 @@ int main(int argc, char **argv) {
         g_cap = -1;
         assert(nnpad_kb_bind_key(k_rows[kb_l].slot, 'Q', 1) && !strcmp(val_name(kb_l), "Q") && !strcmp(val_name(kb_zl), "Mouse4"));
         assert(unbind_row(kb_l) && !strcmp(val_name(kb_l), "Unbound"));
+        {   /* right chooses the second key: bound and unbound alone; a click chooses the key under it; the wheel moves through the rows */
+            int slot = k_rows[kb_zl].slot;
+            to_row(kb_zl); g_kb_stub[slot] = 'Q';
+            press(1 << 14); assert(g_kb_col == 1 && !strcmp(val_name(kb_zl), "Q"));
+            press(1); assert(g_cap == kb_zl); Sleep(60); g_scan_vk = 'Z'; Sleep(60); g_scan_vk = 0; Sleep(80);
+            assert(g_cap < 0 && g_kb_stub[slot] == ('Q' | 'Z' << 8));
+            int r[4]; unsigned gen; assert(pcmenu_panel_size(1280, 720, r, &gen));
+            panel(dir, "pcmenu_kb_slots_1280x720", 1280, 720);
+            assert(unbind_row(kb_zl) && g_kb_stub[slot] == 'Q');
+            press(1 << 12); assert(g_kb_col == 0);
+            click_at(g_val_x1[kb_zl] - 30, g_row_y[kb_zl] + g_row_h / 2); assert(g_cap == kb_zl && g_kb_col == 1);
+            Sleep(60); g_cap = -1;
+            g_wheel = -2; Sleep(80); assert(g_sel == kb_zl + 2); g_wheel = 100; Sleep(80); assert(!strcmp(k_rows[g_sel].key, "mouse_camera"));
+            g_kb_col = 0; unbind_row(kb_l);
+        }
         assert(activate(kb_rst, 1) && g_reset_ask == 1 && !strcmp(val_name(kb_rst), "Press again to reset"));
-        assert(activate(kb_rst, 1) && !g_reset_ask && !strcmp(val_name(kb_l), "R") && !strcmp(g_mcam, "on"));
-        /* scroll down to bottom of Page 1 */
+        assert(activate(kb_rst, 1) && !g_reset_ask && !strcmp(val_name(kb_l), "R") && !strcmp(g_mcam, "on") && g_cur[row_of("mouse_spin")] == 1);
+        /* scroll down to the bottom of the page */
         g_sel = kb_rst; ensure_visible(); assert(g_scroll > 0);
-        /* switch to Page 2: Controller Buttons */
-        page_switch(0, g_page0_sel); assert(g_page == 0);
-        assert(activate(pad_page, 1) && g_page == 2);
+        /* back to the tab it came from, then Controller Buttons */
+        press(1 << 1); assert(g_page == PG_CONTROLS && g_sel == kb_page && !g_close_at);
+        assert(activate(pad_page, 1) && g_page == PG_PAD);
         int pad_l = row_of("pad_l"), pad_zl = row_of("pad_zl"), pad_rst = row_of("pad_reset");
         assert(pad_l >= 0 && pad_zl >= 0 && pad_rst >= 0);
         /* swap L and ZL via set_value (k = phys + 1) */
@@ -313,6 +400,69 @@ int main(int argc, char **argv) {
         assert(pcmenu_kind() == 2 && pcmenu_visible() && pcmenu_panel_size(1280, 720, r, &gen) && r[2] > 0 && r[3] > 0);
         pcmenu_debug_list("", NULL, -1, 0, NULL);
         assert(pcmenu_kind() == 0 && !pcmenu_visible());
+        pcmenu_take_work(); g_posts = 0;
+        pcmenu_debug_list("Light editor", rows, 1, 0, NULL); assert(g_posts == 1);      /* a job each call, one at a time: a game that presents nothing still shows the list */
+        pcmenu_debug_list("Light editor", rows, 1, 0, NULL); assert(g_posts == 1);
+        pcmenu_debug_list("", NULL, -1, 0, NULL); assert(g_posts == 1);
+        pcmenu_take_work();
+    }
+    {   /* the performance overlay (kind 2): opaque at the top right, a new text drawn over an old buffer, the debug list in its place while it is on */
+        int ov = row_of("frame_time_overlay"), r[4], r2[4]; unsigned g1 = 0, g2 = 0, g3 = 0;
+        assert(ov >= 0 && k_rows[ov].page == PG_GENERAL && !g_open);
+        pcmenu_perf(60, 16.67, 0); assert(!pcmenu_kind());      /* off: nothing */
+        change(ov, 1, 0); assert(gfx_options()->overlay && !row_restart(ov) && pcmenu_kind() == 2);
+        assert(pcmenu_panel_size(1280, 720, r, &g1) == 2 && r[0] > 640 && r[0] + r[2] <= 1280 && r[1] > 0 && r[3] > 0);
+        memset(g_px, 0xAA, (size_t)g_pw * g_ph * 4);
+        pcmenu_perf(59, 16.95, 0);
+        assert(pcmenu_panel_size(1280, 720, r2, &g2) == 2 && g2 != g1);
+        uint8_t *px = malloc((size_t)r2[2] * r2[3] * 4); int bright = 0;
+        pcmenu_panel_read(px, r2[2], r2[3]);
+        for (int i = 0; i < r2[2] * r2[3]; i++) { assert(px[i * 4 + 3] == 255 && !(px[i * 4] == 0xAA && px[i * 4 + 1] == 0xAA)); bright += px[i * 4 + 2] > 180; }
+        assert(bright > 20 && px[0] == C_PANEL.b && px[1] == C_PANEL.g && px[2] == C_PANEL.r);
+        free(px);
+        assert(pcmenu_panel_size(1920, 1080, r2, &g3) == 2 && g3 != g2 && r2[0] > r[0] && r2[0] + r2[2] <= 1920);
+        pcmenu_perf(59, 16.67, 60); assert(!strcmp(g_perf, "119(59) fps  16.7 ms"));      /* frame generation: on screen (the game's own) */
+        static const char *const one[] = {"row"};
+        pcmenu_debug_list("List", one, 1, 0, NULL); assert(pcmenu_panel_size(1280, 720, r2, &g3) == 2 && r2[0] < 100);
+        pcmenu_debug_list("", NULL, -1, 0, NULL); assert(pcmenu_panel_size(1280, 720, r2, &g3) == 2 && r2[0] > 640);
+        /* a note (F6 in nvn_vk_rt.c): beside the overlay, or alone; gone when its time is up */
+        pcmenu_note("ray tracing: occlusion shadows bounce light reflections");
+        int w0 = r2[2]; assert(pcmenu_panel_size(1280, 720, r2, &g3) == 2 && r2[2] > w0 && r2[0] > 0 && r2[0] + r2[2] <= 1280);
+        change(ov, -1, 0); assert(!gfx_options()->overlay && pcmenu_kind() == 2 && pcmenu_panel_size(1280, 720, r2, &g3) == 2);
+        g_note_until = 0; assert(!pcmenu_kind() && !pcmenu_panel_size(1280, 720, r2, &g3));
+    }
+    {   /* the internal resolution's value has the height rendered, in the mode the game runs in; Console mode is for the next start */
+        GfxOptions *go = (GfxOptions *)gfx_options(); int cm = row_of("console_mode"), was = g_cur[rs];
+        g_cur[rs] = find_val(rs, "0.75");
+        assert(!go->handheld && !strcmp(val_name(rs), "0.75 \xC3\x97 (810p)")); go->handheld = 1; assert(!strcmp(val_name(rs), "0.75 \xC3\x97 (540p)")); go->handheld = 0;
+        g_cur[rs] = was;
+        assert(g_shown[cm] && k_rows[cm].page == PG_GRAPHICS); change(cm, 1, 0); assert(row_restart(cm) && !go->handheld); change(cm, -1, 0); assert(!row_restart(cm));
+    }
+    {   /* Model detail and Effects: live, through the game library's variables */
+        int ml = row_of("model_lod"), ef = row_of("effects"); char ev[32];
+        change(ml, 1, 0); assert(gfx_options()->model_lod_high && game_model_lod == 2 && !row_restart(ml) && !strcmp(getenv("AG_MODEL_LOD"), "highest"));
+        change(ml, -1, 0); assert(!gfx_options()->model_lod_high && game_model_lod == 1);
+        change(ef, 1, 0); assert(gfx_options()->effects_reduced && game_effects == 2 && !row_restart(ef) && !strcmp(getenv("AG_EFFECTS"), "reduced"));
+        assert(gfx_ini_get("effects", ev, sizeof ev) && !strcmp(ev, "reduced"));
+        change(ef, -1, 0); assert(!gfx_options()->effects_reduced && game_effects == 1);
+    }
+    {   /* audio_output (next start) and volume (live, 0 .. 200 %) */
+        int ao = row_of("audio_output"), vo = row_of("volume");
+        assert(!gfx_options()->surround && gfx_options()->volume == 1.0f);
+        assert(gfx_option_set("volume", "150") && gfx_options()->volume == 1.5f && gfx_option_set("volume", "999") && gfx_options()->volume == 2.0f);
+        assert(gfx_option_set("volume", "100") && gfx_options()->volume == 1.0f);
+        assert(ao >= 0 && row_count(ao) == 2 && k_rows[ao].apply == A_RESTART && vo >= 0 && row_count(vo) == 9 && k_rows[vo].apply == A_LIVE);
+        change(ao, 1, 0); assert(row_restart(ao) && !gfx_options()->surround);
+        change(ao, -1, 0); assert(!row_restart(ao));
+        change(vo, 1, 0); assert(gfx_options()->volume == 1.25f && !row_restart(vo));
+        change(vo, -1, 0); assert(gfx_options()->volume == 1.0f);
+    }
+    {   /* language: the game's own list, saved for the next start */
+        int lr = row_of("language"); char lv[32];
+        assert(lr >= 0 && k_rows[lr].page == PG_GENERAL && row_count(lr) == 11 && g_cur[lr] == 0 && !strcmp(val_name(lr), "Auto"));
+        change(lr, 1, 0); assert(gfx_ini_get("language", lv, sizeof lv) && !strcmp(lv, "en-US") && row_restart(lr) && !gfx_options()->language[0]);
+        change(lr, 1, 0); assert(gfx_ini_get("language", lv, sizeof lv) && !strcmp(lv, "fr") && !strcmp(val_name(lr), "French"));
+        set_value(lr, 0); assert(!row_restart(lr));
     }
     /* a new version over a player's file: its comments and keys, the player's values and keys, the old file kept */
     char old[320], bak[330];

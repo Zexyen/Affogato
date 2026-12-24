@@ -16,6 +16,7 @@ typedef struct {
     void (*sdk_dispatch)(Ctx *, uint64_t);           /* [witchtime] for gen/sdklift_gen.c, which is in the game library now */
     void (*sdk_host_call)(Ctx *, int);
     void (*sdk_trap_call)(Ctx *, const char *);
+    void (*os_idle_poll)(void);                      /* os_threads.c, for a game's own spin loops (game_shim_eh.c) */
 } GameHost;
 
 typedef struct {
@@ -39,6 +40,7 @@ void stx_diag(Ctx *c, uint64_t a, uint64_t expected, uint64_t seen, uint64_t v, 
 void sdk_dispatch(Ctx *c, uint64_t addr) { host.sdk_dispatch(c, addr); }
 void sdk_host_call(Ctx *c, int index) { host.sdk_host_call(c, index); }
 void sdk_trap_call(Ctx *c, const char *name) { host.sdk_trap_call(c, name); }
+void os_idle_poll(void) { host.os_idle_poll(); }
 #endif
 #ifdef AG_GAME_NOSTDLIB
 /* [witchtime] game.dll as agbuild links it on the player's PC: without the C runtime's start-up code (-nostdlib), so its

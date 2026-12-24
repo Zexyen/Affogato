@@ -18,7 +18,7 @@
  *     while it is closed.
  *   - AG_PCMENU_SHOT=<folder> (test aid): every panel change saves the next presented picture, panel included, as
  *     pcmenu_<n>.bmp (needs swapchain images with TRANSFER_SRC; the log says when they have none). */
-int pcmenu_is_open(void), pcmenu_visible(void), pcmenu_kind(void), pcmenu_settled(void);      /* kind: 1 the menu, 2 the hint, 3 the first-start screen */
+int pcmenu_is_open(void), pcmenu_visible(void), pcmenu_kind(void), pcmenu_settled(void);      /* kind: 1 the menu, 2 a debug list or the performance overlay over the running game, 3 the first-start screen */
 int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen);      /* pcmenu.c: 0 = closed; r = x, y, w, h in the window's pixels */
 void pcmenu_panel_read(void *dst, int w, int h);
 int pcmenu_take_work(void);                                         /* 1 flush the samplers, 2 present mode again, 4 resolution scale */
@@ -43,8 +43,22 @@ static struct {
     int have[2];                                   /* the staging buffer holds a hubs / words layer for this version */
     unsigned ground_gen;                           /* the panel version whose ground the ground texture holds (~0u: none) */
 } g_gpu;
-static struct { VkBuffer buf; VMem mem; uint64_t size; unsigned gen; int r[4], ready, panel; } g_pcm;      /* panel: whose pixels these are (pcmenu_kind) */
+#define PCM_STG_N 2                                /* double-buffered staging: the performance overlay's update a second does not drain the GPU */
+typedef struct { VkBuffer buf; VMem mem; uint64_t size, serial; } PcmStg;
+static struct { PcmStg stg[PCM_STG_N]; int cur; unsigned gen; int r[4], ready, panel; } g_pcm;      /* panel: whose pixels these are (pcmenu_kind) */
 static struct { VkBuffer buf; VMem mem; uint64_t size; int w, h, pending, n, said; } g_pcm_shot;
+#ifdef NSLOT
+static void pcm_stg_wait(uint64_t serial) {
+    if (!serial || serial <= R.done) return;
+    for (int i = 0; i < NSLOT; i++)
+        if (R.slot[i].pending && vkGetFenceStatus(V.device, R.slot[i].fence) == VK_SUCCESS) slot_wait(&R.slot[i]);
+    if (serial > R.done) cmd_wait_all();
+}
+static uint64_t pcm_cmd_serial(void) { return R.serial + 1; }
+#else                                              /* tests/pcmenu_vk */
+static void pcm_stg_wait(uint64_t serial) { if (serial) cmd_wait_all(); }
+static uint64_t pcm_cmd_serial(void) { return 1; }
+#endif
 
 /* ---- the GPU path ---- */
 /* One pipeline draws every sprite: a quad of half size h about the centre c, turned by rot (cos, sin), its texture
@@ -227,10 +241,11 @@ static void pcm_tex_upload(PcmTex *t, VkBuffer buf, uint64_t off) {      /* the 
 }
 /* the panel composed on the canvas and copied over the picture at r (in the present's commands, tgt in TRANSFER_DST) */
 static void pcm_gpu_draw(VkImage tgt, const int r[4]) {
+    PcmStg *st = &g_pcm.stg[g_pcm.cur];
     uint64_t one = (uint64_t)r[2] * (uint64_t)r[3] * 4;
     if (!g_gpu.art_uploaded && g_gpu.art_buf) { for (int i = 0; i < PCM_NART; i++) if (g_gpu.tex[i].img) pcm_tex_upload(&g_gpu.tex[i], g_gpu.art_buf, g_gpu.art_off[i]); g_gpu.art_uploaded = 1; }
     if (g_gpu.layers_gen != g_pcm.gen) {
-        for (int k = 0; k < 2; k++) { PcmTex *t = &g_gpu.tex[PCM_NART + k]; t->ready = 0; if (g_gpu.have[k]) pcm_tex_upload(t, g_pcm.buf, one * (1 + k)); }
+        for (int k = 0; k < 2; k++) { PcmTex *t = &g_gpu.tex[PCM_NART + k]; t->ready = 0; if (g_gpu.have[k]) pcm_tex_upload(t, st->buf, one * (1 + k)); }
         g_gpu.layers_gen = g_pcm.gen;
     }
     PcmSprite sp[PCM_NSPR];
@@ -246,14 +261,15 @@ static void pcm_gpu_draw(VkImage tgt, const int r[4]) {
     ic.extent = c.imageExtent;
     image_barrier(g_gpu.canvas, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     if (over) {                                    /* the game's picture under the panel, and the ground as a texture */
-        if (g_gpu.ground_gen != g_pcm.gen) { pcm_tex_upload(&g_gpu.tex[PCM_NART + 2], g_pcm.buf, 0); g_gpu.ground_gen = g_pcm.gen; }
+        if (g_gpu.ground_gen != g_pcm.gen) { pcm_tex_upload(&g_gpu.tex[PCM_NART + 2], st->buf, 0); g_gpu.ground_gen = g_pcm.gen; }
         xfer_wait();                               /* after the blit of the game's picture */
         image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         ic.srcOffset.x = r[0]; ic.srcOffset.y = r[1];
         vkCmdCopyImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_gpu.canvas, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
         image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         ic.srcOffset.x = ic.srcOffset.y = 0;
-    } else vkCmdCopyBufferToImage(R.cmd, g_pcm.buf, g_gpu.canvas, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);      /* the ground */
+    } else vkCmdCopyBufferToImage(R.cmd, st->buf, g_gpu.canvas, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);      /* the ground */
+    st->serial = pcm_cmd_serial();
     image_barrier(g_gpu.canvas, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     ca.imageView = g_gpu.canvas_view; ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -312,6 +328,14 @@ void nvn_vk_pcmenu_job(void *arg) {
     (void)arg;
     if (!V.alive) return;
     int work = pcmenu_take_work();
+    /* a debug list (kind 2) normally rides on the game's presents; when none reached the window for half a second (a game
+     * that waits in an applet without presenting) the last picture is presented again with the list (Hotel Luigi #197) */
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    static LONG64 held = -1;                       /* the game's frame count at the stall: these presents move g_wd_beat too, so the stall lasts until the game presents again */
+    int list = pcmenu_kind() == 2;
+    if (list && g_wd_beat && (tk() - g_wd_beat) * 2 > fq.QuadPart) held = g_vk_frames;
+    int stalled = list && held == g_vk_frames;
+    if (list && !work && !stalled) return;
     if (work || g_pcm_shot.pending) cmd_wait_all();
     pcm_shot_write();
     if (work & 1) {      /* anisotropic filtering, texture_lod_bias: new samplers from now on; the old ones may still be named by cached descriptor sets */
@@ -324,13 +348,14 @@ void nvn_vk_pcmenu_job(void *arg) {
     if (work & 2) { present_mode_pick(); if (V.swapchain) swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }
     if (work & 4) rs_apply();
     pcm_upload(!work && !g_pcm_shot.pending);
-    if (g_pcm_last.win && pcmenu_is_open()) vk_present2(&g_pcm_last, 1);      /* (the hint alone rides on the game's presents) */
+    if (g_pcm_last.win && (pcmenu_is_open() || stalled)) vk_present2(&g_pcm_last, 1);      /* (the hint alone rides on the game's presents) */
 }
 /* the panel's pixels into the staging buffer when they changed (render thread; also the first-start screen, prep_first_hold) */
 static void pcm_upload(int wait) {
     int r[4];
     unsigned gen;
-    if (!g_gpu.tried) {                            /* the GPU path, unless it cannot be made */
+    int now_kind = pcmenu_kind();
+    if (!g_gpu.tried && now_kind && now_kind != 2) {      /* the GPU path, unless it cannot be made (kind 2 is copied directly) */
         g_gpu.tried = 1;
         const char *e = getenv("AG_PCMENU_CPU");
         g_gpu.on = !(e && atoi(e)) && pcm_gpu_pipeline() != NULL;
@@ -341,27 +366,31 @@ static void pcm_upload(int wait) {
         if (wait) cmd_wait_all();
         vkDestroyBuffer(V.device, g_gpu.art_buf, NULL); vmem_free(g_gpu.art_mem); g_gpu.art_buf = VK_NULL_HANDLE;
     }
-    if (!V.extent.width || !V.extent.height) return;
-    if (pcmenu_panel_size((int)V.extent.width, (int)V.extent.height, r, &gen) && (gen != g_pcm.gen || !g_pcm.ready)) {
-        int kind = pcmenu_kind(), use_gpu = g_gpu.on && kind != 2;      /* kind 2 (debug list / light editor) copies straight to tgt; never touch g_gpu.canvas */
+    if (!now_kind || !V.extent.width || !V.extent.height) return;
+    int kind = pcmenu_panel_size((int)V.extent.width, (int)V.extent.height, r, &gen);
+    if (kind && (gen != g_pcm.gen || !g_pcm.ready || g_pcm.panel != kind)) {
+        int use_gpu = g_gpu.on && kind != 2;       /* kind 2 (debug list, performance overlay) copies straight to tgt; never touch g_gpu.canvas */
+        int next = kind == 2 ? g_pcm.cur ^ 1 : 0;
+        PcmStg *st = &g_pcm.stg[next];
         uint64_t one = (uint64_t)r[2] * (uint64_t)r[3] * 4, need = use_gpu ? 3 * one : one;
-        if (wait) cmd_wait_all();                          /* the staging buffer may be read by a present in flight */
-        if (need > g_pcm.size) {
-            if (g_pcm.buf) { vkDestroyBuffer(V.device, g_pcm.buf, NULL); vmem_free(g_pcm.mem); }
-            g_pcm.buf = vbuf_new(need, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &g_pcm.mem); g_pcm.size = need;
+        if (wait) pcm_stg_wait(st->serial);                /* only while this buffer may be read by a present in flight */
+        if (need > st->size) {
+            if (st->buf) { vkDestroyBuffer(V.device, st->buf, NULL); vmem_free(st->mem); }
+            st->buf = vbuf_new(need, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &st->mem); st->size = need; st->serial = 0;
         }
-        pcmenu_panel_read(g_pcm.mem.map, r[2], r[3]);
+        pcmenu_panel_read(st->mem.map, r[2], r[3]);
         if (use_gpu) {                             /* the layers after the ground; the canvas and the layer textures at the panel's size */
-            g_gpu.have[0] = pcmenu_layer_read(1, (uint8_t *)g_pcm.mem.map + one, r[2], r[3]);
-            g_gpu.have[1] = pcmenu_layer_read(2, (uint8_t *)g_pcm.mem.map + 2 * one, r[2], r[3]);
+            g_gpu.have[0] = pcmenu_layer_read(1, (uint8_t *)st->mem.map + one, r[2], r[3]);
+            g_gpu.have[1] = pcmenu_layer_read(2, (uint8_t *)st->mem.map + 2 * one, r[2], r[3]);
             if (!g_gpu.art_staged) pcm_gpu_art_stage();
             pcm_gpu_canvas(r[2], r[3]);
         }
+        g_pcm.cur = next;
         memcpy(g_pcm.r, r, sizeof r); g_pcm.gen = gen; g_pcm.ready = 1; g_pcm.panel = kind;
         if (getenv("AG_PCMENU_SHOT")) g_pcm_shot.pending = -1;       /* the next present */
     }
 }
-/* a debug list / light editor (pcmenu_kind 2) has no job of its own: it rides on the game's presents (vk_present2, before its commands) */
+/* a debug list, the light editor or the performance overlay (pcmenu_kind 2) has no job of its own: it rides on the game's presents (vk_present2, before its commands) */
 static void pcm_debug_present(void) {
     if (g_pcm_shot.pending == 1) { cmd_wait_all(); pcm_shot_write(); }
     pcm_upload(1);
@@ -377,7 +406,8 @@ static void pcm_vk_draw(VkImage tgt) {
     if (g_gpu.on && g_pcm.panel != 2 && g_gpu.canvas && g_gpu.cw == r[2] && g_gpu.ch == r[3]) pcm_gpu_draw(tgt, r);      /* (the hint is copied as drawn) */
     else {
         xfer_wait();                               /* over the blit of the game's picture */
-        vkCmdCopyBufferToImage(R.cmd, g_pcm.buf, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        vkCmdCopyBufferToImage(R.cmd, g_pcm.stg[g_pcm.cur].buf, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        g_pcm.stg[g_pcm.cur].serial = pcm_cmd_serial();
     }
     if (g_pcm_shot.pending == -1 && pcmenu_settled()) {      /* (the menu: once it has opened, not its slide's first frame) */
         g_pcm_shot.pending = 0;
@@ -395,7 +425,10 @@ static void pcm_vk_draw(VkImage tgt) {
     }
 }
 static void pcm_vk_free(void) {                    /* the shutdown, the device idle */
-    if (g_pcm.buf) { vkDestroyBuffer(V.device, g_pcm.buf, NULL); vmem_free(g_pcm.mem); g_pcm.buf = VK_NULL_HANDLE; }
+    for (int i = 0; i < PCM_STG_N; i++) if (g_pcm.stg[i].buf) {
+        vkDestroyBuffer(V.device, g_pcm.stg[i].buf, NULL); vmem_free(g_pcm.stg[i].mem);
+        g_pcm.stg[i].buf = VK_NULL_HANDLE; g_pcm.stg[i].size = g_pcm.stg[i].serial = 0;
+    }
     if (g_pcm_shot.buf) { vkDestroyBuffer(V.device, g_pcm_shot.buf, NULL); vmem_free(g_pcm_shot.mem); g_pcm_shot.buf = VK_NULL_HANDLE; }
     if (g_gpu.art_buf) { vkDestroyBuffer(V.device, g_gpu.art_buf, NULL); vmem_free(g_gpu.art_mem); g_gpu.art_buf = VK_NULL_HANDLE; }
     for (int i = 0; i < PCM_NTEX; i++) pcm_tex_free(&g_gpu.tex[i]);

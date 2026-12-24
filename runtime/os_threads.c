@@ -10,6 +10,9 @@
 #include <windows.h>
 #include "runtime.h"
 #include "hostrt.h"
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 /* L1 round 3, TEST ONLY: guest sync calls during the AG_L1_TRACE window (display.c) */
 int display_l1_trace(void); double display_l1_ms(void); const char *guest_thread_name_of(DWORD tid);
 #define L1O(what, key) do { if (display_l1_trace()) { const char *n_ = guest_thread_name_of(GetCurrentThreadId()); printf("l1-trace: %+8.2f %-26s lr %09llx %s %llx%c", display_l1_ms(), n_ ? n_ : "?", (unsigned long long)c->x[30], what, (unsigned long long)(key), 10); } } while (0)
@@ -86,6 +89,39 @@ static void obj_reset(uint64_t key) {
 
 static DWORD ns_to_ms(int64_t ns) { return ns <= 0 ? 0 : (DWORD)((ns + 999999) / 1000000); }
 
+/* A guest thread polling for work other threads are doing: SleepThread(0) in a loop, or a job system's own spin
+ * loop, which a game's host override sends here (game_shim_eh.c). The console gives each of the game's three threads a core
+ * of its own, so games spin there; on Linux sched_yield returns at once on an idle core and each such thread burns a whole host core
+ * (a laptop's CPU at 86 C at a steady 60 fps). Back-to-back polls yield for the first AG_IDLE_SPIN_US (200 us), then
+ * sleep AG_IDLE_SLEEP_US (20 us) a time; a gap of over 50 us between polls (the thread ran something) starts a new wait.
+ * Measured in Luigi's Mansion 3: 1.73 -> 0.80 host cores at 60 fps, 272 -> 270 fps flat out (frame_rate = 960).
+ * AG_IDLE_SLEEP_US=0: always yield, as before. Windows: always yield (its timers do not wake in under ~0.5 ms). */
+void os_idle_poll(void) {
+#ifdef __linux__
+    static int spin_us = -1, sleep_us;
+    static _Thread_local LONGLONG t_start, t_last;
+    static _Thread_local int t_slack;
+    if (spin_us < 0) {
+        const char *e = getenv("AG_IDLE_SLEEP_US");
+        sleep_us = e ? atoi(e) : 20;
+        e = getenv("AG_IDLE_SPIN_US");
+        spin_us = e ? atoi(e) : 200;
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);          /* nanoseconds on Linux (plat.h) */
+    if (now.QuadPart - t_last > 50000) t_start = now.QuadPart;
+    if (sleep_us <= 0 || now.QuadPart - t_start < (LONGLONG)spin_us * 1000) SwitchToThread();
+    else {
+        if (!t_slack) { t_slack = 1; prctl(PR_SET_TIMERSLACK, 5000UL); }      /* the default 50 us of slack would triple the sleep */
+        struct timespec ts = { 0, (long)sleep_us * 1000 };
+        nanosleep(&ts, NULL);
+        QueryPerformanceCounter(&now);
+    }
+    t_last = now.QuadPart;
+#else
+    SwitchToThread();
+#endif
+}
 /* nn::os::SleepThread takes nanoseconds and the console's timer is good to a few microseconds. Sleep() counts whole
  * milliseconds on a 1 ms (or 15.6 ms) grid, so the wait runs on a high-resolution waitable timer (100 ns units,
  * Windows 10 1803 and later); Sleep() is only the fallback. A zero or negative span yields, as on the console. */
@@ -93,7 +129,7 @@ static void sleep_ns(int64_t ns) {
     static _Thread_local HANDLE timer;
     static _Thread_local int no_timer;
     LARGE_INTEGER due;
-    if (ns <= 0) { SwitchToThread(); return; }
+    if (ns <= 0) { os_idle_poll(); return; }
     /* [Recomps#1] a short sleep yields until its deadline instead of arming the timer: a waitable timer, even a
      * high-resolution one, does not wake before ~0.5 ms, and Bayonetta 2's job system joins its workers with
      * `while (pending > 0) nn::os::SleepThread(1 ns)` [0x7100ead0fc]: on the console a reschedule of a few us, here

@@ -11,28 +11,47 @@ typedef struct {
     int lx, ly, rx, ry;         /* -32767..32767, up/right positive, dead zone and circular normalisation applied */
     int wired;                  /* 0 = bluetooth / wireless */
     int has_motion;             /* the device has a gyro and accelerometer */
-    float accel[3];             /* in G, Nintendo axes (see nnpad_sdl.c; the frame is NOT VERIFIED against a console) */
+    float accel[3];             /* in G, Nintendo axes (see nnpad_sdl.c: +x right, +y forward, +z up; gravity at rest is (0, 0, -1)) */
     float gyro[3];              /* in revolutions per second, same axes */
 } NnPadState;
 
 int  nnpad_button_prompts(void);                /* [Recomps#1] [general] button_prompts: 1 switch, 2 playstation, 3 xbox, 4 keyboard (auto resolved) */
 void nnpad_prompts_used(int keyboard);          /* player 1 used a pad (0) or the keyboard / mouse (1): button_prompts = auto follows */
 int  nnpad_prompts_by_letter(void);             /* [Recomps#1] finding 148: player 1's face buttons by printed letter (A = the bottom button) */
-int  nnpad_menu_swapped(void);                  /* [witchtime] [general] swap_confirm, for the device in use: menus confirm with B, back with A */
+int  nnpad_menu_swapped(void);                  /* [witchtime] [general] swap_confirm, for the device in use: menus confirm with B, back with A (not where A is the bottom button already) */
 const char *nnpad_prompts_setting(void);
 int  nnpad_prompts_set(const char *val);
 const char *nnpad_menu_swap_setting(void);
 int  nnpad_menu_swap_set(const char *val);
 const char *nnpad_layout_setting(void);
 int  nnpad_layout_set(const char *val);
+/* [general] keys of the panel's rows, as written in the file; a set writes the file and counts at once, 0 = not a value or not written */
+const char *nnpad_deadzone_setting(void);       /* "0.10" */
+int  nnpad_deadzone_set(const char *val);       /* 0 .. 0.90 */
+const char *nnpad_rumble_setting(void);         /* rumble_strength; "0.00" = rumble off */
+int  nnpad_rumble_set(const char *val);         /* 0 .. 2 */
+const char *nnpad_hd_rumble_setting(void);
+int  nnpad_hd_rumble_set(const char *val);
+const char *nnpad_invert_camera_x_setting(void);
+int  nnpad_invert_camera_x_set(const char *val);
+const char *nnpad_invert_camera_y_setting(void);
+int  nnpad_invert_camera_y_set(const char *val);
+int  nnpad_xbox_coloured(void);                 /* xbox_buttons = coloured: a game's prompts.c draws the Xbox prompts as coloured pictures */
+const char *nnpad_xbox_buttons_setting(void);
+int  nnpad_xbox_buttons_set(const char *val);
+int  nnpad_mash_assist(void);
+int  nnpad_mash_assist_set(const char *val);
 int  nnpad_init(void);                           /* SDL up (no video, no window); 0 = failed. Also loads controllers.ini. */
-void nnpad_poll(int force);                      /* hot-plug, config reload; cheap when called often (at most once per ms) */
+void nnpad_poll(int force);                      /* hot-plug, config reload; cheap when called often (at most once per 4 ms, new pads 4 times a second) */
 int  nnpad_present(int player);                  /* a device is assigned to this player slot */
 int  nnpad_get(int player, NnPadState *out);     /* 0 = none; applies [controller] button remapping */
 int  nnpad_get_raw(int player, NnPadState *out); /* 0 = none; unremapped hardware/layout state (for menu navigation & press-to-bind capture) */
 uint64_t nnpad_remap_buttons(uint64_t raw);      /* applies [controller] button remapping to bits 0..15 */
 void nnpad_rumble(int player, float low, float high);   /* amplitudes 0..1 of the low and high band */
+int  nnpad_rumble_hd(int player, int dev, float amp_low, float freq_low, float amp_high, float freq_high);  /* one actuator's whole value; 1 = a DualSense plays it (RenHDrum), else nnpad_rumble */
+void nnpad_shutdown(void);                       /* a normal quit: rumble off, pads closed */
 void nnpad_disconnect(int player);               /* DisconnectNpad: hidden until one of its buttons is pressed */
+int  nnpad_pick(int mode, char names[8][64]);    /* the controller applet: pads become players in the order they press L + R (nnpad_sdl.c) */
 int  nnpad_keyboard_player(void);                /* 0..7, -1 = nobody; fixed once resolved (see controllers.ini) */
 
 #define KB_N 25
@@ -41,6 +60,8 @@ int  nnpad_kb_primary_vk(int idx);               /* primary virtual key for idx 
 int  nnpad_kb_default_vk(int idx);               /* built-in default packed virtual key(s) for idx */
 int  nnpad_kb_set(int idx, int vk_packed);       /* sets binding idx (0 = unbound) and persists [keyboard] in controllers.ini */
 int  nnpad_kb_bind_key(int idx, int vk, int clear_conflicts); /* interactive capture: binds idx to single key vk (0 = unbind), optionally clearing vk from other bindings */
+int  nnpad_kb_bind_slot(int idx, int slot, int vk); /* the binding's key 0 or 1; the binding that had vk gets the key it replaces */
+int  nnpad_kb_is_default(void);                  /* 1: every key and mouse setting is the built-in one */
 int  nnpad_kb_reset(void);                       /* resets all keyboard (+ mouse) bindings to built-in defaults and persists [keyboard] */
 int  nnpad_key_vk(const char *name);             /* one key name of controllers.ini (W, SPACE, LSHIFT, MOUSE1, ...) -> virtual key, 0 = unknown */
 const char *nnpad_kb_key_name(int idx);          /* controllers.ini key name for idx ("A".."DOWN", "LSTICK_LEFT".."WALK") */
@@ -56,6 +77,8 @@ const char *nnpad_mouse_inv_setting(void);
 int  nnpad_mouse_inv_set(const char *val);
 void nnpad_mouse_sens_setting(char *out, size_t n);
 int  nnpad_mouse_sens_set(const char *val);
+int  nnpad_mouse_spin(void);                     /* [keyboard] mouse_spin: circling the mouse spins the stick, in a game with the hook */
+int  nnpad_mouse_spin_set(const char *val);
 
 /* [controller] logical Switch button remapping (0..15 = Pro Controller buttons).
  * Each game button b has a 16-bit mask of physical Pro buttons that trigger it (default: 1u << b; 0 = unbound). */

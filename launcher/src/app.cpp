@@ -3,6 +3,7 @@
 #include "platform.h"
 #include "ui_render.h"
 #include "update.h"
+#include "../../games/standin/runtime/game_options.h"   // the game's languages, and which rows it has
 #include <algorithm>
 #include <cmath>
 #include <csignal>
@@ -94,6 +95,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"resolution_scale", "Internal resolution", "What the game renders at, times its own size",
 			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
+		{"console_mode", "Console mode", "Handheld renders smaller, lighter on the GPU; next start", {{"docked", "Docked"}, {"handheld", "Handheld"}}, 1},
 		{"ray_tracing", "Ray tracing (Experimental)", "Experimental Vulkan hardware ray tracing (Path tracing or Hybrid); press F6 in-game to cycle live",
 			{{"off", "Off"}, {"path_tracing", "Path tracing"}, {"hybrid", "Hybrid"}}, 1, "off"},
 		{"upscaler", "Upscaling", UPSCALER_NOTE,
@@ -114,17 +116,38 @@ const std::vector<SettingDef>& setting_defs()
 		{"hdr_gamma", "HDR gamma", "Gamma 2.2 (deep blacks) or sRGB (lighter darks)", {{"2.2", "Gamma 2.2"}, {"srgb", "sRGB"}}, 1},
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
 		{"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU. 2x uses less VRAM; 4x is sharpest for 4K.", {{"off", "Off"}, {"2x", "2x"}, {"4x", "4x"}}, 1, "off"},
+		{"model_lod", "Model detail", "Highest keeps the finest detail at any distance", {{"game", "Game"}, {"highest", "Highest"}}, 1},
+		{"effects", "Effects", "Reduced shows fewer of the game's effects", {{"game", "Game"}, {"reduced", "Reduced"}}, 1},
 		{"button_prompts", "Button prompts", "Auto follows what you use",
 			{{"auto", "Auto"}, {"playstation", "PlayStation"}, {"xbox", "Xbox"}, {"switch", "Switch"}, {"keyboard", "Keyboard"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"swap_confirm", "Swap Confirm", "Menus only: B confirms, A goes back", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"layout", "Face buttons", "Position (Switch) or printed letter on pads",
 			{{"auto", "Auto"}, {"positional", "Position"}, {"labels", "Printed letter"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"xbox_buttons", "Xbox buttons", "How Xbox prompts look: plain white or coloured",
+			{{"plain", "Plain"}, {"coloured", "Coloured"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"deadzone", "Stick dead zone", "Raise it if the character or the camera moves on its own",
+			{{"0.00", "0 %"}, {"0.05", "5 %"}, {"0.10", "10 %"}, {"0.15", "15 %"}, {"0.20", "20 %"}, {"0.25", "25 %"}, {"0.30", "30 %"}, {"0.35", "35 %"}, {"0.40", "40 %"}, {"0.45", "45 %"}, {"0.50", "50 %"}}, 3, "0.10", "/controllers.ini", "general"},
+		{"invert_camera_x", "Invert camera X", "A controller's right stick, left and right", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"invert_camera_y", "Invert camera Y", "A controller's right stick, up and down", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"rumble_strength", "Rumble", "How strongly controllers vibrate",
+			{{"0.00", "Off"}, {"0.25", "25 %"}, {"0.50", "50 %"}, {"0.75", "75 %"}, {"1.00", "100 %"}}, 3, "1.00", "/controllers.ini", "general"},
+		{"hd_rumble", "HD rumble", "On a DualSense, over USB or Bluetooth; other controllers have plain rumble", {{"off", "Off"}, {"on", "On"}}, 3, "on", "/controllers.ini", "general"},
+		{"mash_assist", "Mash assist", "Hold the button instead of pressing it rapidly", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"input", "Input devices", "Pads, keyboard + mouse, or both together",
 			{{"both", "Both"}, {"keyboard", "Keyboard only"}, {"controller", "Controller only"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"mouse_camera", "Mouse camera", "The mouse turns the camera; Right stick: with the stick's dead zone and top speed",
 			{{"off", "Off"}, {"stick", "Right stick"}, {"on", "On"}}, 3, "on", "/controllers.ini", "keyboard"},
 		{"mouse_invert_y", "Mouse invert Y", "On: the mouse up turns the camera down",
 			{{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "keyboard"},
+		{"mouse_spin", "Mouse spin", "Circle the mouse to spin the stick where the game asks for it",
+			{{"off", "Off"}, {"on", "On"}}, 3, "on", "/controllers.ini", "keyboard"},
+#define LANG_OPTION(code, name) {code, name},
+		{"language", "Language", "The game's language; Auto follows the system's; next start", {{"auto", "Auto"}, GAME_LANGUAGES(LANG_OPTION)}, 4},
+#undef LANG_OPTION
+		{"frame_time_overlay", "Performance overlay", "Frame rate and frame time at the top right of the picture", {{"off", "Off"}, {"on", "On"}}, 4},
+		{"audio_output", "Audio output", "Surround sends the game's own 5.1 mix to your sound device; next start", {{"stereo", "Stereo"}, {"surround", "Surround (5.1)"}}, 4, "stereo"},
+		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
+			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
 		// the launcher's own (config/launcher.ini; the game never reads it): App::sound, update::check
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 		{"check_updates", "Check for updates", "Asks GitHub for a newer release at each start", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
@@ -177,6 +200,8 @@ std::string read_setting(const std::string& config, const SettingDef& d)
 	const std::string ini = config + d.file;
 	if (!std::strcmp(d.key, "size"))
 		return ini_get(ini, "", "width", "1280") + "x" + ini_get(ini, "", "height", "720");   // gfx_options.c's defaults
+	if (!std::strcmp(d.key, "rumble_strength") && ini_get(ini, d.section, "rumble", "on") == "off")
+		return "0.00";
 	return ini_get(ini, d.section, d.key, default_value(d));
 }
 // borderless and fullscreen take the monitor's size, so the window size row is greyed out (pcmenu.c's lock 3)
@@ -194,6 +219,8 @@ void write_setting(const std::string& config, const SettingDef& d, const std::st
 	}
 	else
 		ini_set(ini, d.section, d.key, value);
+	if (!std::strcmp(d.key, "rumble_strength") && std::atof(value.c_str()) > 0 && ini_get(ini, d.section, "rumble", "on") == "off")
+		ini_set(ini, d.section, "rumble", "on");  // (as nnpad_rumble_set does)
 }
 
 std::string minutes(double s)
@@ -879,8 +906,22 @@ void App::prompts_use(SDL_Gamepad* pad)
 	if (!pad)
 		return;
 	const SDL_GamepadType t = SDL_GetGamepadType(pad);
+	const SDL_GamepadButtonLabel south = SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_SOUTH);
 	prompts_use(t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5 ? 2
-		: t == SDL_GAMEPAD_TYPE_XBOX360 || t == SDL_GAMEPAD_TYPE_XBOXONE ? 3 : 1);
+		: t == SDL_GAMEPAD_TYPE_XBOX360 || t == SDL_GAMEPAD_TYPE_XBOXONE ? 3
+		: t >= SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO && t <= SDL_GAMEPAD_TYPE_GAMECUBE ? 1
+		: south == SDL_GAMEPAD_BUTTON_LABEL_CROSS ? 2 : south == SDL_GAMEPAD_BUTTON_LABEL_A ? 3 : 1);   // a Steam Deck, any other: by its bottom button
+}
+
+// Steam (a Steam Deck above all) can send one press twice: from its virtual pad and the real one, or from a pad and as a
+// key of the desktop's layout. True for the second: the same key from another source (pad 0: the keyboard) within 60 ms.
+bool App::mirrored(Rml::Input::KeyIdentifier k, SDL_JoystickID pad)
+{
+	const Uint64 now = SDL_GetTicks();
+	if (k == nav_key && pad != nav_pad && now - nav_ms < 60)
+		return true;
+	nav_key = k, nav_pad = pad, nav_ms = now;
+	return false;
 }
 
 void App::handle(SDL_Event& ev)
@@ -910,23 +951,30 @@ void App::handle(SDL_Event& ev)
 		auto button = SDL_GamepadButton(ev.gbutton.button);
 		SDL_GamepadButtonLabel label = pad ? SDL_GetGamepadButtonLabel(pad, button) : SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
 		using namespace Rml::Input;
+		KeyIdentifier k = KI_UNKNOWN;
 		// confirm and back by what the button says on it: A / cross, B / circle (A is on the right on a Nintendo pad)
 		if (label == SDL_GAMEPAD_BUTTON_LABEL_A || label == SDL_GAMEPAD_BUTTON_LABEL_CROSS)
-			key(KI_RETURN);
+			k = KI_RETURN;
 		else if (label == SDL_GAMEPAD_BUTTON_LABEL_B || label == SDL_GAMEPAD_BUTTON_LABEL_CIRCLE)
-			back();
+			k = KI_ESCAPE;
 		else if (button == SDL_GAMEPAD_BUTTON_DPAD_UP)
-			key(KI_UP);
+			k = KI_UP;
 		else if (button == SDL_GAMEPAD_BUTTON_DPAD_DOWN)
-			key(KI_DOWN);
+			k = KI_DOWN;
 		else if (button == SDL_GAMEPAD_BUTTON_DPAD_LEFT)
-			key(KI_LEFT);
+			k = KI_LEFT;
 		else if (button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT)
-			key(KI_RIGHT);
+			k = KI_RIGHT;
 		else if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)
-			key(KI_Q);
+			k = KI_Q;
 		else if (button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)
-			key(KI_E);
+			k = KI_E;
+		if (k == KI_UNKNOWN || mirrored(k, ev.gbutton.which))
+			return;
+		if (k == KI_ESCAPE)
+			back();
+		else
+			key(k);
 		return;
 	}
 	case SDL_EVENT_GAMEPAD_AXIS_MOTION:
@@ -940,10 +988,12 @@ void App::handle(SDL_Event& ev)
 		break;
 	case SDL_EVENT_KEY_DOWN:
 	{
+		Rml::Input::KeyIdentifier k = RmlSDL::ConvertKey(int(ev.key.key));
+		if (mirrored(k, 0))
+			return;
 		prompts_use(4);
 		if (Rml::Element* f = ctx->GetFocusElement(); f && f->GetTagName() == "input")
 			typed = true;                        // keys into the dump folder's box: the mouse leaves its focus there (hover_focus)
-		Rml::Input::KeyIdentifier k = RmlSDL::ConvertKey(int(ev.key.key));
 		if (k == Rml::Input::KI_ESCAPE)
 		{
 			back();
@@ -1352,7 +1402,7 @@ void App::refresh_settings(int bumped)
 	for (size_t n = 0; n < defs.size(); n++)
 	{
 		const SettingDef& d = defs[n];
-		if (d.tab != tab || (!UPDATE_REPO[0] && !std::strcmp(d.key, "check_updates")))   // no repository to update from: nothing to switch
+		if (d.tab != tab || !game_row(d.key) || (!UPDATE_REPO[0] && !std::strcmp(d.key, "check_updates")))   // no repository to update from: nothing to switch
 			continue;
 		std::string v = read_setting(paths.config, d);
 		int i = option_index(d, v);
@@ -1364,6 +1414,9 @@ void App::refresh_settings(int bumped)
 			if (e != v.c_str() && !*e)
 				shown = std::to_string(std::clamp(int(fps), 60, 960)) + " fps";
 		}
+		if (const int h = same_value(ini_get(paths.config + "/graphics.ini", "", "console_mode", "docked"), "handheld") ? GAME_NATIVE_H_HANDHELD : GAME_NATIVE_H_DOCKED;
+			h && i >= 0 && !std::strcmp(d.key, "resolution_scale"))
+			shown += " (" + std::to_string(std::lround(std::atof(v.c_str()) * h)) + "p)";
 		const int b = n < 64 ? bump_count[n] : 0;   // the value nudges the way it went; two names a direction, so a second change the same way starts it again
 		settings.push_back({d.name, d.note, shown, int(n),
 			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b"), setting_off(paths.config, d)});
@@ -1899,7 +1952,12 @@ void App::play()
 		close_log();
 		run_in_process(g, paths, window, !play_only);    // does not come back
 	}
+	for (SDL_Gamepad* p : pads)                  // the game has the pads to itself: two programs on one pad's HID interface lose its motion
+		SDL_CloseGamepad(p);
+	pads.clear();
+	SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 	returned_code = run_child(paths, window, program);
+	SDL_InitSubSystem(SDL_INIT_GAMEPAD);         // the pads come back as added events
 	program = 0, after_switch = false;
 	if (returned_code == PROGRAM_SWITCH_EXIT && (program = program_switch_target(paths)) >= 0)
 	{                                            // ExecuteProgram: the program it asked for, at once (tick() plays it)

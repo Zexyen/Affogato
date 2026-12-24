@@ -18,7 +18,12 @@ __declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *
 }
 
 /* Host versions of game functions go here: the lifter sends the direct calls of an address listed in HOST_OVERRIDES
- * (../agbuild/mod.rs) to h_<name>(Ctx *c), defined in this file. The stand-in has none. */
+ * (../agbuild/mod.rs) to h_<name>(Ctx *c), defined in this file. The stand-in has none.
+ *
+ * A game whose job system waits for its other threads in a loop of its own (not nn::os::SleepThread(0), which does it already)
+ * burns a host core there: an override of the wait, or of the try-to-run that found nothing, calls
+ *     void os_idle_poll(void);          (runtime/os_threads.c: yields, then sleeps 20 us a time; Linux)
+ * each time round (from Hotel Luigi #182). */
 
 /* Frame counters (fps_ci, fps_cf, fps_fs, fps_census): what the lifted code calls once ../lifter/fps_counters.txt lists a site
  * or the lift is a census build. A game's host override of its frame clock calls fps_counters_tick(c, step) after the clock's
@@ -28,6 +33,13 @@ __declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *
 /* Cutscene frame rate override (30 or 60; runtime/pcmenu.c updates this live). A game's frame clock hook reads it: scene_step.h
  * has the step of a scene's frame at any rate, step_whole.h whole steps for a game that keeps more than one cutscene time. */
 __declspec(dllexport) volatile int game_cutscene_fps;
+
+/* Model detail (model_lod = game | highest) and Effects (effects = game | reduced): 0 = not read yet, 1 the game's own,
+ * 2 highest / reduced; runtime/pcmenu.c changes them live. A host override of the function that picks a mesh's level of
+ * detail, and of the one that starts an effect, reads its variable each call and takes the first value from the environment:
+ *     if (!game_model_lod) { const char *e = getenv("AG_MODEL_LOD"); game_model_lod = e && !strcmp(e, "highest") ? 2 : 1; }
+ * (AG_EFFECTS = reduced the same way). Set GAME_HAS_MODEL_LOD / GAME_HAS_EFFECTS in game_options.h then: the rows show. */
+__declspec(dllexport) volatile int game_model_lod, game_effects;
 
 /* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
@@ -77,3 +89,16 @@ void mouse_cam_tick(void) {                                  /* once a frame: an
     if (!(game_mouse_cam_live = g_mouse_cam_ran)) game_mouse_cam[0] = game_mouse_cam[1] = 0;
     g_mouse_cam_ran = 0;
 }
+
+/* [affogato] Circling the mouse as a spun left stick (from Witch Time #334, #430): nnhid.c sets game_mouse_spin (+1 clockwise,
+ * -1 the other way, 0 none) and adds the angle turned to game_mouse_spin_mrad while mouse_spin.h sees circles. A game takes them
+ * once a frame, before it reads its pad, and only where it wants a spin (a prompt, a wheel), so the camera is never touched:
+ *     #define MOUSE_SPIN_PAD_ONLY
+ *     #include "mouse_spin.h"
+ *     mouse_spin_pad_step(&pad, game_mouse_spin, __atomic_exchange_n(&game_mouse_spin_mrad, 0, __ATOMIC_RELAXED), &x, &y, &held, &pressed)
+ * writes that stick and its direction bits into the game's pad words. Set GAME_HAS_MOUSE_SPIN in game_options.h then. */
+__declspec(dllexport) volatile int game_mouse_spin, game_mouse_spin_mrad;
+
+/* [affogato] Mash assist (from Moon River #142): 1 while [general] mash_assist is on. A game's per-frame pad override calls
+ * mash_assist_step (runtime/mash_assist.h) on its pad words while it shows a mash prompt; set GAME_HAS_MASH_ASSIST then. */
+__declspec(dllexport) volatile int game_mash_assist;

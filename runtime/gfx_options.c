@@ -70,9 +70,9 @@ static const char *const k_default_ini =
 ";   'nvn_vk: device 0: ...'. Examples: gpu = 1      gpu = Intel      gpu = RTX\r\n"
 "gpu = auto\r\n"
 "\r\n"
-"; console_mode = docked | handheld\r\n"
-";   What nn::oe::GetOperationMode answers. It does not set the render size (resolution_scale does); kept for study,\r\n"
-";   leave it at docked.\r\n"
+"; console_mode = docked | handheld      (applies at the next start)\r\n"
+";   What nn::oe::GetOperationMode answers. Many games render smaller and lighter when told they run handheld;\r\n"
+";   resolution_scale multiplies either.\r\n"
 "console_mode = docked\r\n"
 "\r\n"
 "; resolution_scale = 1.0\r\n"
@@ -133,9 +133,25 @@ static const char *const k_default_ini =
 "hud_upscale = off\r\n"
 "\r\n"
 "; frame_time_overlay = off | on\r\n"
-";   on: the average frame time of the last second in the window title ('.. fps - 16.67 ms per frame') and as a\r\n"
-";   'frame-time:' line in the log. (Bars drawn into the picture are not implemented yet.)\r\n"
+";   on: the frame rate and the average frame time of the last second at the top right of the picture (Vulkan), in the\r\n"
+";   window title and as a 'frame-time:' line in the log. Applies while the game runs.\r\n"
 "frame_time_overlay = off\r\n"
+"\r\n"
+"; language = auto | <code>      (applies at the next start)\r\n"
+";   The game's language. auto follows the system's display language. The codes are those of the Language row (en-US, fr,\r\n"
+";   de, ja, ...); a code the game does not have gives the nearest it has. The environment variable AG_LANGUAGE wins.\r\n"
+"language = auto\r\n"
+"\r\n"
+"; audio_output = stereo | surround\r\n"
+";   stereo: the game mixes its sound down to two channels itself, as a console set to stereo does.\r\n"
+";   surround: the game's own 5.1 mix (front, centre, subwoofer, rear) goes to the sound device; a device with fewer\r\n"
+";   speakers gets it mixed down. Only for a game that has a 5.1 mix. Applies at the next start.\r\n"
+"audio_output = stereo\r\n"
+"\r\n"
+"; volume = 100      (0 .. 200, percent)\r\n"
+";   100: the game's own level. Below: quieter, 0 is silent. Above: louder, and the loudest passages can distort.\r\n"
+";   Applies while the game runs.\r\n"
+"volume = 100\r\n"
 "\r\n"
 "; frame_rate = 60      (60 .. 960; any integer in this range)\r\n"
 ";   60: 60 fps. 61 .. 960: the game's frame clock measures real time (its 1.0 floor lowered,\r\n"
@@ -153,6 +169,11 @@ static const char *const k_default_ini =
 ";   game: models lose detail with distance and far ones disappear, as on the console. highest: every model with detail\r\n"
 ";   levels stays at its finest and stays drawn far away; weaker GPUs may lose frame rate. Applies while the game runs.\r\n"
 "model_lod = game\r\n"
+"\r\n"
+"; effects = game | reduced\r\n"
+";   game: every effect as on the console. reduced: the game leaves out some of its busiest effects (which: the game's\r\n"
+";   hook, games/standin/runtime/game_shim_eh.c game_effects). Applies while the game runs.\r\n"
+"effects = game\r\n"
 "\r\n"
 "; film_grain = on | off      (Vulkan)\r\n"
 ";   on: the game's moving noise over the picture. off: a clean picture; the vignette stays. Applies while the game runs.\r\n"
@@ -295,7 +316,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     memset(o, 0, sizeof *o);
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
     o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (profile = low and AG_TEXTURE_LOD_BIAS still change them) */
-    o->width = 1280; o->height = 720; o->scale = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
+    o->width = 1280; o->height = 720; o->scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
     opt_path(o->path);
     if (!arg && !getenv("AG_GRAPHICS_CONFIG") && !getenv("AG_CONFIG")) gfx_ini_refresh(o->path);      /* [witchtime] a test's file stays as it is */
     FILE *f = fopen(o->path, "rb");
@@ -321,13 +342,17 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "gpu")) { if (_stricmp(val, "auto")) snprintf(o->gpu, sizeof o->gpu, "%s", val); }
         else if (!_stricmp(key, "console_mode")) o->handheld = !_stricmp(val, "handheld");
         else if (!_stricmp(key, "resolution_scale")) { float v = (float)atof(val); if (v > 0) o->scale = v; }
+        else if (!_stricmp(key, "language")) { if (_stricmp(val, "auto")) snprintf(o->language, sizeof o->language, "%s", val); }
         else if (!_stricmp(key, "ray_tracing")) o->ray_tracing = ray_tracing_of(val);      /* [affogato] experimental hardware ray tracing */
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias")) { }      /* [witchtime] keys of older files: not used any more */
+        else if (!_stricmp(key, "audio_output")) o->surround = !_stricmp(val, "surround");
+        else if (!_stricmp(key, "volume")) { float v = (float)atof(val) / 100.0f; o->volume = v > 2.0f ? 2.0f : v > 0.0f ? v : 0.0f; }
         else if (!_stricmp(key, "frame_time_overlay")) o->overlay = !_stricmp(val, "on") || !strcmp(val, "1");
         else if (!_stricmp(key, "profile")) o->profile = !_stricmp(val, "low");
         else if (!_stricmp(key, "shader_wait")) o->shader_skip = !_stricmp(val, "skip");
         else if (!_stricmp(key, "latency")) g_gfx_latency = !_stricmp(val, "lowest") ? 2 : !_stricmp(val, "low") ? 1 : 0;      /* track L1 (display.c latency_mode) */
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
+        else if (!_stricmp(key, "effects")) o->effects_reduced = !_stricmp(val, "reduced");
         else if (!_stricmp(key, "film_grain")) o->no_film_grain = !_stricmp(val, "off");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "upscaler")) o->upscaler = upscaler_of(val);      /* [witchtime] issue 118 */
         else if (!_stricmp(key, "sharpness")) { float v = (float)atof(val) / 100.0f; o->sharpness = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }      /* [witchtime] issue 119 */
@@ -380,6 +405,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     }
     if (!getenv("AG_MODEL_LOD")) _putenv_s("AG_MODEL_LOD", o->model_lod_high ? "highest" : "game");      /* [witchtime] read by the game library */
     else o->model_lod_high = !_stricmp(getenv("AG_MODEL_LOD"), "highest");
+    if (!getenv("AG_EFFECTS")) _putenv_s("AG_EFFECTS", o->effects_reduced ? "reduced" : "game");      /* the same way */
+    else o->effects_reduced = !_stricmp(getenv("AG_EFFECTS"), "reduced");
     {   /* [witchtime] cutscene_fps: the game library (game_shim_eh.c) reads AG_CUTSCENE_FPS; a set variable (test runs) wins */
         const char *e = getenv("AG_CUTSCENE_FPS");
         if (e) o->cutscene_fps = atoi(e) == 60 ? 60 : 30;
@@ -410,6 +437,17 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */
         o->scale = GFX_LOW_SCALE; o->hud_upscale = 0; o->aniso = 0; o->texture_lod_bias = 0.0f; o->present = 0;
         if (!getenv("AG_RAY_TRACING")) o->ray_tracing = 0;
+    }
+    if (!arg) {      /* which build wrote this log. The runtime's name comes from the release (AG_VERSION, release.yml); the file is the
+                      * launcher that last built the game's code here (launcher/src/platform.h BUILT_VERSION): a newer runtime than
+                      * that after unpacking an archive over an install means Rebuild was not pressed */
+#ifndef AG_VERSION
+#define AG_VERSION "built here from source"
+#endif
+        char built[64] = "";
+        FILE *bf = fopen("../built_version", "rb");
+        if (bf) { built[fread(built, 1, sizeof built - 1, bf)] = 0; fclose(bf); built[strcspn(built, "\r\n")] = 0; }
+        printf("version: runtime %s; the game's code was last built by launcher %s\n", AG_VERSION, built[0] ? built : "(not recorded)");
     }
     printf("graphics profile: %s\n", o->profile == 1 ? "low (weak or integrated GPU): resolution_scale=" GFX_LOW_SCALE_TEXT ", the game's own texture filtering, vsync=clock; these keys of the file are not used"
                                                      : "custom (every key of graphics.ini as written; 'profile = low' is the set for a weak or integrated GPU)");
@@ -579,14 +617,15 @@ int gfx_option_set(const char *key, const char *val) {
     free(b);
     if (fclose(f) || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { DeleteFileA(tmp); printf("graphics options: %s = %s NOT written to %s\n", key, val, path); return 0; }
     if (!_stricmp(key, "model_lod")) _putenv_s("AG_MODEL_LOD", val);
+    if (!_stricmp(key, "effects")) _putenv_s("AG_EFFECTS", val);
     if (!_stricmp(key, "cutscene_fps")) _putenv_s("AG_CUTSCENE_FPS", val);      /* the reader takes the variable it set itself at start */
     GfxOptions t;
     opt_load(NULL, &t, NULL);
     /* the keys that apply while the game runs (each is acted on by pcmenu.c); a key added later that applies live: one line here */
     g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
     g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.cutscene_fps = t.cutscene_fps;
-    g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.hud_centre = t.hud_centre; g_opt.hud_upscale = t.hud_upscale;
-    g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
+    g_opt.overlay = t.overlay; g_opt.volume = t.volume; g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.hud_centre = t.hud_centre; g_opt.hud_upscale = t.hud_upscale;
+    g_opt.model_lod_high = t.model_lod_high; g_opt.effects_reduced = t.effects_reduced; g_opt.no_film_grain = t.no_film_grain; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb;      /* [witchtime] nvn_vk_draw.c reads them at every present */
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);

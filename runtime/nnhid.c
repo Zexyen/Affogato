@@ -7,6 +7,7 @@
  *
  * Keyboard: arrows = left stick, Z/X/C/V = A/B/X/Y, Q/E = L/R, A/S = ZL/ZR,
  *           Enter = Plus, Backspace = Minus, I/J/K/L = d-pad up/left/down/right. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 #include "runtime.h"
 #include "hostrt.h"
 #include "nnpad.h"
+#include "mouse_spin.h"
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -560,11 +562,20 @@ static void fight_shot_poll(int ticks) {
  * [keyboard]). Polls closer together than 4 ms (the game reads the pads more than once a frame) get the same value.
  * [witchtime] issue 404: while the game's camera takes the mouse itself (game_shim_eh.c mouse_cam; mouse_camera = on), the
  * movement is an angle for it instead (*ax right, *ay up, microradians: MOUSE_URAD a count x mouse_sensitivity) and the
- * stick position is only what tells a mouse in use (returns 2); elsewhere, and with mouse_camera = stick, the stick (1). */
+ * stick position is only what tells a mouse in use (returns 2); elsewhere, and with mouse_camera = stick, the stick (1).
+ * Circling the mouse is counted beside it (mouse_spin.h), for a game that asks for a spun stick. */
 #define MOUSE_URAD 1000.0
 int nnpad_mouse_cfg(float *sens, int *invert);          /* nnpad_sdl.c: 0 off, 1 on, 2 the right stick only */
 __declspec(dllimport) extern volatile int game_mouse_cam[2], game_mouse_cam_live;        /* game_shim_eh.c */
+__declspec(dllimport) extern volatile int game_mouse_spin, game_mouse_spin_mrad, game_mash_assist;
 void display_mouse_want(int on); void display_mouse_take(int *dx, int *dy);      /* display.c */
+static MouseSpin g_mouse_spin;
+static void mouse_spin_clear(void) {
+    mouse_spin_reset(&g_mouse_spin);
+    game_mouse_spin = 0;
+    __atomic_store_n(&game_mouse_spin_mrad, 0, __ATOMIC_RELAXED);
+}
+static int g_used = -1;                                     /* the device player 1 used last: 0 pad, 1 keyboard / mouse, -1 none yet */
 static int mouse_stick(int *ox, int *oy, int *ax, int *ay) {
     static LARGE_INTEGER fq, last;
     static int lx, ly, want = -1, mode = 1;
@@ -572,7 +583,7 @@ static int mouse_stick(int *ox, int *oy, int *ax, int *ay) {
     int inv = 0, cam = keyboard_ours() ? nnpad_mouse_cfg(&sens, &inv) : 0, on = cam != 0;
     *ax = *ay = 0;
     if (want != on) { want = on; display_mouse_want(on); }
-    if (!on) { last.QuadPart = 0; return 0; }
+    if (!on) { last.QuadPart = 0; mouse_spin_clear(); return 0; }
     LARGE_INTEGER now;
     if (!fq.QuadPart) QueryPerformanceFrequency(&fq);
     QueryPerformanceCounter(&now);
@@ -582,6 +593,7 @@ static int mouse_stick(int *ox, int *oy, int *ax, int *ay) {
     if (g_kb_test_on) { dx = g_mouse_test_dx; dy = g_mouse_test_dy; g_mouse_test_dx = g_mouse_test_dy = 0; }
     else display_mouse_take(&dx, &dy);
     last = now;
+    double raw_dt = dt;
     if (dt <= 0.0 || dt > 0.1) dt = 1.0 / 60;
     double kx = dx / dt * sens / 1200.0, ky = -dy / dt * sens / 1200.0;      /* mouse down = stick down */
     if (inv) ky = -ky;
@@ -589,10 +601,17 @@ static int mouse_stick(int *ox, int *oy, int *ax, int *ay) {
     lx = (int)(kx * STICK_MAX); ly = (int)(ky * STICK_MAX);
     mode = cam == 1 && game_mouse_cam_live ? 2 : 1;
     if (mode == 2) { *ax = (int)(dx * sens * MOUSE_URAD); *ay = (int)((inv ? dy : -dy) * sens * MOUSE_URAD); }
+    if (!nnpad_mouse_spin()) mouse_spin_clear();
+    else {
+        int creep = g_used == 0 && abs(lx) <= STICK_MAX / 4 && abs(ly) <= STICK_MAX / 4;      /* the pad is in use: fill_pad's test for a mouse at rest */
+        int spin = mouse_spin_update(&g_mouse_spin, creep ? 0.0 : dx, creep ? 0.0 : dy, raw_dt > 0.0 ? raw_dt : dt, sens);
+        game_mouse_spin = spin ? mouse_spin_dir(&g_mouse_spin) : 0;
+        int mrad = (int)lround(mouse_spin_step_rad(&g_mouse_spin) * 1000.0);
+        if (mrad) __atomic_fetch_add(&game_mouse_spin_mrad, mrad, __ATOMIC_RELAXED);
+    }
     *ox = lx; *oy = ly;
     return mode;
 }
-static int g_used = -1;                                     /* the device player 1 used last: 0 pad, 1 keyboard / mouse, -1 none yet */
 static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
     memset((void *)(uintptr_t)out, 0, 0x28);
     wr64(out, (uint64_t)InterlockedIncrement64(&g_sampling));
@@ -667,6 +686,7 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
     }
     if (id == 0) {                                            /* which device player 1 uses now: button prompts follow it (nnpad_button_prompts) */
         if (prompts_used >= 0 && prompts_used != g_used) { g_used = prompts_used; nnpad_prompts_used(g_used); }
+        if (!g_pad_test) game_mash_assist = nnpad_mash_assist();
     }
     if (id == 0) record_or_replay(&buttons, &lx, &ly);
     if (lx < -STICK_MAX / 2) buttons |= 1ull << BTN_SL_LEFT;
@@ -696,6 +716,7 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
 
 static void hid_InitializeNpad(Ctx *c) { (void)c; hid_setup(); }
 static void hid_SetSupportedNpadStyleSet(Ctx *c) { g_supported_styles = (uint32_t)A0; }             /* (NpadStyleSet by value) */
+static void hid_GetSupportedNpadStyleSet(Ctx *c) { RET(g_supported_styles); }                       /* [sdk 0x246d20] -> u32 in w0 */
 static void hid_SetSupportedNpadIdType(Ctx *c) {            /* (const NpadIdType *ids, size_t count) */
     int n = A1 > 16 ? 16 : (int)A1;
     for (int i = 0; i < n; i++) g_supported_ids[i] = rd32(A0 + (uint64_t)i * 4);
@@ -723,7 +744,7 @@ static void pad_gate(uint64_t out, uint32_t id) {
         NnPadState raw;
         if (nnpad_get_raw(0, &raw) && (raw.buttons & 0xc00ull) == 0xc00ull) b |= 0xc00ull; /* physical Start+Select always opens PC Settings */
     }
-    if (pcmenu_gate(id, b)) memset((void *)(uintptr_t)(out + 8), 0, 0x18);
+    if (pcmenu_gate(id, b)) { memset((void *)(uintptr_t)(out + 8), 0, 0x18); if (id == 0) mouse_spin_clear(); }
 }
 uint32_t nnhid_menu_pad(void) {                                /* the pad's unremapped buttons alone: what a rebinding capture takes */
     NnPadState ps;
@@ -745,7 +766,7 @@ int nnhid_menu_scan_vk(void) {                                 /* first bindable
         VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
         'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z',
         '0','1','2','3','4','5','6','7','8','9',
-        VK_SPACE, VK_RETURN, VK_BACK, VK_TAB,
+        VK_SPACE, VK_RETURN, VK_BACK, VK_TAB, 0x14 /* Caps Lock */,
         VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN,
         VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU,
         VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_INSERT, VK_DELETE,
@@ -803,6 +824,38 @@ static void hid_GetKeyboardState(Ctx *c) {
  * StartSixAxisSensor sets the per-controller "sensor enabled" flag; an invalid handle is an error.
  * Hardware limit (row "controllers" of the audit): XInput delivers no motion, so the record stays the one at rest. */
 static struct { int ever, connected, started; ULONGLONG since; int64_t base, last; } g_six[8];
+/* A pad with a gyro: the module's fused attitude, rebuilt here. d = the direction matrix (rows = the pad's axes in the
+ * room). Turned by the gyro (revolutions/s, the pad's frame) over dt seconds and pulled toward the accelerometer's
+ * gravity while the pad is not being shaken, so pitch and roll cannot drift (yaw can, as on the console).
+ * NOT VERIFIED on a console: the module's own filter and its gain. */
+static void att_step(float d[9], const float gyro[3], const float accel[3], float dt) {
+    float w[3], v[3] = {-d[2], -d[5], -d[8]}, n = sqrtf(accel[0] * accel[0] + accel[1] * accel[1] + accel[2] * accel[2]);
+    for (int i = 0; i < 3; i++) w[i] = gyro[i] * 6.2831853f * dt;
+    if (n > 0.8f && n < 1.2f) {                              /* w += gain * (measured gravity x expected gravity) */
+        float k = 1.0f * dt / n;
+        w[0] += k * (accel[1] * v[2] - accel[2] * v[1]); w[1] += k * (accel[2] * v[0] - accel[0] * v[2]); w[2] += k * (accel[0] * v[1] - accel[1] * v[0]);
+    }
+    float t = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+    if (t > 1e-9f) {                                         /* d = R(-w) d (Rodrigues), column by column */
+        float s = sinf(t) / t, q = (1.0f - cosf(t)) / (t * t);
+        for (int j = 0; j < 3; j++) {
+            float c[3] = {d[j], d[3 + j], d[6 + j]};
+            float a[3] = {w[1] * c[2] - w[2] * c[1], w[2] * c[0] - w[0] * c[2], w[0] * c[1] - w[1] * c[0]};      /* w x c */
+            float b[3] = {w[1] * a[2] - w[2] * a[1], w[2] * a[0] - w[0] * a[2], w[0] * a[1] - w[1] * a[0]};      /* w x (w x c) */
+            for (int i = 0; i < 3; i++) d[3 * i + j] = c[i] - s * a[i] + q * b[i];
+        }
+    }
+    float *x = d, *y = d + 3, *z = d + 6;                    /* rows orthonormal again: rounding adds up over hours */
+    n = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+    if (!(n > 1e-6f)) { memset(d, 0, 36); d[0] = d[4] = d[8] = 1.0f; return; }
+    for (int i = 0; i < 3; i++) x[i] /= n;
+    z[0] = x[1] * y[2] - x[2] * y[1]; z[1] = x[2] * y[0] - x[0] * y[2]; z[2] = x[0] * y[1] - x[1] * y[0];
+    n = sqrtf(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
+    if (!(n > 1e-6f)) { memset(d, 0, 36); d[0] = d[4] = d[8] = 1.0f; return; }
+    for (int i = 0; i < 3; i++) z[i] /= n;
+    y[0] = z[1] * x[2] - z[2] * x[1]; y[1] = z[2] * x[0] - z[0] * x[2]; y[2] = z[0] * x[1] - z[1] * x[0];
+}
+static struct { float d[9], angle[3]; LONGLONG t; } g_att[8];
 static void hid_GetSixAxisSensorState(Ctx *c) {             /* (SixAxisSensorState *out, const SixAxisSensorHandle &) */
     uint64_t o = A0;
     uint32_t handle = rd32(A1), kind = handle & 0xff, id = (handle >> 8) & 0xff;
@@ -814,16 +867,30 @@ static void hid_GetSixAxisSensorState(Ctx *c) {             /* (SixAxisSensorSta
         if (!g_six[id].connected) { g_six[id].connected = 1; g_six[id].since = now; g_six[id].base = g_six[id].last; }
         g_six[id].last = g_six[id].base + 1 + (int64_t)((now - g_six[id].since) / 5);
         g_six[id].ever = 1;
-    } else g_six[id].connected = 0;
+    } else { g_six[id].connected = 0; memset(&g_att[id], 0, sizeof g_att[id]); }
     if (!g_six[id].ever) return;                             /* empty ring: nothing is copied */
     memset((void *)(uintptr_t)o, 0, 0x60);
     wr64(o, 5000000);                                        /* delta time, ns */
     wr64(o + 8, (uint64_t)g_six[id].last);                   /* sampling number */
-    {   NnPadState ps;                                       /* a pad with a gyro (SDL): its acceleration (G) at +0x10 and angular velocity (revolutions/s) at +0x1c; angle and direction stay at rest */
+    {   NnPadState ps;                                       /* a pad with a gyro (SDL): its acceleration (G) at +0x10 and angular velocity (revolutions/s) at +0x1c */
         if (sdl_on() && nnpad_get((int)id, &ps) && ps.has_motion) {
+            /* the angle (revolutions, +0x28) and the direction (+0x34) too: a game can drop a record whose
+             * direction has a zero in its first row, which the bare identity has (Hotel Luigi) */
+            LARGE_INTEGER now, hz; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&hz);
+            float dt = g_att[id].t ? (float)(now.QuadPart - g_att[id].t) / (float)hz.QuadPart : 0;
+            if (!g_att[id].t) g_att[id].d[0] = g_att[id].d[4] = g_att[id].d[8] = 1.0f;
+            g_att[id].t = now.QuadPart;
+            if (dt > 0.1f) dt = 0;                           /* the game was not asking (a pause, a loading screen) */
+            for (int i = 0; i < 3; i++) g_att[id].angle[i] += ps.gyro[i] * dt;
+            att_step(g_att[id].d, ps.gyro, ps.accel, dt);
             memcpy((void *)(uintptr_t)(o + 0x10), ps.accel, 12); memcpy((void *)(uintptr_t)(o + 0x1c), ps.gyro, 12);
-        } else { f = -1.0f; memcpy((void *)(uintptr_t)(o + 0x18), &f, 4); }          /* acceleration z at rest */
+            memcpy((void *)(uintptr_t)(o + 0x28), g_att[id].angle, 12); memcpy((void *)(uintptr_t)(o + 0x34), g_att[id].d, 36);
+            wr32(o + 0x58, 1);                               /* attribute: connected */
+            return;
+        }
+        memset(&g_att[id], 0, sizeof g_att[id]);             /* disconnected or no live IMU: start fresh on next attach */
     }
+    f = -1.0f; memcpy((void *)(uintptr_t)(o + 0x18), &f, 4);                       /* acceleration z at rest */
     f = 1.0f;
     memcpy((void *)(uintptr_t)(o + 0x34), &f, 4); memcpy((void *)(uintptr_t)(o + 0x44), &f, 4); memcpy((void *)(uintptr_t)(o + 0x54), &f, 4);   /* direction = identity */
     wr32(o + 0x58, 1);                                                             /* attribute: connected */
@@ -892,12 +959,21 @@ static int vib_slot(uint32_t handle, uint32_t *id, uint32_t *dev) {
     *id = (handle >> 8) & 0xff; *dev = (handle >> 16) & 0xff;
     return (handle & 0xff) == 3 && *id < 8 && *dev < 2;
 }
-static void vib_apply(uint32_t id) {
+static void vib_apply_dev(uint32_t id, int changed_dev) {
     int slot = g_source[id];
-    if (sdl_on()) {                                         /* SDL: the low band to the low-frequency (large) motor, the high band to the high-frequency one */
+    if (sdl_on()) {                                         /* SDL: full HD Rumble per actuator when RenHDrum claims the pad, else low/high max to standard motors */
+        int live = devices_live();
+        if (!live) {
+            int hd = nnpad_rumble_hd((int)id, 0, 0.0f, 160.0f, 0.0f, 320.0f);
+            hd |= nnpad_rumble_hd((int)id, 1, 0.0f, 160.0f, 0.0f, 320.0f);
+            if (hd) return;
+        } else if (changed_dev >= 0 && changed_dev < 2 && g_vib[id][changed_dev].set) {
+            const float *v = g_vib[id][changed_dev].v;
+            if (nnpad_rumble_hd((int)id, changed_dev, v[0], v[1], v[2], v[3])) return;
+        }
         float lo = 0, hi = 0;
         for (int d = 0; d < 2; d++) if (g_vib[id][d].set) { if (g_vib[id][d].v[0] > lo) lo = g_vib[id][d].v[0]; if (g_vib[id][d].v[2] > hi) hi = g_vib[id][d].v[2]; }
-        if (!devices_live()) lo = hi = 0;
+        if (!live) lo = hi = 0;
         nnpad_rumble((int)id, lo, hi);
         return;
     }
@@ -922,7 +998,7 @@ static void hid_SendVibrationValue(Ctx *c) {                /* (handle, const Vi
     if (!vib_slot(rd32(A0), &id, &dev)) return;
     memcpy(g_vib[id][dev].v, (void *)(uintptr_t)A1, 16);
     g_vib[id][dev].set = 1;
-    vib_apply(id);
+    vib_apply_dev(id, (int)dev);
 }
 static void hid_GetActualVibrationValue(Ctx *c) {           /* (VibrationValue *out, handle): what the actuator is playing */
     uint32_t id, dev;
@@ -1200,13 +1276,86 @@ static void th_mouse(int dx, int dy) { g_mouse_test_dx += dx; g_mouse_test_dy +=
 static uint32_t th_led(uint32_t id) { Ctx c; memset(&c, 0, sizeof c); c.x[0] = (uint64_t)(uintptr_t)&id; hid_GetPlayerLedPattern(&c); return (uint32_t)c.x[0]; }
 int nnhid_pad_selftest(void) {
     NnHidHooks h = {th_style, th_state, th_vibrate, th_six, th_test_mode, th_led, th_kb, th_key, th_mouse};
-    return nnpad_selftest(&h);
+    float d[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, turn[3] = {0, 0, 0.25f}, still[3] = {0, 0, 0}, flat[3] = {0, 0, -1}, side[3] = {-1, 0, 0};
+    for (int i = 0; i < 100; i++) att_step(d, turn, flat, 0.01f);          /* a quarter turn about z: the pad's x points along the room's y */
+    int ok = fabsf(d[0]) < 0.01f && fabsf(d[1] - 1.0f) < 0.01f && fabsf(d[3] + 1.0f) < 0.01f && fabsf(d[8] - 1.0f) < 0.01f;
+    for (int i = 0; i < 2000; i++) att_step(d, still, side, 0.01f);        /* gravity along the pad's -x: its x axis ends up pointing up */
+    ok = ok && fabsf(d[2] - 1.0f) < 0.01f;
+    printf("  hid: six-axis attitude: the gyro turns the direction matrix, the accelerometer rights it: %s\n", ok ? "ok" : "FAILED");
+    {   /* GetSupportedNpadStyleSet round-trip (ScreamPark 2-4P ShowControllerSupport cancel restores what it saved) */
+        Ctx tc; uint32_t save = g_supported_styles;
+        memset(&tc, 0, sizeof tc);
+        tc.x[0] = 0x1b; hid_SetSupportedNpadStyleSet(&tc);
+        tc.x[0] = 0; hid_GetSupportedNpadStyleSet(&tc);
+        int style_ok = tc.x[0] == 0x1b;
+        g_supported_styles = save;
+        printf("  hid: GetSupportedNpadStyleSet returns last SetSupportedNpadStyleSet value: %s\n", style_ok ? "ok" : "FAILED");
+        ok = ok && style_ok;
+    }
+    return !ok + nnpad_selftest(&h);
+}
+
+/* ShowControllerSupport(const ControllerSupportArg &): the applet in which the players connect their controllers. It
+ * succeeds once playerCountMin of them are connected (the argument's first byte, [doc] the SDK's ControllerSupportArg).
+ * With too few, a panel over the game asks for more and waits while they are plugged in; B (any player) backs out as
+ * on the console (hid 3101, ResultControllerSupportCanceled), and the game returns to its menu. A game told "fine" with a
+ * controller missing can open the applet again at once, for ever (Hotel Luigi #161). */
+void pcmenu_debug_list(const char *title, const char *const *rows, int n, int sel, const char *foot);      /* pcmenu.c */
+static int applet_count(void) { int have = 0; for (uint32_t id = 0; id < 8; id++) have += player_connected(id); return have; }
+static int applet_btn(int vk, int btn) {    /* any player. B, not Escape: that is also Plus and the F1 menu's back key */
+    for (uint32_t id = 0; id < 8; id++) {
+        NnPadState st;
+        if (key_for(id, vk, btn)) return 1;
+        if (sdl_on() && devices_live() && nnpad_get_raw((int)id, &st) && st.buttons >> btn & 1) return 1;
+    }
+    return 0;
+}
+/* With two or more pads the panel is the console's "press L + R on the controller": the pads that do become players
+ * 1.. in the order of the presses (nnpad_pick), so the player decides who is player 1 and not the order in which the
+ * system (or Steam) listed the pads. It closes once playerCountMax (the argument's second byte; 1 with enableSingleMode,
+ * its sixth) or every pad has joined, or on A. With one pad or none it only waits for enough of them, as before. */
+static void hid_ShowControllerSupport(Ctx *c) {
+    int need = (int8_t)rd32(A0), max = (int8_t)(rd32(A0) >> 8), have = 0, shown = 0, back = 0, pick = 0;
+    int can_pick = sdl_on() && !g_pad_test && !scripted_run(), heldb = applet_btn('X', BTN_B), helda = applet_btn('Z', BTN_A);
+    if (rd32(A0 + 4) >> 8 & 0xff) max = 1;
+    if (max < 1 || max > 8) max = 8;
+    if (max < need) max = need;
+    for (;;) {
+        char row[8][72], names[8][64]; const char *rows[8];
+        int pads = 0, n = 1, in = 0;
+        have = applet_count();
+        for (int id = 0; can_pick && id < 8; id++) pads += nnpad_present(id);
+        if (!pick && pads >= 2) { pick = 1; nnpad_pick(1, NULL); }
+        if (!pick && have >= need) break;
+        if (!shown) printf("nn::hid: ShowControllerSupport: %d controller(s) connected, the game asks for %d to %d: %s\n", have, need, max, pick ? "choosing the players" : "waiting for more");
+        if (pick) {
+            in = nnpad_pick(2, names);
+            if (in > max) in = max;
+            n = in < max ? in + 1 : in;
+            for (int i = 0; i < n; i++) snprintf(row[i], sizeof row[i], "Player %d: %s", i + 1, i < in ? names[i] : "press L + R on the controller");
+        } else snprintf(row[0], sizeof row[0], "%d of %d connected", have, need);
+        for (int i = 0; i < n; i++) rows[i] = row[i];
+        pcmenu_debug_list(pick ? "Controllers" : "Connect controllers", rows, n, -1, pick ? "L + R: join    A: done    B: back" : "B: back");
+        shown = 1;
+        int b = applet_btn('X', BTN_B), a = applet_btn('Z', BTN_A);
+        if (b && !heldb) { back = 1; break; }              /* a new press: the one that opened the applet does not count */
+        if (in && have >= need && (in >= max || in >= pads || (a && !helda))) break;
+        heldb = b; helda = a;
+        Sleep(30);
+    }
+    if (pick) nnpad_pick(back ? -1 : 0, NULL);
+    if (shown) {
+        pcmenu_debug_list("", NULL, -1, 0, NULL);
+        printf("nn::hid: ShowControllerSupport: %s\n", back ? "backed out (cancelled)" : pick ? "players chosen" : "enough controllers connected");
+    }
+    RET(back ? 0x183aca : 0);
 }
 
 #define H(n) "_ZN2nn3hid" n
 static const ImportDef hid_imports[] = {
     {H("18InitializeKeyboardEv"), hid_InitializeKeyboard}, {H("16GetKeyboardStateEPNS0_13KeyboardStateE"), hid_GetKeyboardState},  /* [Recomps#1] */
     {H("14InitializeNpadEv"), hid_InitializeNpad}, {H("24SetSupportedNpadStyleSetENS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE"), hid_SetSupportedNpadStyleSet},
+    {H("24GetSupportedNpadStyleSetEv"), hid_GetSupportedNpadStyleSet},
     {H("22SetSupportedNpadIdTypeEPKjm"), hid_SetSupportedNpadIdType}, {H("18SetNpadJoyHoldTypeENS0_15NpadJoyHoldTypeE"), hid_joycon_only},
     {H("15GetNpadStyleSetERKj"), hid_GetNpadStyleSet},
     {H("12GetNpadStateEPNS0_16NpadFullKeyStateERKj"), hid_GetNpadState_FullKey},
@@ -1218,6 +1367,8 @@ static const ImportDef hid_imports[] = {
     {H("21GetSixAxisSensorStateEPNS0_18SixAxisSensorStateERKNS0_19SixAxisSensorHandleE"), hid_GetSixAxisSensorState},
     {H("18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE"), hid_StartSixAxisSensor},
     {H("18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE"), hid_SendVibrationValue},
+    {H("21IsSixAxisSensorAtRestERKNS0_19SixAxisSensorHandleE"), hid_IsSixAxisSensorAtRest},
+    {H("21ShowControllerSupportERKNS0_20ControllerSupportArgE"), hid_ShowControllerSupport},
     {H("25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE"), hid_InitializeVibrationDevice},
 };
 

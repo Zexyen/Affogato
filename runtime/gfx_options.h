@@ -11,7 +11,7 @@ typedef struct {
     float scale;             /* internal resolution scale asked for (Vulkan: nvn_vk_draw.c rs_scale, 0.25 .. 2.0 since PR #8 (stephenjayakar); env AG_VK_SCALE wins) */
     int handheld;            /* 1: the game is told it runs handheld = it makes its own 1280x720 render targets instead of 1920x1080 */
     int aniso;               /* 0 = the game's own value; 2, 4, 8, 16 = at least that on samplers that filter between mip levels */
-    int overlay;             /* 1: frame time in the title bar and a "frame-time:" log line every second */
+    int overlay;             /* 1: frame rate and frame time on the picture (pcmenu.c pcmenu_perf), in the title bar and a "frame-time:" log line every second */
     int shader_skip;         /* shader_wait: 0 hold (a draw waits for its shader or pipeline: the frame is late), 1 skip (near a fight the draw is left out until they are ready; nvn_vk_m4.c skip_on; env AG_VK_NOHOLD wins) */
     int bc7_textures;       /* #54: 1 (default) = textures from `agbuild textures`' pack where it has them (nvn_gl.c pack_on); env AG_BC7_TEXTURES wins */
     int profile;            /* 0 custom (the keys as written), 1 low: scale, aniso and present are set by the profile (gfx_options.c) */
@@ -28,7 +28,7 @@ typedef struct {
                              * env AG_CUTSCENE_FPS wins; read by game_shim_eh.c h_fps_mode_set through that variable */
     float texture_lod_bias; /* [witchtime] the mip bias, -1 (0 = the game's own; no key since 2026-11-10); added to every sampler that uses
                              * mip maps (nvn_vk_draw.c sampler_get); env AG_TEXTURE_LOD_BIAS wins */
-    int model_lod_high;     /* [witchtime] model_lod = game (0) | highest (1); game_shim_eh.c h_model_lod through AG_MODEL_LOD */
+    int model_lod_high;     /* [witchtime] model_lod = game (0) | highest (1); game_shim_eh.c game_model_lod, through AG_MODEL_LOD at the start */
     int no_film_grain;      /* [witchtime] film_grain = on (the game's own) | off; nvn_vk_m4.c stage_fx */
     float aspect_ratio;     /* [witchtime] aspect_ratio = 16:9 (0: the game's own) | auto (-1: the window's shape, gfx_aspect_window) | <w>:<h>: the shape of the game's screen, at the next start; handed on as
                              * RECOMPS_ASPECT (game_shim_eh.c, r2_imports.c, nvn_vk_draw.c rs_xstretch), which wins when set */
@@ -43,6 +43,10 @@ typedef struct {
     float hdr_peak;         /* [witchtime] hdr_peak: the scene's brightest parts in nits with HDR on (80 .. 10000); 0 = auto (nvn_vk_draw.c hdr_var) */
     int ray_tracing;        /* [affogato] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env AG_RAY_TRACING wins */
     int hud_upscale;        /* [affogato] hud_upscale = off (0, default) | 2x (2) | 4x (4); nvn_vk_hudup.c (env AG_HUD_UPSCALE wins) */
+    char language[16];      /* [affogato] language = auto ("") | a code: nn::oe::GetDesiredLanguage (nnmisc.c desired_language); env AG_LANGUAGE wins */
+    int surround;           /* [affogato] audio_output = stereo (0) | surround (1: the game's own 5.1 mix goes to the device, nnaudio.c); at the next start; env AG_AUDIO_CHANNELS wins */
+    float volume;           /* [affogato] volume = 0 .. 200 in the file, 0 .. 2 here (1 = the game's own level; above it loud passages can clip); live (nnaudio.c convert) */
+    int effects_reduced;    /* [affogato] effects = game (0) | reduced (1); game_shim_eh.c game_effects, through AG_EFFECTS at the start */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: 60, or frame_rate above 60 (AG_PACE_120=0: 60 and the lifted limiter) */

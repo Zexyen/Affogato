@@ -2,6 +2,12 @@
 # (NVN texture-storage functions and the GM200 HAL by address, nn::mem::NumberLineAllocator) are not carried over: B3's main
 # imports no NumberLineAllocator; the NVN ones are found by name below (`nvn`, `vmethod`: no addresses in this file).
 
+# Not every small function is pure. These open a system service, which the lifted SDK cannot (it stops with exit code 4 at
+# svc 0x1f), and have host handlers in runtime/nnmisc.c and runtime/b3_imports.c: never list them here (from Hotel Luigi):
+#   _ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm
+#   _ZN2nn8settingseqERKNS0_8LanguageERKNS0_12LanguageCodeE
+#   _ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE (its Arg setters may be)
+
 # libc the game imports from the sdk: pure
 div
 

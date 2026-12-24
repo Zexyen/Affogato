@@ -166,6 +166,7 @@ static int rt_on(void) { return H.ext && H.ok >= 0; }
  *   bit 4: path tracing (AG_RT_PT, with bits 2 & 3; direct light traced at full size in place of the diffuse light image).
  * F6 steps through path tracing, hybrid, occlusion, shadows, GI, GI + reflections, and off live. */
 extern const char *display_title_note;             /* display.c */
+void pcmenu_note(const char *t);                   /* pcmenu.c: a few seconds at the top right of the picture */
 extern volatile LONG pcmenu_rt_key;                /* pcmenu.c pcmenu_gate: F6 presses, read on the pad's thread */
 static int g_rt_mode = -1, g_rt_alt;
 static int rt_mode(void) {
@@ -2084,11 +2085,13 @@ static void rt_present(void) {                     /* a frame ends (before fsr_p
     if (rt_on()) {
         static char name[96];
         rt_mode();
-        if (InterlockedExchange(&pcmenu_rt_key, 0)) g_rt_mode = g_rt_mode == 28 ? 15 : g_rt_mode == 15 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 4 : g_rt_mode == 4 ? 12 : g_rt_mode == 12 ? 0 : 28;
+        int key = InterlockedExchange(&pcmenu_rt_key, 0) != 0;
+        if (key) g_rt_mode = g_rt_mode == 28 ? 15 : g_rt_mode == 15 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 4 : g_rt_mode == 4 ? 12 : g_rt_mode == 12 ? 0 : 28;
         else if (name[0]) goto named;
         if (g_rt_mode & 16) snprintf(name, sizeof name, " - ray tracing: path tracing");
         else snprintf(name, sizeof name, " - ray tracing:%s%s%s%s%s", g_rt_mode & 1 ? " occlusion" : "", g_rt_mode & 2 ? " shadows" : "", g_rt_mode & 4 ? " bounce light" : "", (g_rt_mode & 12) == 12 ? " reflections" : "", g_rt_mode & 7 ? "" : " OFF");
         printf("nvn_vk_rt: frame %lld:%s\n", (long long)F.frame, name + 2); fflush(stdout);
+        if (key) pcmenu_note(name + 3);            /* on screen too, a fullscreen window has no title */
         named: display_title_note = name;
         rt_edit();
         rt_cmd();

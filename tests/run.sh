@@ -36,7 +36,7 @@ LIBS=(-lm -ldl -lpthread)
 
 # ---- the tests, one line each (the slow ones first)
 if printf 'static const unsigned char b[] = {\n#embed "tests/run.sh" limit(1)\n};\n' | "$CC" -Wno-c23-extensions -fsyntax-only -x c - 2>/dev/null; then
-    run='"$B" "$D"' t pcmenu_selftest "${POSIX[@]}" -Wno-c23-extensions -Wno-unused -I runtime/gen runtime/gfx_options.c runtime/plat_posix.c "${LIBS[@]}"
+    run='"$B" "$D"' t pcmenu_selftest "${POSIX[@]}" -Wno-c23-extensions -Wno-unused -I runtime/gen -I games/standin/runtime runtime/gfx_options.c runtime/plat_posix.c "${LIBS[@]}"
 else
     skip pcmenu_selftest "this compiler has no #embed: clang 19 or later"
 fi
@@ -54,6 +54,17 @@ if [ "$(uname -m)" = x86_64 ]; then t soft_fmaf -O1 -DSOFT_FMAF_TEST -x c runtim
 t mv_match
 t rs_pyramid
 t fsr_dither
+t language_pick -Werror -I games/standin/runtime
+t language_pick_short -Werror -DSHORT_LIST -I games/standin/runtime tests/language_pick_test.c
+t mouse_spin -Wextra -Werror -lm
+t mash_assist -Wextra -Werror
+t nnaudio "${POSIX[@]}" -I runtime/split runtime/plat_posix.c -lm -lpthread
+if printf '#include <SDL3/SDL.h>\n' | "$CC" -fsyntax-only -x c - 2>/dev/null; then
+    t kb_rebind "${POSIX[@]}" runtime/nnpad_sdl.c runtime/nnpad_renhdrum.c runtime/plat_posix.c -lSDL3 "${LIBS[@]}"
+    t renhdrum "${POSIX[@]}" runtime/nnpad_renhdrum.c -lSDL3 "${LIBS[@]}"
+else
+    skip kb_rebind "no SDL3 headers"; skip renhdrum "no SDL3 headers"
+fi
 t scene_step
 t step_whole
 t fps_counters -lm

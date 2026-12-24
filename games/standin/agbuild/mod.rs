@@ -24,8 +24,13 @@ pub const EXPORTS: &[&str] = &[
     "game_cam_ring",
     "game_cam_seq",
     "game_cutscene_fps",
+    "game_model_lod",
+    "game_effects",
     "game_mouse_cam",
     "game_mouse_cam_live",
+    "game_mouse_spin",
+    "game_mouse_spin_mrad",
+    "game_mash_assist",
 ];
 
 // ---- the one version this port handles

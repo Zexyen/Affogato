@@ -229,8 +229,8 @@
 			<p data-if="tab == 0">Window mode, window size, vertical sync and frame rate.</p>
 			<p data-if="tab == 1">Internal resolution, HDR output, and aspect handling.</p>
 			<p data-if="tab == 2">Upscalers, sharpening and frame generation. All experimental.</p>
-			<p data-if="tab == 3">Prompts, input devices and mouse right stick. Full keyboard &amp; controller button remapping is in PC Settings (F1 / Start + Select) or config/controllers.ini.</p>
-			<p data-if="tab == 4">The launcher itself, and a shortcut to the game.</p>
+			<p data-if="tab == 3">Prompts, sticks, rumble, input devices and the mouse. Full keyboard &amp; controller button remapping is in PC Settings (F1 / Start + Select) or config/controllers.ini.</p>
+			<p data-if="tab == 4">Language, sound, the performance overlay, the launcher itself and a shortcut to the game.</p>
 			<p class="small" data-if="tab == 1">{{ tex_note }}</p>
 			<p class="small" data-if="tab == 2 &amp;&amp; vendor_why != ''">{{ vendor_why }}</p>
 			<p class="small" data-if="tab == 2 &amp;&amp; (get_dlss || get_fsr4)"><span data-if="get_dlss">Get DLSS accepts the NVIDIA RTX SDKs license (github.com/NVIDIA/DLSS) and downloads NVIDIA's files. </span><span data-if="get_fsr4">Get FSR 4 accepts the AMD FSR SDK license (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and downloads AMD's files. </span>They stay in this folder: never share it with them.</p>

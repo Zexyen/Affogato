@@ -51,7 +51,7 @@ static int old_pacing(void) {
     if (g_old_pacing < 0) { const char *e = getenv("AG_OLD_PACING"); g_old_pacing = e && atoi(e) != 0; g_clockstat = getenv("AG_CLOCKSTAT") && atoi(getenv("AG_CLOCKSTAT")) != 0; }
     return g_old_pacing;
 }
-static void vsync_test_key(void);
+static void vsync_test_key(int hz);
 
 /* ---- Track V session 14: frame pacing against the DISPLAY.
  * (1) The display's vertical blanks are timed on a thread of their own (D3DKMTWaitForVerticalBlankEvent on the output of
@@ -146,6 +146,13 @@ void display_perf_thread(void) {
     if (g_pc_on && g_pc_n > 0) SetThreadSelectedCpuSets(GetCurrentThread(), g_pc_ids, (ULONG)g_pc_n);
 }
 static void precise_wait_until(LONGLONG target, HANDLE timer) {
+#ifdef __linux__
+    /* QueryPerformanceCounter is CLOCK_MONOTONIC in nanoseconds here (plat.h). Sleeping to an absolute time wakes within
+     * 20-50 us, without the half millisecond of spinning below that keeps a Steam Deck's clocks up and its fan on. */
+    (void)timer;
+    struct timespec ts = {(time_t)(target / 1000000000), (long)(target % 1000000000)};
+    if (target > 0) while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
+#else
     LARGE_INTEGER now, due;
     QueryPerformanceCounter(&now);
     LONGLONG left = target - now.QuadPart;
@@ -153,6 +160,7 @@ static void precise_wait_until(LONGLONG target, HANDLE timer) {
     due.QuadPart = -((left - g_freq.QuadPart / 2000) * 10000000 / g_freq.QuadPart);
     if (due.QuadPart < 0) { if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, 100); else Sleep((DWORD)(left * 1000 / g_freq.QuadPart)); }
     for (QueryPerformanceCounter(&now); now.QuadPart < target; QueryPerformanceCounter(&now)) YieldProcessor();
+#endif
 }
 static DWORD WINAPI vblank_thread(LPVOID arg) {
     (void)arg;
@@ -273,13 +281,18 @@ int oe_exit_request(void);                            /* nnmisc.c */
  * it is in front; a smaller window only after a click into the picture, so the title bar stays reachable for moving the
  * window (the user could not drag it: the clip pulled the cursor back). Esc (pause), losing the foreground (Alt+Tab, a click
  * elsewhere) and the end of the game let it go. The click that captures is not passed to the game (display_mouse_hold). */
-static volatile LONG g_mdx, g_mdy, g_mouse_want, g_mouse_hold;
+static volatile LONG g_mdx, g_mdy, g_mwheel, g_mouse_want, g_mouse_hold;
 static int g_mouse_clipped, g_mouse_grab;
 void display_mouse_want(int on) {
     InterlockedExchange(&g_mouse_want, on);
     if (g_hwnd) PostMessageA(g_hwnd, WM_APP + 7, 0, 0);       /* the window thread applies it */
 }
 void display_mouse_take(int *dx, int *dy) { *dx = InterlockedExchange(&g_mdx, 0); *dy = InterlockedExchange(&g_mdy, 0); }
+int display_mouse_wheel_take(void) {                        /* the wheel's notches since the last call (up > 0), for the F1 panel's rows */
+    LONG v = InterlockedExchange(&g_mwheel, 0);
+    if (v % 120) InterlockedAdd(&g_mwheel, v % 120);        /* a touchpad's part of a notch waits for the rest */
+    return (int)(v / 120);
+}
 int display_mouse_hold(void) {                              /* 1 while the buttons of the capturing click are still down */
     if (!g_mouse_hold) return 0;
     static const int b[5] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
@@ -361,6 +374,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         return DefWindowProcA(h, m, w, l);
     }
+    if (m == WM_MOUSEWHEEL) { InterlockedAdd(&g_mwheel, (LONG)(short)HIWORD(w)); return 0; }
     if ((m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || m == WM_MBUTTONDOWN || m == WM_XBUTTONDOWN) && g_mouse_want && !g_mouse_grab
         && GetForegroundWindow() == h) {
         g_mouse_grab = 1;
@@ -433,6 +447,11 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     if (visible) {                                   /* [Recomps#1] raw mouse movement for the mouse camera (WM_INPUT, foreground only) */
         RAWINPUTDEVICE rid = {1, 2, 0, g_hwnd};       /* generic desktop, mouse */
         RegisterRawInputDevices(&rid, 1, sizeof rid);
+        {   /* no input method on the game's window: an East Asian one takes Shift and letters for itself, or the focus */
+            HMODULE imm = LoadLibraryA("imm32.dll");
+            void *(WINAPI *assoc)(HWND, void *) = imm ? (void *)GetProcAddress(imm, "ImmAssociateContext") : NULL;
+            if (assoc) assoc(g_hwnd, NULL);
+        }
         atexit(mouse_release);
     }
     gfx_aspect_window(cw, ch);                       /* [witchtime] aspect_ratio = auto: the client size (borderless / fullscreen: the monitor) */
@@ -503,8 +522,9 @@ static SDL_Scancode vk_scancode(int vk) {
     case 0x21: return SDL_SCANCODE_PAGEUP;        case 0x22: return SDL_SCANCODE_PAGEDOWN;    case 0x23: return SDL_SCANCODE_END;
     case 0x24: return SDL_SCANCODE_HOME;          case VK_LEFT: return SDL_SCANCODE_LEFT;     case VK_UP: return SDL_SCANCODE_UP;
     case VK_RIGHT: return SDL_SCANCODE_RIGHT;     case VK_DOWN: return SDL_SCANCODE_DOWN;     case 0x2D: return SDL_SCANCODE_INSERT;
-    case 0x2E: return SDL_SCANCODE_DELETE;        case VK_LSHIFT: return SDL_SCANCODE_LSHIFT; case VK_RSHIFT: return SDL_SCANCODE_RSHIFT;
-    case VK_LCONTROL: return SDL_SCANCODE_LCTRL;  case VK_RCONTROL: return SDL_SCANCODE_RCTRL; case VK_LMENU: return SDL_SCANCODE_LALT;
+    case 0x2E: return SDL_SCANCODE_DELETE;        case VK_SHIFT: case VK_LSHIFT: return SDL_SCANCODE_LSHIFT; case VK_RSHIFT: return SDL_SCANCODE_RSHIFT;
+    case VK_CONTROL: case VK_LCONTROL: return SDL_SCANCODE_LCTRL; case VK_RCONTROL: return SDL_SCANCODE_RCTRL; case VK_MENU: case VK_LMENU: return SDL_SCANCODE_LALT;
+    case 0x14: return SDL_SCANCODE_CAPSLOCK;
     case VK_RMENU: return SDL_SCANCODE_RALT;      case 0xBA: return SDL_SCANCODE_SEMICOLON;   case 0xBB: return SDL_SCANCODE_EQUALS;
     case 0xBC: return SDL_SCANCODE_COMMA;         case 0xBD: return SDL_SCANCODE_MINUS;       case 0xBE: return SDL_SCANCODE_PERIOD;
     case 0xBF: return SDL_SCANCODE_SLASH;         case 0xC0: return SDL_SCANCODE_GRAVE;       case 0xDB: return SDL_SCANCODE_LEFTBRACKET;
@@ -709,6 +729,7 @@ static void window_event(SDL_Window *w, const SDL_Event *ev) {
         if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.scancode < SDL_SCANCODE_COUNT) g_keys[e.key.scancode] = e.key.down;
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) __atomic_fetch_or(&g_mbtn, SDL_BUTTON_MASK(e.button.button), __ATOMIC_SEQ_CST);
         if (e.type == SDL_EVENT_MOUSE_BUTTON_UP) __atomic_fetch_and(&g_mbtn, ~SDL_BUTTON_MASK(e.button.button), __ATOMIC_SEQ_CST);
+        if (e.type == SDL_EVENT_MOUSE_WHEEL) InterlockedAdd(&g_mwheel, (LONG)(e.wheel.y * 120.0f));
         if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) { memset((void *)g_keys, 0, sizeof g_keys); g_mbtn = 0; }      /* nothing stays held */
         if (e.type == SDL_EVENT_MOUSE_MOTION && !g_mouse_grab) { g_ptr_x = (LONG)e.motion.x; g_ptr_y = (LONG)e.motion.y; }      /* (a captured pointer has no place) */
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) g_ptr_x = g_ptr_y = -1;
@@ -900,7 +921,7 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
             ReleaseSRWLockExclusive(&g_vsync_lock);
             { LONG64 dt = g_defer_target; if (dt && n >= dt) nvn_front_post_present_flush(); }      /* session 14: the frame kept for this tick goes to the window now */
             WakeAllConditionVariable(&g_vsync_cv);
-            vsync_test_key();
+            vsync_test_key(g_pace_hz);
         }
     }
     for (;;) {
@@ -910,10 +931,11 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
         LONGLONG ms = (next.QuadPart - now.QuadPart) * 1000 / g_freq.QuadPart;
         if (ms > 0) Sleep((DWORD)ms); else next = now;
         if (g_vsync_event) { os_signal_event(g_vsync_event); InterlockedIncrement64(&g_vsync_signals); }
-        vsync_test_key();
+        vsync_test_key(60);
     }
 }
-static void vsync_test_key(void) {
+/* hz: the calls a second (the paced loop's frame_rate, the old loop's 60), so the seconds stay seconds */
+static void vsync_test_key(int hz) {
     {
         /* Test aid: AG_AUTOKEY=<letter>,<first second>,<every n seconds> presses a key now and then, so a run without a person can get
          * past "press any button". Only while this window is the foreground window, so the key never reaches another program. */
@@ -923,7 +945,7 @@ static void vsync_test_key(void) {
             key = 0;
             if (e && e[0]) { key = e[0]; first = 30; every = 5; sscanf(e + 1, ",%d,%d", &first, &every); if (every < 1) every = 1; }
         }
-        int hz = g_pace_hz > 0 ? g_pace_hz : 60, hold = (hz + 7) / 8;
+        int hold = (hz + 7) / 8;                     /* about 133 ms, 8 ticks at 60 */
         tick++;
         if (key && down && tick - down >= hold) { keybd_event((BYTE)key, 0, KEYEVENTF_KEYUP, 0); down = 0; }
         else if (key && !down && tick >= first * hz && (tick - first * hz) % (every * hz) == 0 && ((tick % (10 * hz) == 0 ? (void)printf("display: test key wanted, window foreground: %d%c", GetForegroundWindow() == g_hwnd, 10) : (void)0), 1) && (GetForegroundWindow() == g_hwnd || (SetForegroundWindow(g_hwnd), GetForegroundWindow() == g_hwnd))) { keybd_event((BYTE)key, 0, 0, 0); down = tick; printf("display: test key %c pressed at frame tick %d%c", key, tick, 10); }
@@ -964,6 +986,15 @@ int display_interval(void) { return (int)g_interval; }
 /* [Recomps#1] the interval the pacing uses: above 60 fps the lifted frame-rate patch asks for 0 (do not wait) at every
  * present; when display.c paces at frame_rate (g_pace_hz > 60) that is one of its ticks */
 static LONG64 eff_interval(void) { LONG iv = g_interval; return iv ? iv : g_pace_hz > 60 ? 1 : 0; }
+/* The next tick due after `prev` for present interval `iv`. The game counts an interval of 2 or more in the console's 60 Hz
+ * refreshes (2 = 30 fps, 3 = 20, 4 = 15), so it keeps that real time at any frame_rate; 1 is one tick of frame_rate. A 30 fps
+ * game that is made to run faster has to ask for interval 1 (a patch or override of its nvnWindowSetPresentInterval call). */
+static LONG64 next_due_tick(LONG64 prev, LONG64 iv) {
+    LONG64 hz = 60 / (iv > 0 ? iv : 1);
+    if (g_pace_hz == 60 || iv <= 1) return prev + iv;
+    if (hz >= g_pace_hz) return prev + 1;
+    return ((prev * hz / g_pace_hz + 1) * g_pace_hz + hz - 1) / hz;        /* the first tick of the next 1 / hz period */
+}
 void nvn_pf_pace(LONG64 ticks);            /* nvn_gl.c: timing scopes */
 /* AG_CLOCKSTAT=1: per 600 presented frames, the real time, the vsync signals sent, the refreshes the game counted
  * (600 = one step per presented frame) and the refreshes this thread slept through. */
@@ -988,6 +1019,18 @@ static void clock_stat(LONG64 n, LARGE_INTEGER now) {
         (long long)(g_cs_hist[0] - h_last[0]), (long long)(g_cs_hist[1] - h_last[1]), (long long)(g_cs_hist[2] - h_last[2]), (long long)(g_cs_hist[3] - h_last[3]), (long long)(late - late_last), 10);
     t_last = now; sig_last = sig; late_last = late; steps_last = g_cs_steps; memcpy(h_last, g_cs_hist, sizeof h_last);
 }
+void pcmenu_perf(int fps, double ms, int fg);              /* pcmenu.c: the performance overlay's numbers */
+/* Frame generation's pictures (nvn_vk_fg.c, render thread, one per generated picture sent to the window). The game's
+ * frames count its own presents only, so the overlay also shows what reaches the screen. */
+static volatile LONG g_fg_pics;
+void display_fg_picture(void) { InterlockedIncrement(&g_fg_pics); }
+static void perf_second(LONG64 frames, double ms) {        /* once a second: the overlay, its log line (frame_time_overlay = on) */
+    int fg = (int)InterlockedExchange(&g_fg_pics, 0);      /* (counted off every second, so turning the overlay on shows one second's) */
+    if (!gfx_options()->overlay || !frames) return;
+    if (fg) printf("frame-time: %.2f ms per frame over the last second (%lld frames; on screen with frame generation %lld)\n", ms, (long long)frames, (long long)frames + fg);
+    else printf("frame-time: %.2f ms per frame over the last second (%lld frames)\n", ms, (long long)frames);
+    pcmenu_perf((int)frames, ms, fg);
+}
 /* New pacing, part 1 (nvnQueuePresentTexture, after the frame is in the window): decides the refresh that shows it. */
 static void frame_queued(void) {
     static LARGE_INTEGER second_start;
@@ -1006,9 +1049,9 @@ static void frame_queued(void) {
         LONG64 held = InterlockedExchange64(&g_hold_ticks, 0);
         if (held) nvn_pf_pace(held);                               /* the hold of the finished frame is pacing time (it replaces the wait after the present) */
     } else {
-    LONG64 at = g_vsync_n + 1, iv = eff_interval();
+    LONG64 at = g_vsync_n + 1, iv = eff_interval(), due = next_due_tick(g_latch, iv);
     if (!iv) at = g_vsync_n;                                       /* interval 0: shown at once, nobody waits */
-    else if (at < g_latch + iv) at = g_latch + iv;
+    else if (at < due) at = due;
     g_latch = at;
     InterlockedExchange(&g_latch_pending, iv != 0);
     }
@@ -1023,9 +1066,9 @@ static void frame_queued(void) {
         char title[160];
         if (g_lockstep) printf("speed: frame %lld, %lld frames presented in the last %.2f s (%.1f per second)%c", (long long)n, (long long)second_frames,
                                (double)(now.QuadPart - second_start.QuadPart) / (double)g_freq.QuadPart, (double)second_frames * (double)g_freq.QuadPart / (double)(now.QuadPart - second_start.QuadPart), 10);
+        perf_second(second_frames, second_frames ? (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames : 0.0);
         if (gfx_options()->overlay && second_frames) {       /* track O: frame_time_overlay = on */
             double ms = (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames;
-            printf("frame-time: %.2f ms per frame over the last second (%lld frames)\n", ms, (long long)second_frames);
             snprintf(title, sizeof title, "%s - frame %lld - %lld fps - %.2f ms per frame%s", g_title, (long long)n, (long long)second_frames, ms, display_title_note);
         } else
         snprintf(title, sizeof title, "%s - frame %lld - %lld fps%s", g_title, (long long)n, (long long)second_frames, display_title_note);
@@ -1233,17 +1276,17 @@ static void l1_report(FILE *out) {
 void display_present_plan(int vulkan) {
     if (!vulkan || old_pacing()) return;
     pace_options();
-    LONG64 now_n = g_vsync_n, iv = eff_interval(), prev = g_latch, at = now_n + 1;
-    int on_time = iv && now_n < prev + iv && prev + iv - now_n <= 6;
+    LONG64 now_n = g_vsync_n, iv = eff_interval(), prev = g_latch, due = next_due_tick(prev, iv), at = now_n + 1;
+    int on_time = iv && now_n < due && due - now_n <= (iv > 1 ? 6 * g_pace_hz / 60 : 6);
     static int late_go = -1;
     if (late_go < 0) late_go = !(getenv("AG_PACE_LATE") && !atoi(getenv("AG_PACE_LATE")));
     if (!iv) at = now_n;
-    else if (at < prev + iv) at = prev + iv;
-    else if (late_go && now_n >= prev + iv) at = now_n;      /* issue 257: a late frame does not wait for one more tick (see the comment above) */
+    else if (at < due) at = due;
+    else if (late_go && now_n >= due) at = now_n;      /* issue 257: a late frame does not wait for one more tick (see the comment above) */
     g_latch = at;
     InterlockedExchange(&g_latch_pending, iv != 0);
     if (iv && !on_time) g_hold_late++;
-    l1_plan(iv && !on_time && now_n > prev + iv);      /* L1 (a frame queued after the tick it was due at = late) */
+    l1_plan(iv && !on_time && now_n > due);      /* L1 (a frame queued after the tick it was due at = late) */
     InterlockedExchange64(&g_hold_target, on_time && g_hold_on && !g_lockstep ? at : 0);
     InterlockedExchange(&g_planned, 1);
 }
@@ -1427,18 +1470,17 @@ void display_pace(void) {
     if (!g_interval) next = now;
     else if (left > 0) {
         static HANDLE timer;
-        LARGE_INTEGER after, due;
+        LARGE_INTEGER after;
         hitch_pacing(1);
         if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
-        due.QuadPart = -((left - g_freq.QuadPart / 2000) * 10000000 / g_freq.QuadPart);          /* relative, 100 ns units */
-        if (due.QuadPart < 0) { if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, 100); else Sleep((DWORD)(left * 1000 / g_freq.QuadPart)); }
-        for (QueryPerformanceCounter(&after); after.QuadPart < next.QuadPart; QueryPerformanceCounter(&after)) YieldProcessor();
+        precise_wait_until(next.QuadPart, timer);
+        QueryPerformanceCounter(&after);
         hitch_pacing(0);
         nvn_pf_pace(after.QuadPart - now.QuadPart);
     } else if (-left > frame_ticks) next.QuadPart = now.QuadPart - frame_ticks;
     if ((now.QuadPart - second_start.QuadPart) >= g_freq.QuadPart) {
         char title[160];
-        if (gfx_options()->overlay && second_frames) printf("frame-time: %.2f ms per frame over the last second (%lld frames)\n", (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames, (long long)second_frames);
+        perf_second(second_frames, second_frames ? (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames : 0.0);
         if (gfx_options()->overlay && second_frames) snprintf(title, sizeof title, "%s - frame %lld - %lld fps - %.2f ms per frame", g_title, (long long)n, (long long)second_frames, (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames);
         else
         snprintf(title, sizeof title, "%s - frame %lld - %lld fps", g_title, (long long)n, (long long)second_frames);
