@@ -97,6 +97,8 @@ IPSwitch text patches (`.pchtxt`) and IPS / IPS32 patches (`.ips`), the formats 
   0x100 (mods written with `@flag offset_shift 0x100` give image offsets directly), and an `.ips` offset means offset -
   0x100. Image offset = the address minus the module base; `agbuild nso2elf` writes the image at file offset 0x1000 +
   image offset (found through the ELF's PT_LOAD headers).
+- A patch may also write into the zero padding between a segment's end and its next 4 KiB page (a code cave): the segment
+  grows over it, and the lifter lifts what the game's code branches to there.
 - **Build ID**: every file must name the build ID of your main (`@nsobid-<id>` / `<id>.ips`); a file for another build
   or module is refused.
 

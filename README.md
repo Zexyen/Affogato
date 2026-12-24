@@ -24,7 +24,7 @@ generated locally into `targets/`, `build/`, `cache/` and `runtime/gen/`, which 
 | `runtime/` | The system layer the lifted code runs on: `nn::*` services, NVN on Vulkan / OpenGL, the in-game PC settings panel |
 | `launcher/` | One window to set up, build and play (C++17, SDL3, RmlUi). [`launcher/README.md`](launcher/README.md) |
 | `docs/` | Porting and architecture guides, including [`docs/SDK_VERSIONING.md`](docs/SDK_VERSIONING.md) |
-| `tests/`, `tools/lifter-check` | Tests of the shared code |
+| `tests/`, `tools/lifter-check` | Tests of the shared code (`tests/run.sh` builds and runs the C ones) |
 | `games/standin/` | The game folder, empty: it accepts no dump and patches nothing |
 
 The game folder holds everything that is true of one game only:
