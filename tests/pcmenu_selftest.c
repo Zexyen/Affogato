@@ -228,6 +228,12 @@ int main(int argc, char **argv) {
     assert(!strcmp(k_rows[rs].val[g_cur[rs]], "1.6"));
     assert(gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f);      /* fixed: the file's anisotropic_filtering = 8 is not used */
     int up = row_of("upscaler"); assert(up >= 0);
+    {   int db = row_of("deband");      /* from Moon River #75: not in the file: on */
+        assert(db >= 0 && !gfx_options()->no_deband && g_cur[db] == 0);
+        change(db, 1, 0); assert(gfx_options()->no_deband && !row_restart(db));
+        assert(gfx_ini_get("deband", buf, sizeof buf) && !strcmp(buf, "off"));
+        change(db, -1, 0); assert(!gfx_options()->no_deband);
+    }
     assert(!gfx_options()->upscaler && g_cur[up] == 0);      /* issue 118: not in the file: off */
     pcmenu_take_work(); change(up, 1, 0); assert(gfx_options()->upscaler == 1 && row_restart(up) && !(g_work & 4));      /* applies when the panel closes */
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3"));

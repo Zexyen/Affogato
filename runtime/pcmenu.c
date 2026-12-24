@@ -134,6 +134,8 @@ static const Row k_rows[] = {
      {"fsr", "dlss", "warp"}, {"FSR", "DLSS", "Motion Warp"}, PG_GRAPHICS},
     {"frame_generation_hud", "Frame generation: HUD", "On: the generator also gets each frame without the HUD, so health bars and prompts stay sharp on generated pictures. Off: the finished frame only (the HUD can smear). Try Off if the HUD flickers.", "AG_FG_HUD", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
+    {"deband", "Debanding", "Smooths the blocky colour bands of dark skies, fog and glows. Edges and texture are kept. Off shows the picture exactly as the game draws it.", "AG_DEBAND", "on", A_LIVE, 0,
+     {"on", "off"}, {"On", "Off"}, PG_GRAPHICS},      /* [witchtime] from Moon River #75 (nvn_vk_draw.c deband_want) */
     {"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU (edge-directed + neural filter). 2\xC3\x97 uses less VRAM; 4\xC3\x97 is sharpest for 4K. Applies live.", "AG_HUD_UPSCALE", "off", A_LIVE, 0,
      {"off", "2x", "4x"}, {"Off", "2\xC3\x97", "4\xC3\x97"}, PG_GRAPHICS},
     {"model_lod", "Model detail", "Highest: models keep their finest detail at any distance and far ones stay drawn. Weaker GPUs may lose frame rate.", "AG_MODEL_LOD", "game", A_MODEL, 0,
@@ -368,7 +370,7 @@ static void menu_init(void) {                              /* the first opening:
             else snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         }
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "ray_tracing") || !strcmp(r->key, "hud_upscale")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
+        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "ray_tracing") || !strcmp(r->key, "hud_upscale") || !strcmp(r->key, "deband")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
     controls_sync();
     if (!row_on(g_sel)) page_go();
