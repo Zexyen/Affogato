@@ -366,7 +366,9 @@ static int hud_up_init(void) {
     ci[0].stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci[0].stage.module = m_up; ci[0].stage.pName = "main"; ci[0].layout = g_hudup.pl;
     ci[1] = ci[0]; ci[1].stage.module = m_mip;
     VkPipeline pipes[2] = {NULL, NULL};
+    LONG64 t_mk = tk();
     VkResult r = vkCreateComputePipelines(V.device, g_pcache, 2, ci, NULL, pipes);
+    pc_dirty_time(t_mk);                           /* compiled, not found: the cache file is older than the cache */
     vkDestroyShaderModule(V.device, m_up, NULL);
     vkDestroyShaderModule(V.device, m_mip, NULL);
     if (r != VK_SUCCESS) return 0;

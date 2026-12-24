@@ -667,7 +667,9 @@ static int rt_setup(void) {                        /* render thread, once */
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = mod; ci.stage.pName = "main"; ci.layout = p == 10 ? H.split_pl : H.pl;
         if (p == 2) ci.flags = VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;
+        LONG64 t_mk = tk();
         VkResult r = vkCreateComputePipelines(V.device, g_pcache, 1, &ci, NULL, &H.pipe[p]);
+        pc_dirty_time(t_mk);
         vkDestroyShaderModule(V.device, mod, NULL);
         if (r != VK_SUCCESS) { rt_off("vkCreateComputePipelines failed"); return 0; }
     }
@@ -740,9 +742,11 @@ static VkPipeline rt_pipe(VStage *vs, int now) {
     VkPipelineRenderingCreateInfo ren = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &ren; gi.stageCount = 1; gi.pStages = &st; gi.pInputAssemblyState = &ia; gi.pRasterizationState = &rs; gi.pDynamicState = &ds; gi.layout = H.cap_pl;
+    LONG64 t_mk = tk();
     VkResult r = cpf_make(1, fnv(vh, "rt", 2), &gi, &rp->p);      /* [issue 368] the game's vertex stage: the driver-fault guard */
     vkDestroyShaderModule(V.device, vm, NULL);
     if (r != VK_SUCCESS) { rp->p = NULL; return NULL; }
+    pc_dirty_note(fnv(vh, "rt", 2), NULL, t_mk);
     rp->state = 1; H.bad--; H.pipes++;
     return rp->p;
 }
