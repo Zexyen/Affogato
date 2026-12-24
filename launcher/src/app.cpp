@@ -241,7 +241,7 @@ VendorFetch& vendor_fetch()
 bool has_dlss(const std::string& root)
 {
 #ifdef _WIN32
-	return file_exists(root + "/nvngx_dlss.dll") && file_exists(root + "/nvngx_dlssg.dll");    // (and frame generation's)
+	return file_exists(root + "/nvngx_dlss.dll");    // (frame generation's nvngx_dlssg.dll is optional: the game's log says when it is missing)
 #else
 	std::error_code ec;
 	for (const auto& e : std::filesystem::directory_iterator(root, ec))
@@ -523,7 +523,6 @@ void App::bind_model()
 	c.Bind("app_name", &app_name);
 	c.Bind("stale", &stale);
 	c.Bind("status_bad", &status_bad);
-	c.Bind("status_title", &status_title);
 	c.Bind("status_line", &status_line);
 	c.Bind("footer_info", &footer_info);
 	c.Bind("update_tag", &update_tag);
@@ -1125,63 +1124,51 @@ void App::refresh_title()
 	}
 	if (us == update::State::working)
 	{
-		status_title = "UPDATING";
 		status_line = message;
 	}
 	else if (us == update::State::failed)
 	{
 		status_bad = true;
-		status_title = "UPDATE FAILED";
 		status_line = message;
 	}
 	else if (runner.running() && (job == Job::build || (job == Job::textures && !stale)))
 	{
-		status_title = job == Job::build ? "BUILDING" : "CONVERTING";
 		status_line = job == Job::textures ? "Converting textures. Play stops it and starts the game."
 			: built ? "Building. Play shows how far it is." : "Building. Close the window any time; it resumes.";
 	}
 	else if (stale)
 	{
-		status_title = "UPDATED";
 		status_line = "Now " AG_VERSION ". Rebuild before you play.";
 	}
 	else if (returned_code > 0)
 	{
 		status_bad = true;
-		status_title = "THE GAME STOPPED";
 		status_line = "The game stopped with exit code " + std::to_string(returned_code) + ". Its log is in " + (paths.data.empty() ? "build/run." : paths.logs + ".");
 	}
 	else if (built && us == update::State::available)
 	{
-		status_title = "UPDATE AVAILABLE";
 		status_line = tag + " is out. Update installs it; Play starts this version.";
 	}
 	else if (built)
 	{
-		status_title = returned_code == 0 ? "WELCOME BACK" : "READY";
-		status_line = returned_code == 0 ? "Welcome back." : "Ready to play.";
+		status_line = "Ready to play.";
 	}
 	else
 	{
-		status_title = "NOT BUILT YET";
 		status_line = "Set up the build to play.";
 	}
-	const char* driver = gpu ? SDL_GetGPUDeviceDriver(gpu) : nullptr;
 	int mods_on = 0;
 	const SetupState st = SetupState::read(paths.build);
 	std::string mods_err;
 	for (const ModEntry& m : list_mods(paths, st.mods_dir.empty() ? paths.mods : st.mods_dir, mods_err))
 		mods_on += m.on;
-	footer_info = std::string(AG_VERSION " · ") + (driver && !std::strcmp(driver, "vulkan") ? "Vulkan" : driver ? driver : "") +
-		(pads.empty() ? " · Keyboard and mouse" : " · Controller connected");
+	footer_info = std::string(AG_VERSION) + (pads.empty() ? " · Keyboard and mouse" : " · Controller connected");
 	if (built)
 	{
-		footer_info += " · Built " + when_built + " from your dump";
+		footer_info += " · Built " + when_built;
 		if (mods_on)
 			footer_info += ", " + std::to_string(mods_on) + (mods_on == 1 ? " mod on" : " mods on");
 	}
-	if (!update_tag.empty() && us == update::State::available)
-		footer_info += " · Update " + update_tag + " available";
 	version = AG_VERSION;
 	// the staircase of bars
 	menu.clear();
@@ -1202,7 +1189,6 @@ void App::refresh_title()
 	model.DirtyVariable("built");
 	model.DirtyVariable("stale");
 	model.DirtyVariable("status_bad");
-	model.DirtyVariable("status_title");
 	model.DirtyVariable("status_line");
 	model.DirtyVariable("footer_info");
 	model.DirtyVariable("update_tag");
@@ -1406,7 +1392,7 @@ void App::refresh_settings(int bumped)
 	else
 		std::snprintf(note, sizeof note, "Normally made after a build. Takes about 16 GB of disk (%.0f GB free), 16 minutes on 4 cores, roughly 33 on a Steam Deck. Less CPU work while playing, a sharper picture.", room / 1e9);
 	tex_note = TEXTURES ? note : "";
-	tex_action = !TEXTURES || !built || complete || room + used < need ? "" : used > 0 ? "CONTINUE" : "CONVERT";
+	tex_action = !TEXTURES || !built || complete || room + used < need ? "" : used > 0 ? "Continue" : "Convert";
 	tex_remove = TEXTURES && used > 0;
 	tex_switch = !TEXTURES || !complete ? "" : on ? "Turn off" : "Turn on";
 	for (const char* v : {"tex_note", "tex_action", "tex_remove", "tex_switch"})
@@ -1473,7 +1459,8 @@ void App::get_runtimes(const char* vendor)
 		VendorFetch& f = vendor_fetch();
 		std::lock_guard<std::mutex> l(f.m);
 		f.busy = false;
-		f.said = code ? (last.empty() ? "The download did not start" : last) : "";
+		// (exit 0 with "left as it is": the player's own copy of another set stays, and the row says why nothing came)
+		f.said = code ? (last.empty() ? "The download did not start" : last) : last.find("left as it is") != std::string::npos ? last : "";
 		f.gen++;
 	}).detach();
 	refresh_settings();
@@ -1819,8 +1806,8 @@ void App::play()
 	{
 		play_only = false;                       // the launcher stays until the game matches it
 		go("build");
-		build_error = runner.running() ? "This game was built by an older version. Stop the texture conversion, then press REBUILD."
-			: "This game was built by an older version. Press REBUILD to update it.";
+		build_error = runner.running() ? "This game was built by an older version. Stop the texture conversion, then press Rebuild."
+			: "This game was built by an older version. Press Rebuild to update it.";
 		model.DirtyVariable("build_error");
 		return;
 	}
@@ -1835,9 +1822,8 @@ void App::play()
 		play_only = false;                       // nothing to play: the launcher stays, and says why
 		go_now("title");                         // (go() would open the title after this, and its refresh_title wipe the reason)
 		status_bad = true;
-		status_title = "NOT READY";
 		status_line = g.error;
-		for (const char* v : {"status_bad", "status_title", "status_line"})
+		for (const char* v : {"status_bad", "status_line"})
 			model.DirtyVariable(v);
 		return;
 	}

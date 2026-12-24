@@ -84,7 +84,7 @@ private:
 	// what the screens show (the data model "ag")
 	Rml::String screen = "title";
 	bool built = false, status_bad = false;
-	Rml::String status_title, status_line, footer_info, version;
+	Rml::String status_line, footer_info, version;
 	std::vector<MenuRow> menu;
 	Rml::String update_tag;            // a newer release to install, or empty
 	bool stale = false;                // built by another release than this launcher
