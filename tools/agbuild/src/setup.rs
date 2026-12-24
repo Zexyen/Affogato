@@ -458,7 +458,27 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
             Target::MacOS => "macOS",
             Target::Linux => "Linux",
         };
-        build_run(&[]).map_err(|e| Fail(format!("the compiler cannot build and run a {} program\n{}", os, e)))?;
+        let rejected = link::prebuilt_rejected(cx.root());
+        if let Some(why) = &rejected {
+            say(format!("  runtime: {}", why));
+        }
+        build_run(&[]).map_err(|e| {
+            Fail(match &rejected {
+                // a release's bundled clang has no system headers: the runtime can only come from prebuilt/
+                Some(why) => format!(
+                    "{}, and this PC cannot build the runtime itself. Reinstall {}{}\n{}",
+                    why.trim_end_matches(": the runtime is built here"),
+                    if t.windows() { "the release" } else { "the release, or install your distribution's C headers" },
+                    if t.windows() {
+                        ". If the antivirus removed affogato-runtime.exe from prebuilt\\, restore it and allow the game folder first"
+                    } else {
+                        ""
+                    },
+                    e
+                ),
+                None => format!("the compiler cannot build and run a {} program\n{}", os, e),
+            })
+        })?;
         let linker = t.linker();
         build_run(&linker.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|e| {
             Fail(format!(

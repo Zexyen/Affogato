@@ -858,6 +858,19 @@ pub fn has_prebuilt(repo: &Path) -> bool {
     prebuilt(repo, Target::host(), &mut |_| {}).is_some()
 }
 
+/// why a release's prebuilt/ (it has a manifest.json) is not used: None when it is, or when there is none (a checkout)
+pub fn prebuilt_rejected(repo: &Path) -> Option<String> {
+    let manifest = repo.join(PREBUILT).join("manifest.json");
+    if !manifest.is_file() {
+        return None;
+    }
+    let mut why = None;
+    if prebuilt(repo, Target::host(), &mut |l| why = Some(l)).is_some() {
+        return None;
+    }
+    Some(why.unwrap_or_else(|| format!("{}/manifest.json cannot be read", PREBUILT)))
+}
+
 /// libraries the prebuilt runtime needs that this system does not have (game.so is made later). Linux: the sonames ldd
 /// does not find. Windows: the DLLs affogato-game.exe imports that are neither beside it (build/, prebuilt/) nor in
 /// System32 (the Media Foundation DLLs are missing from Windows N editions without the Media Feature Pack).
@@ -946,6 +959,31 @@ mod tests {
         assert_eq!(files_hash(&d, &list), h);
         fs::write(d.join("runtime/a.c"), "edited").unwrap();
         assert_ne!(files_hash(&d, &list), h);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// a release whose prebuilt/ lost a file (an antivirus removed affogato-runtime.exe) says which one
+    #[test]
+    fn prebuilt_rejected_says_why() {
+        let d = std::env::temp_dir().join(format!("ag_prebuilt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("runtime")).unwrap();
+        fs::write(d.join("runtime/a.c"), "a").unwrap();
+        assert_eq!(prebuilt_rejected(&d), None); // a checkout: no prebuilt/
+        fs::create_dir_all(d.join(PREBUILT)).unwrap();
+        fs::write(d.join(PREBUILT).join("manifest.json"), "{").unwrap();
+        assert_eq!(prebuilt_rejected(&d).unwrap(), "prebuilt/manifest.json cannot be read");
+        let files = runtime_files(Target::host());
+        let m = json!({"files": files, "sources": sources_hash(&d)});
+        fs::write(d.join(PREBUILT).join("manifest.json"), m.to_string()).unwrap();
+        for f in &files[1..] {
+            fs::write(d.join(PREBUILT).join(f), "").unwrap();
+        }
+        assert_eq!(prebuilt_rejected(&d).unwrap(), format!("prebuilt/ is incomplete (no {}): the runtime is built here", files[0]));
+        fs::write(d.join(PREBUILT).join(files[0]), "").unwrap();
+        assert_eq!(prebuilt_rejected(&d), None);
+        fs::write(d.join("runtime/a.c"), "edited").unwrap();
+        assert!(prebuilt_rejected(&d).unwrap().contains("other runtime sources"));
         fs::remove_dir_all(&d).unwrap();
     }
 
