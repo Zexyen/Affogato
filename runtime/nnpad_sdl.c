@@ -180,7 +180,7 @@ static const char *const g_default_ini =
 "trigger_threshold = 0.33\r\n"
 "; Vibration: on / off and a strength factor (0..2)\r\n"
 "rumble = on\r\n"
-"rumble_strength = 1.0\r\n"
+"rumble_strength = 1.00\r\n"
 "; HD rumble on a DualSense (RenHDrum, USB and Bluetooth): on / off. Off, or on another pad: plain rumble.\r\n"
 "hd_rumble = on\r\n"
 "; Button prompts the game shows: auto (follows what you use, at once: a PlayStation pad -> playstation, an Xbox pad -> xbox,\r\n"
