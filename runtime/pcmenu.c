@@ -22,6 +22,9 @@
  * matching the generic dark-slate launcher theme (launcher/ui/launcher.rcss). The same drawing makes the first-start screen
  * (draw_prep) for nvn_vk_draw.c.
  * Some rows are not graphics.ini's: button_prompts, swap_confirm and layout, of controllers.ini.
+ * The rows stand on tabs (PG_DISPLAY .. PG_GENERAL: L / R, Q / E, Tab or a click), and the two remapping pages open from Controls;
+ * a page with more rows than fit scrolls, with a bar to click or drag. A new row: one entry in k_rows with the page it goes on
+ * (its place there is its place in the table), and gfx_options.c's reader and gfx_option_set for its key.
  * Test aids: AG_PCMENU_SHOT=<folder> (nvn_vk_pcmenu.c), AG_PCMENU_OPEN=<seconds> opens it that long after the first pad
  * read (for scripted runs without keys), AG_PCMENU_LOG=1 logs each input step. */
 #include <windows.h>
@@ -67,79 +70,89 @@ enum {
     A_MCAM, A_MSENS, A_MINV, A_KB_BIND, A_KB_RESET,
     A_PAD_BIND, A_PAD_RESET
 };
+enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLS, PG_GENERAL, PG_TABS, PG_KB = PG_TABS, PG_PAD, PG_ALL = -1 };      /* PG_TABS: how many are tabs; PG_ALL: on every tab */
+static const char *const k_tabs[PG_TABS] = {"Display", "Graphics", "Controls", "General"};
 #define ROW_VALUES 16
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
     int apply, optional;
     const char *val[ROW_VALUES], *name[ROW_VALUES];
-    int page, slot;                                        /* page: 0 Main, 1 Keyboard & Mouse, 2 Controller; slot: KB_N idx or Pro button 0..15 */
+    int page, slot;                                        /* page: PG_*; slot (PG_KB, PG_PAD): KB_N idx or Pro button 0..15 */
 } Row;
-#define KB_ROW(key, label, slot) {key, label, "Enter or click to bind a key or mouse button. Del or right-click unbinds. Saved to controllers.ini.", NULL, NULL, A_KB_BIND, 0, {0}, {0}, 1, slot}
-#define PAD_ROW(key, label, slot) {key, label, "A / Enter to press a controller button (swaps if used), Left / Right to cycle, Del / X / right-click to unbind.", NULL, NULL, A_PAD_BIND, 0, {0}, {0}, 2, slot}
+#define KB_ROW(key, label, slot) {key, label, "Enter or click to bind a key or mouse button. Del or right-click unbinds. Saved to controllers.ini.", NULL, NULL, A_KB_BIND, 0, {0}, {0}, PG_KB, slot}
+#define PAD_ROW(key, label, slot) {key, label, "A / Enter to press a controller button (swaps if used), Left / Right to cycle, Del / X / right-click to unbind.", NULL, NULL, A_PAD_BIND, 0, {0}, {0}, PG_PAD, slot}
 static const Row k_rows[] = {
+    /* ---- Display ---- */
     {"window", "Display mode", "Windowed: a window of the size below. Borderless and fullscreen cover the monitor the window is on.", NULL, "windowed", A_WINDOW, 0,
-     {"windowed", "borderless", "fullscreen"}, {"Windowed", "Borderless", "Fullscreen"}, 0, 0},
+     {"windowed", "borderless", "fullscreen"}, {"Windowed", "Borderless", "Fullscreen"}, PG_DISPLAY},
     {"size", "Window size", "The window's size in windowed mode. The game is drawn at the internal resolution and shown at this size.", "AG_WINDOW", NULL, A_SIZE, 0,
-     {"1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"}, {"1280 \xC3\x97 720", "1600 \xC3\x97 900", "1920 \xC3\x97 1080", "2560 \xC3\x97 1440", "3840 \xC3\x97 2160"}, 0, 0},
+     {"1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"}, {"1280 \xC3\x97 720", "1600 \xC3\x97 900", "1920 \xC3\x97 1080", "2560 \xC3\x97 1440", "3840 \xC3\x97 2160"}, PG_DISPLAY},
     {"vsync", "Vertical sync", "Auto: locked to a multiple of the target rate, else the program's own clock. Off: no waiting, tearing allowed. On: the swapchain's FIFO.", "AG_VK_PRESENT", "auto", A_VSYNC, 0,
-     {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}, 0, 0},
+     {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}, PG_DISPLAY},
     {"frame_rate", "Frame rate", "Target frame rate (60 to 960 fps; any integer can be set in graphics.ini). Applies at the next start.", "AG_FRAME_RATE", "60", A_RESTART, 0,
      {"60", "90", "120", "144", "165", "180", "240", "360", "480", "720", "960"},
-     {"60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "180 fps", "240 fps", "360 fps", "480 fps", "720 fps", "960 fps"}, 0, 0},
+     {"60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "180 fps", "240 fps", "360 fps", "480 fps", "720 fps", "960 fps"}, PG_DISPLAY},
     {"cutscene_fps", "Cutscene frame rate", "30 fps as on the console, or 60 fps when frame rate is 60. Above 60 fps cutscenes match the target frame rate.", "AG_CUTSCENE_FPS", "30", A_CUT, 0,
-     {"30", "60"}, {"30 fps", "60 fps"}, 0, 0},
+     {"30", "60"}, {"30 fps", "60 fps"}, PG_DISPLAY},
+    {"hdr", "HDR", "Auto: HDR output while the desktop's HDR is on for this monitor. The scene's lights go above white, up to HDR peak; menus and the HUD stay at white.", NULL, "auto", A_LIVE, 0,
+     {"auto", "off", "on"}, {"Auto", "Off", "On"}, PG_DISPLAY},
+    {"hdr_format", "HDR format", "HDR10: 10-bit PQ BT.2020. scRGB: 16-bit linear float (where supported by the display driver).", NULL, "hdr10", A_LIVE, 0,
+     {"hdr10", "scrgb"}, {"HDR10", "scRGB"}, PG_DISPLAY},
+    {"hdr_paper_white", "HDR white", "How bright the game's white is with HDR on. Auto: the desktop's brightness of SDR programs.", NULL, "auto", A_LIVE, 0,
+     {"auto", "100", "150", "200", "250", "300", "400"}, {"Auto", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits", "400 nits"}, PG_DISPLAY},
+    {"hdr_peak", "HDR peak", "How bright the scene's brightest parts get with HDR on: your monitor's peak brightness. Auto: what the desktop says (Linux), 1000 on Windows.", NULL, "auto", A_LIVE, 0,
+     {"auto", "400", "600", "800", "1000", "1500", "2000", "4000"}, {"Auto", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits", "2000 nits", "4000 nits"}, PG_DISPLAY},
+    {"hdr_gamma", "HDR gamma", "How the game's colours are read with HDR on. Gamma 2.2: deep blacks, like an SDR monitor. sRGB: lighter dark tones.", NULL, "2.2", A_LIVE, 0,
+     {"2.2", "srgb"}, {"Gamma 2.2", "sRGB"}, PG_DISPLAY},
+    {"aspect", "Picture fit", "Keep shape: the picture keeps its shape, with black bars on a window of another shape. Stretch: it fills the window.", NULL, "keep", A_LIVE, 0,
+     {"keep", "stretch"}, {"Keep shape", "Stretch"}, PG_DISPLAY},
+
+    /* ---- Graphics ---- */
     {"resolution_scale", "Internal resolution", "The size the game renders at, times its own. Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "AG_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
-     {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, 0, 0},
+     {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, PG_GRAPHICS},
     {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces direct lighting with ray-traced light, bounce GI and reflections; Hybrid adds RT occlusion, shadows, GI and reflections. Press F6 to cycle live. Applies at the next start.", "AG_RAY_TRACING", "off", A_RESTART, 0,
-     {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}, 0, 0},
+     {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}, PG_GRAPHICS},
     {"upscaler", "Upscaling", "Experimental: FSR 3.1, DLSS or FSR 4. Native AA smooths jagged edges, shimmer and fading objects over frames. Quality to Ultra Performance draw the scene smaller and upscale it (above 900p). DLAA and DLSS (Windows and Linux) and FSR 4 (Windows) need their vendor's files beside affogato-launcher (Get DLSS and Get FSR 4 in the launcher's Upscaling settings download them), else FSR 3.1 runs. Applies when this panel closes.", "AG_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
       "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance"},
      {"Off", "FSR 3 Native AA", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance", "FSR 3 Ultra Performance", "DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "DLSS Ultra Performance",
-      "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance"}, 0, 0},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
+      "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance"}, PG_GRAPHICS},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
     {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 3, DLSS or FSR 4 alike). Needs Upscaling on. High values can show bright outlines and more noise.", "AG_SHARPNESS", "0", A_LIVE, 0,
-     {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}, 0, 0},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
+     {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
     {"frame_generation", "Frame generation", "Experimental, Windows. A generated picture between every two frames: twice the frame rate on screen, about half a frame more delay. Needs Upscaling on, a 120 Hz display (or vsync off) and the vendor's files beside affogato-launcher.exe (Get FSR 4 or Get DLSS in the launcher's Upscaling settings).", "AG_FRAMEGEN", "off", A_LIVE, 0,
-     {"off", "on"}, {"Off", "On"}, 0, 0},      /* [witchtime] issue 119 (nvn_vk_fg.c) */
+     {"off", "on"}, {"Off", "On"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fg.c) */
     {"frame_generator", "Frame generation: type", "Whose frame generation makes the pictures. FSR: AMD's amd_fidelityfx_loader_vk.dll and amd_fidelityfx_framegeneration_vk.dll. DLSS: NVIDIA's nvngx_dlss.dll and nvngx_dlssg.dll (RTX 40 or newer). Copy them beside affogato-launcher.exe.", NULL, "fsr", A_LIVE, 0,
-     {"fsr", "dlss"}, {"FSR", "DLSS"}, 0, 0},
+     {"fsr", "dlss"}, {"FSR", "DLSS"}, PG_GRAPHICS},
     {"frame_generation_hud", "Frame generation: HUD", "On: the generator also gets each frame without the HUD, so health bars and prompts stay sharp on generated pictures. Off: the finished frame only (the HUD can smear). Try Off if the HUD flickers.", "AG_FG_HUD", "on", A_LIVE, 0,
-     {"on", "off"}, {"On", "Off"}, 0, 0},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
-    {"hdr", "HDR", "Auto: HDR output while the desktop's HDR is on for this monitor. The scene's lights go above white, up to HDR peak; menus and the HUD stay at white.", NULL, "auto", A_LIVE, 0,
-     {"auto", "off", "on"}, {"Auto", "Off", "On"}, 0, 0},
-    {"hdr_format", "HDR format", "HDR10: 10-bit PQ BT.2020. scRGB: 16-bit linear float (where supported by the display driver).", NULL, "hdr10", A_LIVE, 0,
-     {"hdr10", "scrgb"}, {"HDR10", "scRGB"}, 0, 0},
-    {"hdr_paper_white", "HDR white", "How bright the game's white is with HDR on. Auto: the desktop's brightness of SDR programs.", NULL, "auto", A_LIVE, 0,
-     {"auto", "100", "150", "200", "250", "300", "400"}, {"Auto", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits", "400 nits"}, 0, 0},
-    {"hdr_peak", "HDR peak", "How bright the scene's brightest parts get with HDR on: your monitor's peak brightness. Auto: what the desktop says (Linux), 1000 on Windows.", NULL, "auto", A_LIVE, 0,
-     {"auto", "400", "600", "800", "1000", "1500", "2000", "4000"}, {"Auto", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits", "2000 nits", "4000 nits"}, 0, 0},
-    {"hdr_gamma", "HDR gamma", "How the game's colours are read with HDR on. Gamma 2.2: deep blacks, like an SDR monitor. sRGB: lighter dark tones.", NULL, "2.2", A_LIVE, 0,
-     {"2.2", "srgb"}, {"Gamma 2.2", "sRGB"}, 0, 0},
-    {"aspect", "Picture fit", "Keep shape: the picture keeps its shape, with black bars on a window of another shape. Stretch: it fills the window.", NULL, "keep", A_LIVE, 0,
-     {"keep", "stretch"}, {"Keep shape", "Stretch"}, 0, 0},
+     {"on", "off"}, {"On", "Off"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
     {"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU (edge-directed + neural filter). 2\xC3\x97 uses less VRAM; 4\xC3\x97 is sharpest for 4K. Applies live.", "AG_HUD_UPSCALE", "off", A_LIVE, 0,
-     {"off", "2x", "4x"}, {"Off", "2\xC3\x97", "4\xC3\x97"}, 0, 0},
-    {"button_prompts", "Button prompts", "Which buttons the game shows. Auto follows what you use, pad, keyboard or mouse. The others always show that set.", NULL, "auto", A_PROMPTS, 0,
-     {"auto", "playstation", "xbox", "switch", "keyboard"}, {"Auto", "PlayStation", "Xbox", "Switch", "Keyboard"}, 0, 0},
-    {"swap_confirm", "Swap Confirm", "Menus confirm with B and go back with A, and show it. Gameplay and the keyboard stay the same. This panel follows when it next opens.", NULL, "off", A_MENU_SWAP, 0,
-     {"off", "on"}, {"Off", "On"}, 0, 0},
-    {"layout", "Face buttons", "Position: the right button acts as A, as on a Switch. Printed letter: the button marked A, Cross as A on PlayStation pads. Prompts follow.", NULL, "auto", A_LAYOUT, 0,
-     {"auto", "positional", "labels"}, {"Auto", "Position", "Printed letter"}, 0, 0},
-    {"kb_controls", "Keyboard & Mouse", "Rebind every key, mouse button and stick direction. Saved to config/controllers.ini.", NULL, "open", A_PAGE_KB, 0,
-     {"open"}, {"Configure"}, 0, 0},
-    {"pad_controls", "Controller Buttons", "Remap any Switch controller button to another button or unbind it. Saved to config/controllers.ini.", NULL, "open", A_PAGE_PAD, 0,
-     {"open"}, {"Configure"}, 0, 0},
-    {"quit", "Quit to desktop", "Ends the game, as closing its window does. Progress since the last save is lost. A asks once more first.", NULL, "quit", A_QUIT, 0,
-     {"quit"}, {"Quit"}, 0, 0},      /* issues 212, 277: a pad-only player in fullscreen had no way out */
+     {"off", "2x", "4x"}, {"Off", "2\xC3\x97", "4\xC3\x97"}, PG_GRAPHICS},
 
-    /* ---- Page 1: Keyboard & Mouse remapping ---- */
+    /* ---- Controls ---- */
+    {"button_prompts", "Button prompts", "Which buttons the game shows. Auto follows what you use, pad, keyboard or mouse. The others always show that set.", NULL, "auto", A_PROMPTS, 0,
+     {"auto", "playstation", "xbox", "switch", "keyboard"}, {"Auto", "PlayStation", "Xbox", "Switch", "Keyboard"}, PG_CONTROLS},
+    {"swap_confirm", "Swap Confirm", "Menus confirm with B and go back with A, and show it. Gameplay and the keyboard stay the same. This panel follows when it next opens.", NULL, "off", A_MENU_SWAP, 0,
+     {"off", "on"}, {"Off", "On"}, PG_CONTROLS},
+    {"layout", "Face buttons", "Position: the right button acts as A, as on a Switch. Printed letter: the button marked A, Cross as A on PlayStation pads. Prompts follow.", NULL, "auto", A_LAYOUT, 0,
+     {"auto", "positional", "labels"}, {"Auto", "Position", "Printed letter"}, PG_CONTROLS},
+    {"kb_controls", "Keyboard & Mouse", "Rebind every key, mouse button and stick direction. Saved to config/controllers.ini.", NULL, "open", A_PAGE_KB, 0,
+     {"open"}, {"Configure"}, PG_CONTROLS},
+    {"pad_controls", "Controller Buttons", "Remap any Switch controller button to another button or unbind it. Saved to config/controllers.ini.", NULL, "open", A_PAGE_PAD, 0,
+     {"open"}, {"Configure"}, PG_CONTROLS},
+
+    /* ---- General ---- */
+    /* ---- On every tab ---- */
+    {"quit", "Quit to desktop", "Ends the game, as closing its window does. Progress since the last save is lost. A asks once more first.", NULL, "quit", A_QUIT, 0,
+     {"quit"}, {"Quit"}, PG_ALL},      /* issues 212, 277: a pad-only player in fullscreen had no way out */
+
+    /* ---- PG_KB: Keyboard & Mouse remapping ---- */
     {"mouse_camera", "Mouse camera", "The mouse turns the camera once you click the game window. Right stick: as a stick, with its dead zone and top speed.", NULL, "on", A_MCAM, 0,
-     {"off", "stick", "on"}, {"Off", "Right stick", "On"}, 1, 0},
+     {"off", "stick", "on"}, {"Off", "Right stick", "On"}, PG_KB},
     {"mouse_sensitivity", "Mouse sensitivity", "How far the mouse turns the camera. 1.0 \xC3\x97: about 0.06 degrees a count.", NULL, "1.0", A_MSENS, 0,
-     {"0.4", "0.6", "0.8", "1.0", "1.25", "1.5", "2.0", "3.0"}, {"0.4 \xC3\x97", "0.6 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.25 \xC3\x97", "1.5 \xC3\x97", "2.0 \xC3\x97", "3.0 \xC3\x97"}, 1, 0},
+     {"0.4", "0.6", "0.8", "1.0", "1.25", "1.5", "2.0", "3.0"}, {"0.4 \xC3\x97", "0.6 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.25 \xC3\x97", "1.5 \xC3\x97", "2.0 \xC3\x97", "3.0 \xC3\x97"}, PG_KB},
     {"mouse_invert_y", "Mouse invert Y", "On: the mouse up turns the camera down.", NULL, "off", A_MINV, 0,
-     {"off", "on"}, {"Off", "On"}, 1, 0},
+     {"off", "on"}, {"Off", "On"}, PG_KB},
     KB_ROW("kb_ls_up",    "Left Stick Up",       17),
     KB_ROW("kb_ls_down",  "Left Stick Down",     19),
     KB_ROW("kb_ls_left",  "Left Stick Left",     16),
@@ -166,9 +179,9 @@ static const Row k_rows[] = {
     KB_ROW("kb_plus",     "Plus",                10),
     KB_ROW("kb_minus",    "Minus",               11),
     {"kb_reset", "Reset keyboard defaults", "Restores all keyboard & mouse bindings to their built-in defaults. Press twice to confirm.", NULL, "reset", A_KB_RESET, 0,
-     {"reset"}, {"Reset"}, 1, 0},
+     {"reset"}, {"Reset"}, PG_KB},
 
-    /* ---- Page 2: Controller Button remapping (all 16 Switch Pro buttons) ---- */
+    /* ---- PG_PAD: Controller Button remapping (all 16 Switch Pro buttons) ---- */
     PAD_ROW("pad_l",      "L",                    6),
     PAD_ROW("pad_zl",     "ZL",                   8),
     PAD_ROW("pad_l3",     "Left Stick Press (L3)", 4),
@@ -186,7 +199,7 @@ static const Row k_rows[] = {
     PAD_ROW("pad_left",   "D-Pad Left",          12),
     PAD_ROW("pad_right",  "D-Pad Right",         14),
     {"pad_reset", "Reset controller defaults", "Restores all controller button remaps to the standard Switch layout. Press twice to confirm.", NULL, "reset", A_PAD_RESET, 0,
-     {"reset"}, {"Reset"}, 2, 0},
+     {"reset"}, {"Reset"}, PG_PAD},
 };
 #define NROW ((int)(sizeof k_rows / sizeof k_rows[0]))
 #define PCM_MAX_VIS 11                                     /* max visible rows per page before scrolling */
@@ -203,7 +216,8 @@ static unsigned g_ver;
 static int g_env_cut, g_env_set[NROW];
 static int g_swap;                                         /* swap_confirm as this opening of the panel began: a change must not turn the press that made it into "close" */
 static int g_quit_ask, g_reset_ask;                        /* two-press confirmation for Quit and Reset rows */
-static int g_page, g_scroll, g_page0_sel;                  /* 0 Main, 1 Keyboard & Mouse, 2 Controller; viewport scroll; saved Page 0 selection */
+static int g_page, g_scroll, g_tab_sel;                    /* PG_*; the first row in view; the tab's row to go back to from PG_KB and PG_PAD */
+static int g_tab_x[PG_TABS][2], g_tab_y[2];                /* where the tabs were drawn (for clicks) */
 static int g_cap = -1, g_cap_armed;                        /* row index currently waiting for press-to-bind capture (-1 = none) */
 static ULONGLONG g_cap_t;
 static char g_status[96];                                  /* transient confirmation note under the rows */
@@ -212,7 +226,7 @@ static int g_fam, g_letter;                                /* the button names o
 __attribute__((constructor)) static void pcmenu_env(void) {
     for (int i = 0; i < NROW; i++) g_env_set[i] = k_rows[i].env && getenv(k_rows[i].env) != NULL;
 }
-static int row_on(int i) { return g_shown[i] && k_rows[i].page == g_page && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
+static int row_on(int i) { return g_shown[i] && (k_rows[i].page == g_page || (k_rows[i].page == PG_ALL && g_page < PG_TABS)) && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
 static int row_count(int i) {
     if (k_rows[i].apply == A_PAD_BIND) return 17;          /* 0 = Unbound, 1..16 = Pro button 0..15 */
     int n = 0; while (n < ROW_VALUES && k_rows[i].val[n]) n++; return n;
@@ -233,14 +247,14 @@ static int page_list(int out[NROW]) {
 static void ensure_visible(void) {
     int list[NROW], total = page_list(list), pos = 0;
     for (int k = 0; k < total; k++) if (list[k] == g_sel) { pos = k; break; }
-    int vis = (g_page == 0 || total <= PCM_MAX_VIS) ? total : PCM_MAX_VIS;
+    int vis = total <= PCM_MAX_VIS ? total : PCM_MAX_VIS;
     if (vis <= 0) { g_scroll = 0; return; }
     if (pos < g_scroll) g_scroll = pos;
     if (pos >= g_scroll + vis) g_scroll = pos - vis + 1;
     if (g_scroll > total - vis) g_scroll = total - vis;
     if (g_scroll < 0) g_scroll = 0;
 }
-static void controls_sync(void) {                          /* refresh Page 1 & Page 2 row states from nnpad_sdl.c */
+static void controls_sync(void) {                          /* refresh the PG_KB and PG_PAD row states from nnpad_sdl.c */
     char v[64];
     for (int i = 0; i < NROW; i++) {
         const Row *r = &k_rows[i];
@@ -258,10 +272,10 @@ static void controls_sync(void) {                          /* refresh Page 1 & P
     }
 }
 static void page_switch(int page, int restore_sel) {
-    if (g_page == 0 && page != 0) g_page0_sel = g_sel;
+    if (g_page < PG_TABS && page >= PG_TABS) g_tab_sel = g_sel;
     g_page = page; g_cap = -1; g_quit_ask = 0; g_reset_ask = 0; g_status[0] = 0; g_scroll = 0;
-    if (page != 0) controls_sync();
-    if (page == 0 && restore_sel >= 0 && restore_sel < NROW && row_on(restore_sel)) {
+    if (page >= PG_TABS) controls_sync();
+    if (page < PG_TABS && restore_sel >= 0 && restore_sel < NROW && row_on(restore_sel)) {
         g_sel = restore_sel;
     } else {
         g_sel = 0;
@@ -269,7 +283,8 @@ static void page_switch(int page, int restore_sel) {
     }
     ensure_visible();
 }
-static void page_go(void) { page_switch(0, -1); }          /* the first row shown on Main */
+static void page_go(void) { page_switch(PG_DISPLAY, -1); }          /* the first row shown on the first tab */
+static void tab_go(int tab) { page_switch((tab + PG_TABS) % PG_TABS, -1); }
 static void menu_init(void) {                              /* the first opening: the file's values = what runs */
     const GfxOptions *o = gfx_options();
     char v[64];
@@ -336,7 +351,7 @@ static void layer_blend(int x, int y, float b, float g, float r, float a) {
     if (x < l->x0) l->x0 = x; if (y < l->y0) l->y0 = y; if (x + 1 > l->x1) l->x1 = x + 1; if (y + 1 > l->y1) l->y1 = y + 1;
 }
 static unsigned g_drawn_ver = ~0u, g_gen;
-static int g_row_y[NROW], g_row_h, g_row_x0[NROW], g_row_x1[NROW], g_val_x0[NROW], g_val_x1[NROW], g_close_r[4];
+static int g_row_y[NROW], g_row_h, g_row_x0[NROW], g_row_x1[NROW], g_val_x0[NROW], g_val_x1[NROW], g_close_r[4], g_sb_r[4];      /* sb_r: the scrollbar's click zone (w 0: none) */
 typedef struct { uint8_t b, g, r; } Rgb;                   /* BGRA byte order */
 static const Rgb C_BG       = {26, 20, 18};                /* #12141a */
 static const Rgb C_BG_LO    = {22, 16, 14};                /* #0e1016 */
@@ -592,8 +607,7 @@ static void draw_panel(int W, int H) {
 static void draw_panel_words(int W, int H, float s) {
     int list[NROW], total = page_list(list);
     ensure_visible();
-    int vis = (g_page == 0 || total <= PCM_MAX_VIS) ? total : PCM_MAX_VIS;
-    int nshow = vis;
+    int vis = total <= PCM_MAX_VIS ? total : PCM_MAX_VIS;
     float edge = drawer_edge(W, s);
     float pad_x = 34 * s;
     float left = edge + pad_x;
@@ -602,19 +616,29 @@ static void draw_panel_words(int W, int H, float s) {
 
     int ty = (int)(30 * s);
     float ttl = 28 * s;
-    const char *title = g_page == 1 ? "Keyboard & Mouse" : g_page == 2 ? "Controller Buttons" : "PC Settings";
+    const char *title = g_page == PG_KB ? "Keyboard & Mouse" : g_page == PG_PAD ? "Controller Buttons" : "PC Settings";
     text(&g_f_uib, left, ty + (int)(ttl * 0.8f), title, ttl, C_TEXT, 0.4f * s);
-    rrect(left, ty + ttl * 1.05f, 64 * s, 3 * s, 1.5f * s, C_ACCENT, 1);
-    char sub[128];
-    if (g_page == 0) snprintf(sub, sizeof sub, "The game pauses while this panel is open.");
+    if (g_page >= PG_TABS) rrect(left, ty + ttl * 1.05f, 64 * s, 3 * s, 1.5f * s, C_ACCENT, 1);
+    char sub[128] = "";
+    if (g_page < PG_TABS) {                                /* the tabs, the one shown underlined */
+        float x = left, px = 17 * s;
+        int tb = ty + (int)(ttl * 1.05f + 20 * s);
+        g_tab_y[0] = tb - (int)(20 * s); g_tab_y[1] = tb + (int)(12 * s);
+        for (int t = 0; t < PG_TABS; t++) {
+            float w = text_w(&g_f_uib, k_tabs[t], px, 0.3f * s);
+            text(&g_f_uib, x, tb, k_tabs[t], px, t == g_page ? C_WHITE : C_MUTED, 0.3f * s);
+            if (t == g_page) rrect(x, tb + 6 * s, w, 3 * s, 1.5f * s, C_ACCENT, 1);
+            g_tab_x[t][0] = (int)(x - 12 * s); g_tab_x[t][1] = (int)(x + w + 12 * s);
+            x += w + 28 * s;
+        }
+    }
     else if (total > vis) snprintf(sub, sizeof sub, "Showing %d-%d of %d  \xC2\xB7  Del or right-click unbinds", g_scroll + 1, g_scroll + vis, total);
     else snprintf(sub, sizeof sub, "Del or right-click unbinds  \xC2\xB7  Saved to controllers.ini");
     text(&g_f_ui, left, ty + (int)(ttl * 1.05f + 22 * s), sub, 14 * s, C_MUTED, 0.3f * s);
 
     float band_y = H - 118 * s;
     float top = ty + ttl * 1.05f + 36 * s;
-    float rowh = 44 * s;
-    if (nshow > 0 && top + nshow * rowh > band_y - 30 * s) rowh = (band_y - 30 * s - top) / nshow;
+    float rowh = (band_y - 30 * s - top) / PCM_MAX_VIS;     /* one row size on every page; more rows scroll */
     float rpx = rowh * 0.44f, vpx = rowh * 0.42f;
     g_row_h = (int)rowh;
     for (int i = 0; i < NROW; i++) g_row_y[i] = -1;
@@ -651,12 +675,14 @@ static void draw_panel_words(int W, int H, float s) {
         if (row_restart(i)) disc(vx0 - 12 * s, base - rpx * 0.3f, 4.5f * s, C_RED, 0);
         y += (int)rowh;
     }
+    memset(g_sb_r, 0, sizeof g_sb_r);
     if (total > vis) {
         int sx = (int)(W - 18 * s), sy0 = (int)top, sh = (int)(vis * rowh), sw = (int)(4 * s) > 2 ? (int)(4 * s) : 2;
         int th = sh * vis / total; if (th < (int)(20 * s)) th = (int)(20 * s);
         int ty0 = sy0 + (sh - th) * g_scroll / (total - vis);
         rect(sx, sy0, sw, sh, C_BORDER, 0.5f);
         rect(sx, ty0, sw, th, C_ACCENT, 0.9f);
+        g_sb_r[0] = (int)(left + width + 6 * s); g_sb_r[1] = sy0; g_sb_r[2] = W - g_sb_r[0]; g_sb_r[3] = sh;      /* clicks: the margin right of the rows, wider than the bar */
     }
     char st_txt[160] = "";
     Rgb sc = C_MUTED; int dot = 0;
@@ -669,7 +695,7 @@ static void draw_panel_words(int W, int H, float s) {
     else if (g_cur[g_sel] != g_start[g_sel]) { snprintf(st_txt, sizeof st_txt, "Applied and saved"); sc = C_ACCENT_HI; }
     if (st_txt[0]) {
         float px = 14 * s, w = text_w(&g_f_ui, st_txt, px, 0.2f * s);
-        int sb = y + (int)(20 * s);
+        int sb = (int)(band_y - 10 * s);
         if (dot) disc(left + width - w - 12 * s, sb - px * 0.3f, 4.5f * s, C_RED, 0);
         text(&g_f_ui, left + width - w, sb, st_txt, px, sc, 0.2f * s);
     }
@@ -697,12 +723,13 @@ static void draw_panel_words(int W, int H, float s) {
     }
     int fb = (int)(H - 32 * s + 6 * s);
     float fpx = 16 * s;
-    const char *fl = (k_rows[g_sel].apply == A_KB_BIND || k_rows[g_sel].apply == A_PAD_BIND)
-        ? "Del / Right-click: Unbind" : "F1  \xC2\xB7  Start + Select";
+    char fl[64];
+    if (g_page < PG_TABS) snprintf(fl, sizeof fl, "%s / %s: Tab  \xC2\xB7  F1 or Start + Select: Close", g_fam == 4 ? "Q" : pad_name(6), g_fam == 4 ? "E" : pad_name(7));
+    else snprintf(fl, sizeof fl, "%s", k_rows[g_sel].apply == A_KB_BIND || k_rows[g_sel].apply == A_PAD_BIND ? "Del / Right-click: Unbind" : "F1  \xC2\xB7  Start + Select");
     text(&g_f_ui, left, fb, fl, 13 * s, C_MUTED, 0.3f * s);
     const char *act = (k_rows[g_sel].apply == A_KB_BIND || k_rows[g_sel].apply == A_PAD_BIND) ? "Bind"
                     : (k_rows[g_sel].apply == A_PAGE_KB || k_rows[g_sel].apply == A_PAGE_PAD) ? "Open" : "Change";
-    const char *close = g_page ? "Back" : "Close";
+    const char *close = g_page >= PG_TABS ? "Back" : "Close";
     float wc = hint_btn(0, fb, fpx, g_swap ? 1 : 0, act, C_TEXT, C_FOOT, C_TEXT, 0);
     float wb = hint_btn(0, fb, fpx, g_swap ? 0 : 1, close, C_TEXT, C_FOOT, C_TEXT, 0);
     float x = left + width - wc - 24 * s - wb;
@@ -970,8 +997,8 @@ static int activate(int i, int dir) {                      /* A or a click on a 
         display_quit();                                    /* the window thread sets g_display_close: this panel closes, and nn::oe decides as for the window */
         return 1;
     }
-    if (r->apply == A_PAGE_KB) { page_switch(1, -1); return 1; }
-    if (r->apply == A_PAGE_PAD) { page_switch(2, -1); return 1; }
+    if (r->apply == A_PAGE_KB) { page_switch(PG_KB, -1); return 1; }
+    if (r->apply == A_PAGE_PAD) { page_switch(PG_PAD, -1); return 1; }
     if (r->apply == A_KB_BIND || r->apply == A_PAD_BIND) {
         g_cap = i; g_cap_t = GetTickCount64(); g_cap_armed = 0; g_status[0] = 0;
         return 1;
@@ -1017,20 +1044,21 @@ static void mouse_at(int *x, int *y, int *down, int *rdown) {          /* window
 }
 static DWORD WINAPI menu_thread(LPVOID arg) {
     (void)arg;
-    int prev_dir = 0, prev_ok = 1, prev_back = 1, prev_click = 1, prev_rclick = 1, prev_unbind = 1, cap_release = 0, rep_at = 0, mx0 = -2, my0 = -2, prev_hdr = nvn_vk_hdr_on();
+    int prev_dir = 0, prev_tab = 1, prev_ok = 1, prev_back = 1, prev_click = 1, prev_rclick = 1, prev_unbind = 1, cap_release = 0, rep_at = 0, mx0 = -2, my0 = -2, prev_hdr = nvn_vk_hdr_on();
     ULONGLONG t_dir = 0;
     float sens; int inv;
     display_mouse_want(0);                                 /* the cursor back for the menu (the mouse camera lets it go) */
     while (g_open && !g_display_close) {
         uint64_t b; int lx, ly, mx, my, md, mrd = 0;
         nnhid_menu_read(&b, &lx, &ly, g_swap);
-        enum { BA = 1 << 0, BB = 1 << 1, BX = 1 << 2, BPLUS = 1 << 10, BMINUS = 1 << 11, BLEFT = 1 << 12, BUP = 1 << 13, BRIGHT = 1 << 14, BDOWN = 1 << 15 };
+        enum { BA = 1 << 0, BB = 1 << 1, BX = 1 << 2, BL = 1 << 6, BR = 1 << 7, BPLUS = 1 << 10, BMINUS = 1 << 11, BLEFT = 1 << 12, BUP = 1 << 13, BRIGHT = 1 << 14, BDOWN = 1 << 15 };
         int up = (b & BUP) || ly > 16000 || nnhid_menu_key(VK_UP), down = (b & BDOWN) || ly < -16000 || nnhid_menu_key(VK_DOWN);
         int left = (b & BLEFT) || lx < -16000 || nnhid_menu_key(VK_LEFT), right = (b & BRIGHT) || lx > 16000 || nnhid_menu_key(VK_RIGHT);
         int ok = (b & BA) || nnhid_menu_key(VK_RETURN) || nnhid_menu_key(VK_SPACE);
         int back = (b & BB) || nnhid_menu_key(VK_ESCAPE) || nnhid_menu_key(VK_BACK) || nnhid_menu_key(VK_F1) || (b & (BPLUS | BMINUS)) == (BPLUS | BMINUS);
         int unbind = nnhid_menu_key(VK_DELETE) || ((b & BX) && (k_rows[g_sel].apply == A_KB_BIND || k_rows[g_sel].apply == A_PAD_BIND));
         int dir = up ? 1 : down ? 2 : left ? 3 : right ? 4 : 0;
+        int tab = (b & BL) || nnhid_menu_key('Q') ? -1 : (b & BR) || nnhid_menu_key('E') || nnhid_menu_key(VK_TAB) ? 1 : 0;
         ULONGLONG now = GetTickCount64();
         mouse_at(&mx, &my, &md, &mrd);
         if (g_cap >= 0) {
@@ -1069,11 +1097,11 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
                     ReleaseSRWLockExclusive(&g_lock);
                 }
             }
-            dir = 0; ok = back = unbind = 0;
+            dir = 0; ok = back = unbind = tab = 0;
             prev_ok = prev_back = prev_click = prev_rclick = prev_unbind = 1;
         } else if (cap_release) {                          /* wait until the key / button just bound is released before resuming menu navigation */
             if (!nnhid_menu_scan_vk() && !nnhid_menu_pad() && !nnhid_menu_key(VK_ESCAPE) && !md && !mrd) cap_release = 0;
-            dir = 0; ok = back = unbind = 0;
+            dir = 0; ok = back = unbind = tab = 0;
             prev_ok = prev_back = prev_click = prev_rclick = prev_unbind = 1;
         }
         int step = dir && (dir != prev_dir || (rep_at && now >= t_dir + (ULONGLONG)rep_at));
@@ -1089,6 +1117,8 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
             ensure_visible();
         }
         if (step && (dir == 3 || dir == 4)) change(g_sel, dir == 3 ? -1 : 1, 0);
+        if (tab && tab != prev_tab && g_page < PG_TABS) tab_go(g_page + tab);
+        prev_tab = tab;
         if (ok && !prev_ok) { activate(g_sel, 1); g_ver++; }
         if (unbind && !prev_unbind && unbind_row(g_sel)) g_ver++;
         int px = mx - g_rect[0], py = my - g_rect[1], click = md && !prev_click, rclick = mrd && !prev_rclick;
@@ -1106,6 +1136,12 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
                         g_ver++; break;
                     }
                 }
+            for (int t = 0; t < PG_TABS && click && g_page < PG_TABS; t++)
+                if (py >= g_tab_y[0] && py < g_tab_y[1] && px >= g_tab_x[t][0] && px < g_tab_x[t][1]) { tab_go(t); break; }
+            if (md && g_sb_r[2] > 0 && px >= g_sb_r[0] && px < g_sb_r[0] + g_sb_r[2] && py >= g_sb_r[1] && py < g_sb_r[1] + g_sb_r[3]) {
+                int list[NROW], total = page_list(list), want = (py - g_sb_r[1]) * total / g_sb_r[3];      /* a click or drag on the scrollbar chooses the row at that height */
+                if (total > 0) { g_sel = list[want < total ? want : total - 1]; ensure_visible(); }
+            }
             if (click && px >= g_close_r[0] && px < g_close_r[0] + g_close_r[2] && py >= g_close_r[1] && py < g_close_r[1] + g_close_r[3]) back = 1, prev_back = 0;
         }
         mx0 = mx; my0 = my;
@@ -1114,6 +1150,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
         if (cur_hdr != prev_hdr) {
             prev_hdr = cur_hdr;
             while (!row_on(g_sel) && g_sel > 0) g_sel--;
+            if (!row_on(g_sel)) page_switch(g_page, -1);
             g_ver++;
         }
         if (g_sel != was_sel || g_page != was_page || g_scroll != was_scroll || memcmp(was_cur, g_cur, sizeof g_cur)) g_ver++;
@@ -1121,9 +1158,9 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
         if (g_log && (step || (ok && !prev_ok) || (back && !prev_back) || click)) printf("pcmenu: input: %s%s%s%s -> row %d (%s)\n", step ? (dir == 1 ? "up " : dir == 2 ? "down " : dir == 3 ? "left " : "right ") : "", ok && !prev_ok ? "A " : "", back && !prev_back ? "B " : "", click ? "click " : "", g_sel, k_rows[g_sel].key);
         prev_ok = ok; prev_click = md; prev_rclick = mrd; prev_unbind = unbind;
         if (back && !prev_back && !g_close_at) {
-            if (g_page != 0) {
+            if (g_page >= PG_TABS) {
                 AcquireSRWLockExclusive(&g_lock);
-                page_switch(0, g_page0_sel); g_ver++;
+                page_switch(k_rows[g_tab_sel].page, g_tab_sel); g_ver++;
                 ReleaseSRWLockExclusive(&g_lock);
             } else {
                 g_close_at = now; g_ver++;                /* the closing plays (PCM_CLOSE_MS); the game goes on after it */

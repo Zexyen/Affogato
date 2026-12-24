@@ -9,7 +9,8 @@
 volatile LONG g_guest_frozen, g_display_close;
 volatile int game_cutscene_fps;
 static int g_vsync_applied, g_win_applied;
-void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int swap_ab) { (void)swap_ab; *b = 0; *lx = *ly = 0; }
+static volatile uint64_t g_btn; static volatile int g_mx = -1, g_my = -1, g_mdown;      /* what the menu's thread reads */
+void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int swap_ab) { (void)swap_ab; *b = g_btn; *lx = *ly = 0; }
 int nnhid_menu_key(int vk) { (void)vk; return 0; }
 int nvn_front_post_pcmenu(void) { return 1; }
 static int g_hdr_on;
@@ -37,8 +38,8 @@ static int g_scan_vk;
 static int row_of(const char *key) { for (int i = 0; i < NROW; i++) if (!strcmp(k_rows[i].key, key)) return i; return -1; }
 uint32_t nnhid_menu_pad(void) { return g_pad; }
 int nnhid_menu_scan_vk(void) { return g_scan_vk; }
-int display_mouse_pixels(int *x, int *y) { *x = *y = -1; return 0; }
-SHORT GetAsyncKeyState(int vk) { (void)vk; return 0; }
+int display_mouse_pixels(int *x, int *y) { *x = g_mx; *y = g_my; return g_mx >= 0; }
+SHORT GetAsyncKeyState(int vk) { return vk == VK_LBUTTON && g_mdown ? (SHORT)0x8000 : 0; }
 
 /* In-memory stubs for nnpad remapping APIs so pcmenu_selftest runs standalone without SDL */
 static int g_kb_stub[KB_N] = {
@@ -124,6 +125,16 @@ static void panel(const char *dir, const char *name, int W, int H) {
     printf("panel %dx%d in a %dx%d window: %s\n", r[2], r[3], W, H, path);
     free(px);
 }
+
+static void to_row(int i) {                                /* the tab of a row, and the row */
+    AcquireSRWLockExclusive(&g_lock);
+    if (k_rows[i].page != PG_ALL && k_rows[i].page != g_page) page_switch(k_rows[i].page, i);
+    g_sel = i; ensure_visible(); g_ver++;
+    ReleaseSRWLockExclusive(&g_lock);
+    assert(row_on(i));
+}
+static void press(uint64_t b) { g_btn = b; Sleep(80); g_btn = 0; Sleep(80); }
+static void click_at(int x, int y) { g_mx = x; g_my = y; Sleep(60); g_mdown = 1; Sleep(60); g_mdown = 0; Sleep(60); g_mx = g_my = -1; Sleep(40); }
 
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : "/tmp";
@@ -216,14 +227,14 @@ int main(int argc, char **argv) {
     pcmenu_take_work(); change(rs, 1, 0); assert(row_restart(rs) && !(g_work & 4));      /* 1.6 -> 2.0: applies when the panel closes */
     change(rs, 1, 0); change(rs, 1, 0); change(rs, 1, 0); assert(g_cur[rs] == 10);      /* 3.0, the last: right stops there */
     change(rs, 1, 1); assert(g_cur[rs] == 0);              /* A goes round */
-    g_sel = rs; g_ver++;
+    to_row(rs);
     panel(dir, "pcmenu_1280x720", 1280, 720);
     panel(dir, "pcmenu_3840x2160", 3840, 2160);
-    g_sel = vsr; g_ver++;
+    to_row(vsr);
     panel(dir, "pcmenu_1920x1080", 1920, 1080);
     {   /* ray_tracing: Off / Path tracing / Hybrid, labeled Experimental, glyphs in embedded font subsets, requires restart */
         int rtr = row_of("ray_tracing");
-        assert(rtr >= 0 && row_count(rtr) == 3 && k_rows[rtr].apply == A_RESTART && k_rows[rtr].page == 0);
+        assert(rtr >= 0 && row_count(rtr) == 3 && k_rows[rtr].apply == A_RESTART && k_rows[rtr].page == PG_GRAPHICS);
         assert(strstr(k_rows[rtr].label, "Experimental") != NULL);
         for (const char *c = k_rows[rtr].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
         for (int k = 0; k < row_count(rtr); k++)
@@ -242,7 +253,7 @@ int main(int argc, char **argv) {
     }
     {   /* hud_upscale: off / 2x / 4x, applies live, glyphs in embedded font subsets */
         int hur = row_of("hud_upscale");
-        assert(hur >= 0 && row_count(hur) == 3 && k_rows[hur].apply == A_LIVE && k_rows[hur].page == 0);
+        assert(hur >= 0 && row_count(hur) == 3 && k_rows[hur].apply == A_LIVE && k_rows[hur].page == PG_GRAPHICS);
         for (const char *c = k_rows[hur].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
         for (int k = 0; k < row_count(hur); k++)
             for (const char *c = k_rows[hur].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
@@ -252,6 +263,26 @@ int main(int argc, char **argv) {
         change(hur, 1, 0); assert(gfx_options()->hud_upscale == 4 && !row_restart(hur) && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "4x"));
         assert(gfx_option_set("hud_upscale", "bogus") && gfx_options()->hud_upscale == 0);
         set_value(hur, 0); assert(gfx_options()->hud_upscale == 0 && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "off"));
+    }
+    {   /* the tabs: L / R go round, a click chooses one; every row is on a page; a page with more rows than fit scrolls, its bar takes a click and a drag */
+        for (int i = 0; i < NROW; i++) assert(k_rows[i].page >= PG_ALL && k_rows[i].page <= PG_PAD);
+        AcquireSRWLockExclusive(&g_lock); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        assert(g_page == PG_DISPLAY && g_sel == 0);
+        press(1 << 7); assert(g_page == PG_GRAPHICS && row_on(g_sel) && k_rows[g_sel].page == PG_GRAPHICS);
+        press(1 << 6); press(1 << 6); assert(g_page == PG_TABS - 1);
+        press(1 << 7); assert(g_page == PG_DISPLAY);
+        int r[4]; unsigned gen;
+        assert(pcmenu_panel_size(1280, 720, r, &gen));
+        click_at((g_tab_x[PG_CONTROLS][0] + g_tab_x[PG_CONTROLS][1]) / 2, (g_tab_y[0] + g_tab_y[1]) / 2); assert(g_page == PG_CONTROLS);
+        assert(g_tab_x[PG_TABS - 1][1] < 1280);
+        AcquireSRWLockExclusive(&g_lock); page_switch(PG_KB, -1); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        assert(pcmenu_panel_size(1280, 720, r, &gen) && g_sb_r[2] > 0);
+        int rowh = g_row_h, top = g_sb_r[1];
+        click_at(g_sb_r[0] + 4, g_sb_r[1] + g_sb_r[3] - 2); assert(k_rows[g_sel].apply == A_KB_RESET && g_scroll > 0);
+        g_mx = g_sb_r[0] + 4; g_my = g_sb_r[1] + g_sb_r[3] / 2; g_mdown = 1; Sleep(60); g_my = top + 1; Sleep(60); g_mdown = 0; Sleep(40); g_mx = g_my = -1; Sleep(40);
+        assert(!strcmp(k_rows[g_sel].key, "mouse_camera") && g_scroll == 0);
+        AcquireSRWLockExclusive(&g_lock); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        assert(pcmenu_panel_size(1280, 720, r, &gen) && g_row_h == rowh);      /* one row size on every page */
     }
     /* Quit to desktop (issues 212, 277): the first press asks, a move away forgets it, the second press quits; left / right do nothing */
     int quit = row_of("quit");
@@ -266,8 +297,10 @@ int main(int argc, char **argv) {
     /* Keyboard & Mouse and Controller Buttons remapping pages */
     {
         int kb_page = row_of("kb_controls"), pad_page = row_of("pad_controls");
-        assert(kb_page >= 0 && pad_page >= 0 && row_on(kb_page) && row_on(pad_page));
-        assert(activate(kb_page, 1) && g_page == 1);
+        assert(kb_page >= 0 && pad_page >= 0);
+        to_row(kb_page); assert(row_on(pad_page));
+        panel(dir, "pcmenu_controls_1280x720", 1280, 720);
+        assert(activate(kb_page, 1) && g_page == PG_KB && g_tab_sel == kb_page);
         int kb_l = row_of("kb_l"), kb_zl = row_of("kb_zl"), kb_rst = row_of("kb_reset"), mcam = row_of("mouse_camera");
         assert(kb_l >= 0 && kb_zl >= 0 && kb_rst >= 0 && mcam >= 0);
         assert(g_cur[mcam] == 2); change(mcam, -1, 0); assert(!strcmp(g_mcam, "stick") && g_cur[mcam] == 1);      /* off, right stick, on (Witch Time #405) */
@@ -281,11 +314,11 @@ int main(int argc, char **argv) {
         assert(unbind_row(kb_l) && !strcmp(val_name(kb_l), "Unbound"));
         assert(activate(kb_rst, 1) && g_reset_ask == 1 && !strcmp(val_name(kb_rst), "Press again to reset"));
         assert(activate(kb_rst, 1) && !g_reset_ask && !strcmp(val_name(kb_l), "R") && !strcmp(g_mcam, "on"));
-        /* scroll down to bottom of Page 1 */
+        /* scroll down to the bottom of the page */
         g_sel = kb_rst; ensure_visible(); assert(g_scroll > 0);
-        /* switch to Page 2: Controller Buttons */
-        page_switch(0, g_page0_sel); assert(g_page == 0);
-        assert(activate(pad_page, 1) && g_page == 2);
+        /* back to the tab it came from, then Controller Buttons */
+        press(1 << 1); assert(g_page == PG_CONTROLS && g_sel == kb_page && !g_close_at);
+        assert(activate(pad_page, 1) && g_page == PG_PAD);
         int pad_l = row_of("pad_l"), pad_zl = row_of("pad_zl"), pad_rst = row_of("pad_reset");
         assert(pad_l >= 0 && pad_zl >= 0 && pad_rst >= 0);
         /* swap L and ZL via set_value (k = phys + 1) */
