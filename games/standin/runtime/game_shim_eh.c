@@ -23,6 +23,13 @@ __declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *
 /* Cutscene frame rate override (30 or 60; runtime/pcmenu.c updates this live). */
 __declspec(dllexport) volatile int game_cutscene_fps;
 
+/* Model detail (model_lod = game | highest) and Effects (effects = game | reduced): 0 = not read yet, 1 the game's own,
+ * 2 highest / reduced; runtime/pcmenu.c changes them live. A host override of the function that picks a mesh's level of
+ * detail, and of the one that starts an effect, reads its variable each call and takes the first value from the environment:
+ *     if (!game_model_lod) { const char *e = getenv("AG_MODEL_LOD"); game_model_lod = e && !strcmp(e, "highest") ? 2 : 1; }
+ * (AG_EFFECTS = reduced the same way). Set GAME_HAS_MODEL_LOD / GAME_HAS_EFFECTS in game_options.h then: the rows show. */
+__declspec(dllexport) volatile int game_model_lod, game_effects;
+
 /* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
 __declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;

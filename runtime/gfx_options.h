@@ -28,7 +28,7 @@ typedef struct {
                              * env AG_CUTSCENE_FPS wins; read by game_shim_eh.c h_fps_mode_set through that variable */
     float texture_lod_bias; /* [witchtime] the mip bias, -1 (0 = the game's own; no key since 2026-11-10); added to every sampler that uses
                              * mip maps (nvn_vk_draw.c sampler_get); env AG_TEXTURE_LOD_BIAS wins */
-    int model_lod_high;     /* [witchtime] model_lod = game (0) | highest (1); game_shim_eh.c h_model_lod through AG_MODEL_LOD */
+    int model_lod_high;     /* [witchtime] model_lod = game (0) | highest (1); game_shim_eh.c game_model_lod, through AG_MODEL_LOD at the start */
     int no_film_grain;      /* [witchtime] film_grain = on (the game's own) | off; nvn_vk_m4.c stage_fx */
     float aspect_ratio;     /* [witchtime] aspect_ratio = 16:9 (0: the game's own) | auto (-1: the window's shape, gfx_aspect_window) | <w>:<h>: the shape of the game's screen, at the next start; handed on as
                              * RECOMPS_ASPECT (game_shim_eh.c, r2_imports.c, nvn_vk_draw.c rs_xstretch), which wins when set */
@@ -44,6 +44,7 @@ typedef struct {
     int ray_tracing;        /* [affogato] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env AG_RAY_TRACING wins */
     int hud_upscale;        /* [affogato] hud_upscale = off (0, default) | 2x (2) | 4x (4); nvn_vk_hudup.c (env AG_HUD_UPSCALE wins) */
     char language[16];      /* [affogato] language = auto ("") | a code: nn::oe::GetDesiredLanguage (nnmisc.c desired_language); env AG_LANGUAGE wins */
+    int effects_reduced;    /* [affogato] effects = game (0) | reduced (1); game_shim_eh.c game_effects, through AG_EFFECTS at the start */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: 60, or frame_rate above 60 (AG_PACE_120=0: 60 and the lifted limiter) */

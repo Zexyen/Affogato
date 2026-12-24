@@ -50,7 +50,7 @@ static const unsigned char k_font_uib[] = {
 
 extern volatile LONG g_guest_frozen;                       /* hostrt.c */
 extern volatile LONG g_display_close;                      /* display.c: the window is being closed (the game must run to exit) */
-__declspec(dllimport) extern volatile int game_cutscene_fps; /* game_shim_eh.c (the game library) */
+__declspec(dllimport) extern volatile int game_cutscene_fps, game_model_lod, game_effects; /* game_shim_eh.c (the game library) */
 void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly, int swap_ab);       /* nnhid.c */
 int nnhid_menu_key(int vk);
 volatile LONG pcmenu_rt_key;                       /* [affogato] F6 presses not yet taken by nvn_vk_rt.c (rt_present) */
@@ -66,7 +66,7 @@ void display_mouse_want(int on);
 
 /* A_PROMPTS..A_LAYOUT, A_MCAM..A_PAD_RESET: keys of controllers.ini. A_PAGE_*: subpages for Keyboard & Mouse and Controller remapping. A_QUIT: ends the game. */
 enum {
-    A_LIVE, A_CUT, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART,
+    A_LIVE, A_CUT, A_MODEL, A_EFFECTS, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART,
     A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_PAGE_KB, A_PAGE_PAD, A_QUIT,
     A_MCAM, A_MSENS, A_MINV, A_KB_BIND, A_KB_RESET,
     A_PAD_BIND, A_PAD_RESET
@@ -131,6 +131,10 @@ static const Row k_rows[] = {
      {"on", "off"}, {"On", "Off"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
     {"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU (edge-directed + neural filter). 2\xC3\x97 uses less VRAM; 4\xC3\x97 is sharpest for 4K. Applies live.", "AG_HUD_UPSCALE", "off", A_LIVE, 0,
      {"off", "2x", "4x"}, {"Off", "2\xC3\x97", "4\xC3\x97"}, PG_GRAPHICS},
+    {"model_lod", "Model detail", "Highest: models keep their finest detail at any distance and far ones stay drawn. Weaker GPUs may lose frame rate.", "AG_MODEL_LOD", "game", A_MODEL, 0,
+     {"game", "highest"}, {"Game", "Highest"}, PG_GRAPHICS},
+    {"effects", "Effects", "Game: every effect as on the console. Reduced: fewer of them, for a calmer picture.", "AG_EFFECTS", "game", A_EFFECTS, 0,
+     {"game", "reduced"}, {"Game", "Reduced"}, PG_GRAPHICS},
 
     /* ---- Controls ---- */
     {"button_prompts", "Button prompts", "Which buttons the game shows. Auto follows what you use, pad, keyboard or mouse. The others always show that set.", NULL, "auto", A_PROMPTS, 0,
@@ -990,6 +994,8 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     g_cur[i] = k;
     switch (r->apply) {
     case A_CUT: game_cutscene_fps = atoi(r->val[k]) == 60 ? 60 : 30; break;
+    case A_MODEL: game_model_lod = k + 1; break;
+    case A_EFFECTS: game_effects = k + 1; break;
     case A_VSYNC: display_vsync_apply(); add_work(2); break;
     case A_WINDOW: if (g_lock_why[i + 1] != 1) g_lock_why[i + 1] = k ? 3 : 0;      /* the size row below: borderless and fullscreen take the monitor's */
         /* fallthrough */

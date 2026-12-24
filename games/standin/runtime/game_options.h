@@ -22,9 +22,19 @@
 #define GAME_NATIVE_H_HANDHELD 0
 #endif
 
+/* 1 = the game reads game_model_lod / game_effects (game_shim_eh.c): the Model detail and Effects rows are there. */
+#ifndef GAME_HAS_MODEL_LOD
+#define GAME_HAS_MODEL_LOD 0
+#endif
+#ifndef GAME_HAS_EFFECTS
+#define GAME_HAS_EFFECTS 0
+#endif
+
 /* 1 = the row is there. The option itself is read and written either way (runtime/gfx_options.c). */
 static inline int game_row(const char *key) {
     if (!strcmp(key, "console_mode")) return GAME_NATIVE_H_DOCKED != GAME_NATIVE_H_HANDHELD;
+    if (!strcmp(key, "model_lod")) return GAME_HAS_MODEL_LOD;
+    if (!strcmp(key, "effects")) return GAME_HAS_EFFECTS;
     return 1;
 }
 #endif

@@ -4,12 +4,14 @@
  *         runtime/plat_posix.c -lm -o /tmp/pcmenu_selftest && /tmp/pcmenu_selftest /tmp/pcmenu_test */
 #define GAME_NATIVE_H_DOCKED 1080                          /* a game with every row (game_options.h) */
 #define GAME_NATIVE_H_HANDHELD 720
+#define GAME_HAS_MODEL_LOD 1
+#define GAME_HAS_EFFECTS 1
 #include "../runtime/pcmenu.c"
 #include <assert.h>
 #include <sys/stat.h>
 
 volatile LONG g_guest_frozen, g_display_close;
-volatile int game_cutscene_fps;
+volatile int game_cutscene_fps, game_model_lod, game_effects;
 static int g_vsync_applied, g_win_applied;
 static volatile uint64_t g_btn; static volatile int g_mx = -1, g_my = -1, g_mdown;      /* what the menu's thread reads */
 void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int swap_ab) { (void)swap_ab; *b = g_btn; *lx = *ly = 0; }
@@ -386,6 +388,14 @@ int main(int argc, char **argv) {
         assert(!go->handheld && !strcmp(val_name(rs), "0.75 \xC3\x97 (810p)")); go->handheld = 1; assert(!strcmp(val_name(rs), "0.75 \xC3\x97 (540p)")); go->handheld = 0;
         g_cur[rs] = was;
         assert(g_shown[cm] && k_rows[cm].page == PG_GRAPHICS); change(cm, 1, 0); assert(row_restart(cm) && !go->handheld); change(cm, -1, 0); assert(!row_restart(cm));
+    }
+    {   /* Model detail and Effects: live, through the game library's variables */
+        int ml = row_of("model_lod"), ef = row_of("effects"); char ev[32];
+        change(ml, 1, 0); assert(gfx_options()->model_lod_high && game_model_lod == 2 && !row_restart(ml) && !strcmp(getenv("AG_MODEL_LOD"), "highest"));
+        change(ml, -1, 0); assert(!gfx_options()->model_lod_high && game_model_lod == 1);
+        change(ef, 1, 0); assert(gfx_options()->effects_reduced && game_effects == 2 && !row_restart(ef) && !strcmp(getenv("AG_EFFECTS"), "reduced"));
+        assert(gfx_ini_get("effects", ev, sizeof ev) && !strcmp(ev, "reduced"));
+        change(ef, -1, 0); assert(!gfx_options()->effects_reduced && game_effects == 1);
     }
     {   /* language: the game's own list, saved for the next start */
         int lr = row_of("language"); char lv[32];
