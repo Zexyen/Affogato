@@ -93,6 +93,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"resolution_scale", "Internal resolution", "What the game renders at, times its own size",
 			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
+		{"console_mode", "Console mode", "Handheld renders smaller, lighter on the GPU; next start", {{"docked", "Docked"}, {"handheld", "Handheld"}}, 1},
 		{"ray_tracing", "Ray tracing (Experimental)", "Experimental Vulkan hardware ray tracing (Path tracing or Hybrid); press F6 in-game to cycle live",
 			{{"off", "Off"}, {"path_tracing", "Path tracing"}, {"hybrid", "Hybrid"}}, 1, "off"},
 		{"upscaler", "Upscaling", UPSCALER_NOTE,
@@ -1194,6 +1195,9 @@ void App::refresh_settings(int bumped)
 			if (e != v.c_str() && !*e)
 				shown = std::to_string(std::clamp(int(fps), 60, 960)) + " fps";
 		}
+		if (const int h = same_value(ini_get(paths.config + "/graphics.ini", "", "console_mode", "docked"), "handheld") ? GAME_NATIVE_H_HANDHELD : GAME_NATIVE_H_DOCKED;
+			h && i >= 0 && !std::strcmp(d.key, "resolution_scale"))
+			shown += " (" + std::to_string(std::lround(std::atof(v.c_str()) * h)) + "p)";
 		const int b = n < 64 ? bump_count[n] : 0;   // the value nudges the way it went; two names a direction, so a second change the same way starts it again
 		settings.push_back({d.name, d.note, shown, int(n),
 			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b"), setting_off(paths.config, d)});

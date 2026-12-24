@@ -112,6 +112,8 @@ static const Row k_rows[] = {
     {"resolution_scale", "Internal resolution", "The size the game renders at, times its own. Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "AG_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
      {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, PG_GRAPHICS},
+    {"console_mode", "Console mode", "Docked: the game renders as on a TV. Handheld: smaller, lighter on the GPU. Internal resolution multiplies either. Applies at the next start.", NULL, "docked", A_RESTART, 0,
+     {"docked", "handheld"}, {"Docked", "Handheld"}, PG_GRAPHICS},
     {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces direct lighting with ray-traced light, bounce GI and reflections; Hybrid adds RT occlusion, shadows, GI and reflections. Press F6 to cycle live. Applies at the next start.", "AG_RAY_TRACING", "off", A_RESTART, 0,
      {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}, PG_GRAPHICS},
     {"upscaler", "Upscaling", "Experimental: FSR 3.1, DLSS or FSR 4. Native AA smooths jagged edges, shimmer and fading objects over frames. Quality to Ultra Performance draw the scene smaller and upscale it (above 900p). DLAA and DLSS (Windows and Linux) and FSR 4 (Windows) need their vendor's files beside affogato-launcher (Get DLSS and Get FSR 4 in the launcher's Upscaling settings download them), else FSR 3.1 runs. Applies when this panel closes.", "AG_UPSCALER", "off", A_SCALE, 0,
@@ -514,6 +516,10 @@ static const char *val_name(int i) {
         buf[0] = 0;
         size_t o = 0;
         for (int b = 0; b < 16; b++) if (m & (1u << b)) o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s", o ? " / " : "", pad_name(b));
+        return buf;
+    }
+    if (GAME_NATIVE_H_DOCKED > 0 && !strcmp(r->key, "resolution_scale") && g_cur[i] >= 0) {      /* the height the game renders at in the mode it runs in */
+        snprintf(buf, sizeof buf, "%s (%.0fp)", r->name[g_cur[i]], atof(r->val[g_cur[i]]) * (gfx_options()->handheld ? GAME_NATIVE_H_HANDHELD : GAME_NATIVE_H_DOCKED));
         return buf;
     }
     return g_cur[i] >= 0 ? r->name[g_cur[i]] : g_raw[i];

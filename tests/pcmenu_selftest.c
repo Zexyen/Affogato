@@ -2,6 +2,8 @@
  * panel drawn at two window sizes (pcmenu.c), the pictures written as BMP into the folder given (for a look).
  *   clang -D_GNU_SOURCE -D'__declspec(x)=' -Iruntime/posix -Iruntime -Iruntime/gen -Igames/standin/runtime tests/pcmenu_selftest.c runtime/gfx_options.c \
  *         runtime/plat_posix.c -lm -o /tmp/pcmenu_selftest && /tmp/pcmenu_selftest /tmp/pcmenu_test */
+#define GAME_NATIVE_H_DOCKED 1080                          /* a game with every row (game_options.h) */
+#define GAME_NATIVE_H_HANDHELD 720
 #include "../runtime/pcmenu.c"
 #include <assert.h>
 #include <sys/stat.h>
@@ -377,6 +379,13 @@ int main(int argc, char **argv) {
         int w0 = r2[2]; assert(pcmenu_panel_size(1280, 720, r2, &g3) == 2 && r2[2] > w0 && r2[0] > 0 && r2[0] + r2[2] <= 1280);
         change(ov, -1, 0); assert(!gfx_options()->overlay && pcmenu_kind() == 2 && pcmenu_panel_size(1280, 720, r2, &g3) == 2);
         g_note_until = 0; assert(!pcmenu_kind() && !pcmenu_panel_size(1280, 720, r2, &g3));
+    }
+    {   /* the internal resolution's value has the height rendered, in the mode the game runs in; Console mode is for the next start */
+        GfxOptions *go = (GfxOptions *)gfx_options(); int cm = row_of("console_mode"), was = g_cur[rs];
+        g_cur[rs] = find_val(rs, "0.75");
+        assert(!go->handheld && !strcmp(val_name(rs), "0.75 \xC3\x97 (810p)")); go->handheld = 1; assert(!strcmp(val_name(rs), "0.75 \xC3\x97 (540p)")); go->handheld = 0;
+        g_cur[rs] = was;
+        assert(g_shown[cm] && k_rows[cm].page == PG_GRAPHICS); change(cm, 1, 0); assert(row_restart(cm) && !go->handheld); change(cm, -1, 0); assert(!row_restart(cm));
     }
     {   /* language: the game's own list, saved for the next start */
         int lr = row_of("language"); char lv[32];
