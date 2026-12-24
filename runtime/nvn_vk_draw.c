@@ -831,7 +831,7 @@ static void slot_wait(Slot *s) {
     lr_land((int)(s - R.slot));                    /* [Recomps#1] finding 118: texels the game reads on the CPU */
     cbrb_land((int)(s - R.slot));                  /* [Witch Time #440] compute buffers the game reads on the CPU */
     s->pending = 0;
-    if (s->serial > R.done) { R.done = s->serial; nvn_front_done_moved(); }      /* finding 138: a game thread waiting for this fence goes on */
+    if (s->serial > R.done) { MemoryBarrier(); R.done = s->serial; nvn_front_done_moved(); }      /* finding 138: a game thread waiting for this fence goes on; the barrier: it sees oq_land / lr_land's writes first (aarch64) */
 }
 static void garbage_collect(void);
 static uint32_t g_tset_gen = 1;                   /* texture descriptor sets live as long as the command buffer whose pools they come from */
@@ -6679,7 +6679,8 @@ static void vk_flush(void *arg) { (void)arg; if (V.alive) cmd_submit(NULL, NULL)
 /* [lm3] nvnQueueFinish. Luigi's Mansion 3 calls it once a frame, so the wait for the GPU (1 ms in its lobby) was part of
  * every frame. By the time this job runs, the batches before it are replayed: what they read from the game's memory is
  * in the ring or in kept buffers, and the game may write its buffers again. The wait itself is only owed when the GPU
- * still has something to bring back into the game's memory (a read-back, a counter report, a GPU copy).
+ * still has a read-back or GPU copy to bring back into the game's memory (SAMPLES_PASSED occlusion queries are
+ * triple-buffered and land via oq_poll / slot_poll / vk_sync_wait before the game's fence wait returns).
  * AG_VK_FINISH_WAIT=1: always wait, as before. */
 static void vk_finish(void *arg) {
     static int always = -1;
@@ -6687,8 +6688,9 @@ static void vk_finish(void *arg) {
     if (!V.alive) return;
     if (always < 0) always = getenv("AG_VK_FINISH_WAIT") && atoi(getenv("AG_VK_FINISH_WAIT"));
     int owed = always || g_ngcp || g_cb_live;      /* not g_cb_nkept: a kept compute buffer lands when the game touches its range (cb_kept_land) */
-    for (int i = 0; i < NSLOT && !owed; i++) owed = g_oq_nev[i] || g_lr_nev[i];
-    if (owed) cmd_wait_all(); else cmd_submit(NULL, NULL);
+    for (int i = 0; i < NSLOT && !owed; i++) owed = g_lr_nev[i] || g_cbrb_nev[i];
+    if (owed) cmd_wait_all();
+    else { oq_poll(); cmd_submit(NULL, NULL); }
 }
 static void sync_ran(SyncObj *o) { if (InterlockedIncrement(&o->ran) > o->posted) o->unsafe = 1; nvn_front_done_moved(); }      /* finding 138: after s (nvn_gl.c sync_fast_done reads ran, then s); a game thread waiting for it looks again */
 static void vk_fence(void *arg) { SyncJob *j = arg; if (j->o->dead || !V.alive) return; j->o->s = (void *)(uintptr_t)(cmd_submit(NULL, NULL) + 1); sync_ran(j->o); }
