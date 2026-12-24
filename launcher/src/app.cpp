@@ -79,6 +79,7 @@ struct SettingDef {
 #define UPSCALER_NOTE "DLSS and FSR 4: Windows and Linux PCs"
 #endif
 // The rows, names and values of the game's own PC settings panel (runtime/pcmenu.c), in its order, so the two read alike.
+// recomplauncher.json has the same rows (tools/agbuild/tests/recomplauncher.rs reads this table and compares).
 const std::vector<SettingDef>& setting_defs()
 {
 	static const std::vector<SettingDef> d = {
@@ -96,7 +97,7 @@ const std::vector<SettingDef>& setting_defs()
 			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
 		{"console_mode", "Console mode", "Handheld renders smaller, lighter on the GPU; next start", {{"docked", "Docked"}, {"handheld", "Handheld"}}, 1},
-		{"ray_tracing", "Ray tracing (Experimental)", "Experimental Vulkan hardware ray tracing (Path tracing or Hybrid); press F6 in-game to cycle live",
+		{"ray_tracing", "Ray tracing (Experimental)", "Vulkan hardware ray tracing; F6 in the game cycles it live",
 			{{"off", "Off"}, {"path_tracing", "Path tracing"}, {"hybrid", "Hybrid"}}, 1, "off"},
 		{"upscaler", "Upscaling", UPSCALER_NOTE,
 			{{"off", "Off"}, {"fsr3", "FSR 3 Native AA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"}, {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_ultra_performance", "FSR 3 Ultra Performance"},
@@ -1696,8 +1697,8 @@ void App::dump_changed()
 std::vector<std::string> App::dump_args() const
 {
 	std::vector<std::string> args = {"--dump", dump};
-	if (is_package && !update_file.empty())
-		args.insert(args.end(), {"--update", update_file});
+	if (is_package)                            // an emptied box is said too: left out, agbuild takes the last build's update
+		args.push_back("--update=" + update_file);
 	if (is_package && !is_nup && !keys_file.empty())
 		args.insert(args.end(), {"--keys", keys_file});
 	return args;

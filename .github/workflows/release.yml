@@ -182,6 +182,12 @@ jobs:
             -o "$RUNNER_TEMP/build_runner_test"
           "$RUNNER_TEMP/build_runner_test" "$(mktemp -d)"
 
+      # the C tests agbuild.yml cannot build: two need SDL3, the panel's a clang with #embed
+      - name: C tests of the pads and the PC settings panel
+        run: |
+          export CC="$PWD/deps/llvm/bin/clang" CPATH="$RUNNER_TEMP/sdl3/include" LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib"
+          tests/run.sh kb_rebind renhdrum pcmenu_selftest
+
       - name: agbuild
         run: |
           cargo build --release --locked --manifest-path tools/agbuild/Cargo.toml
@@ -654,6 +660,7 @@ jobs:
           mkdir -p "dist/$name/build" "dist/$name/licenses"
           git archive HEAD | tar -x -C "dist/$name"
           (cd "dist/$name" && rm -rf $TRIM)
+          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside affogato-launcher
           cp build/affogato-launcher tools/agbuild/target/release/agbuild "$RUNNER_TEMP/renhdrum/librenhdrum.dylib" "dist/$name/build/"
           cp -R "build/Affogato.app" "dist/$name/build/"
           cp build/launcher/_deps/rmlui-src/LICENSE.txt "dist/$name/licenses/RmlUi.txt"

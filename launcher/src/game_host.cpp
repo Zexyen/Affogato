@@ -149,7 +149,8 @@ GameStart prepare_game(const Paths& paths, int program, bool after_switch)
 		unset_env("AG_CONFIG");                  // ours, from program N: program 0 finds config/ itself, and refreshes graphics.ini
 	set_env("AG_TITLE", APP_NAME, false);
 	set_env("AG_VK_MISSING", "warn", false);
-	// Linux runs the game in this process, under the launcher's name, which nnaudio.c's test-copy rule would leave silent
+	// Linux runs the game in this process, under the launcher's name, which nnaudio.c's test-copy rule would leave
+	// silent. This is the device's level; the player's volume (graphics.ini) scales the samples on top of it
 	set_env("AG_VOLUME", "100", false);
 	if (!change_dir(paths.run))
 	{
