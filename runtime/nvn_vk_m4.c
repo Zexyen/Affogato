@@ -3114,7 +3114,8 @@ static DWORD WINAPI prep_main(void *arg) {
             if (!fp) continue;
             size_t n = g_prep_file[i].size;
             uint8_t *raw = n >= 0x60 ? malloc(n + 128) : NULL, *buf = raw ? raw + 16 : NULL;
-            if (buf && fread(buf, 1, n, fp) == n && g32((uint64_t)(uintptr_t)buf) == 0x48534E42u) {
+            /* the magic first: a store file that is not a BNSH container is not read whole for nothing */
+            if (buf && fread(buf, 1, 4, fp) == 4 && g32((uint64_t)(uintptr_t)buf) == 0x48534E42u && fread(buf + 4, 1, n - 4, fp) == n - 4) {
                 int nj = 0;
                 g_pix_cur = i; g_pix_lo = 0;
                 cont_walk((uint64_t)(uintptr_t)buf, (uint64_t)n, -3, &nj, 0);
