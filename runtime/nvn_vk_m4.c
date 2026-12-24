@@ -179,6 +179,14 @@ static int vk_earlyz_off(void) {
     if (off < 0) { const char *e = getenv("AG_VK_EARLYZ"); off = e && !atoi(e); }
     return off;
 }
+/* [Moon River #141] SPIR-V through SPIRV-Tools' optimizer (vk_glslang_shim.c), from this many words on: prewarm_start sets both.
+ * g_spvopt_hash: the modules differ from the ones made without it, so the variant and module hashes and the marker name it. */
+static long g_spvopt_from = -2;
+static int g_spvopt_hash;
+static uint64_t spvopt_hash(uint64_t h) {
+    if (g_spvopt_hash) { int64_t so = g_spvopt_from; h = fnv(h, "so1", 3); h = fnv(h, &so, 8); }
+    return h;
+}
 static uint64_t ssrc_hb(const SSrc *o) {
     uint32_t ver = MX_VK_VERSION, ld = vk_loopdebug();
     uint64_t h = fnv(0xcbf29ce484222325ULL ^ (uint64_t)o->stage, o->code, (size_t)o->code_len);
@@ -193,6 +201,8 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->hdr) { h = fnv(h, "hdr4", 4); h = fnv(h, &o->hdr, 4); }      /* [witchtime] HDR: another translation per peak / white; without it the hash is the one it always was */
     if (o->stage == 1 && vk_earlyz_off()) h = fnv(h, "ez0", 3);      /* mx_translate: fragment stages without early fragment tests are another translation */
     if (o->stage == 1 && mx_quadtest()) { uint32_t qt = (uint32_t)mx_quadtest(); h = fnv(h, "qt1", 3); h = fnv(h, &qt, 4); }      /* [Hotel Luigi #131] the SHFL variant is another translation; without it the hash is the one it always was */
+    if (o->stage == 0 && mx_invariant() != 1) { int iv = mx_invariant(); h = fnv(h, "iv", 2); h = fnv(h, &iv, 4); }      /* AG_VK_INVARIANT: another text */
+    h = spvopt_hash(h);
     if (o->nograin) h = fnv(h, "ng1", 3);      /* issue 86: another translation; with the grain on the hash is the one it always was */
     if (o->rtsh) { h = fnv(h, o->rtsh == 1 ? "rtsh2" : "rtbk3", 5); if (o->rtsh != 1) { h = fnv(h, &o->rtsh, sizeof o->rtsh); h = fnv(h, &o->rtk, 4); } }      /* [affogato] nvn_vk_rt.c: another translation; without it the hash is the one it always was */
     if (vk_lone_lane(o->stage)) h = fnv(h, "ll1", 3);      /* [witchtime] MxIn.lone_lane is another translation; where the GPU has subgroups in the stage the hash is the one it always was */
@@ -226,6 +236,7 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     size_t count = 0;
     VkShaderModule mod = NULL;
     uint64_t h = fnv(0xcbf29ce484222325ULL ^ (uint64_t)stage ^ 0x5601, glsl, strlen(glsl));
+    h = spvopt_hash(h);
     *spv_hash = h;
     if ((mod = module_from_spv(h)) != NULL) { InterlockedIncrement64(&R.modules); return mod; }
     if (!g_glsl_to_spirv(stage, glsl, &words, &count, log, sizeof log)) { printf("nvn_vk: %s: glslang rejected the translated text: %s\n", what, log); fflush(stdout); return NULL; }
@@ -2274,6 +2285,21 @@ static void prewarm_start(void) {
     {   HMODULE m = LoadLibraryA("ag_glslang.dll");
         g_glsl_to_spirv = m ? (void *)GetProcAddress(m, "ag_glsl_to_spirv") : NULL; g_spirv_free = m ? (void *)GetProcAddress(m, "ag_spirv_free") : NULL;
         if (!g_glsl_to_spirv || !g_spirv_free) vkd_fail("ag_glslang.dll cannot be loaded (the build puts it beside the program)");
+        /* [Moon River #141] the translator keeps every register in a variable; an old Intel Windows driver may compile such large
+         * modules wrongly, and the optimizer turns the variables into values. AG_VK_SPVOPT=<words>, 0 = every module, -1 = off. */
+        int (*has_spvopt)(void) = m ? (void *)GetProcAddress(m, "ag_glsl_has_spvopt") : NULL;
+        void (*set_spvopt)(long) = m ? (void *)GetProcAddress(m, "ag_glsl_set_spvopt") : NULL;
+        const char *so = getenv("AG_VK_SPVOPT");
+        int asked = so && so[0];
+        if (has_spvopt && set_spvopt && has_spvopt()) {
+            if (asked || D.intel_old) {              /* otherwise the library's own default: 32768 on macOS, off elsewhere */
+                g_spvopt_from = !asked ? 4096 : atol(so) < 0 ? -2 : atol(so);
+                g_spvopt_hash = g_spvopt_from >= 0;
+                set_spvopt(g_spvopt_from);
+                if (g_spvopt_hash) printf("nvn_vk: SPIR-V optimizer: modules of %ld words or more (%s)\n", g_spvopt_from, asked ? "AG_VK_SPVOPT" : "Intel's Windows driver below 101.5000; AG_VK_SPVOPT=-1 turns it off");
+                else printf("nvn_vk: SPIR-V optimizer: off (AG_VK_SPVOPT)\n");
+            }
+        } else if (asked) printf("nvn_vk: AG_VK_SPVOPT=%s ignored: ag_glslang.dll was built without SPIRV-Tools\n", so);
     }
     {   /* the driver's pipeline cache, ours on disk: keyed by GPU and driver version (the driver checks its own header too) */
         VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
@@ -3291,9 +3317,11 @@ static void prep_start(void) {
      * library then misses in the driver's cache, and without a new marker name the old marker would suppress the preparation.
      * Version 1 keeps the marker name of sessions 10-13 (no "_k" part), so a PC prepared before today is not prepared again. */
 #define VK_KEYS_VERSION 1
-    char kv[16] = "";
+    char kv[64] = "";
     if (VK_KEYS_VERSION > 1) snprintf(kv, sizeof kv, "_k%d", VK_KEYS_VERSION);
     if (mx_quadtest()) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_q%d", mx_quadtest());      /* [Hotel Luigi #131] other fragment stages: prepared again */
+    if (g_spvopt_hash) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_so%ld", g_spvopt_from);      /* [Moon River #141] other modules: prepared separately */
+    if (mx_invariant() != 1) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_iv%d", mx_invariant());
     snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u_int2%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, kv, RS_ON ? 4 : 0 /* s4: issue 126, "rs3" (the dither's fetch in mx_tf); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? (!D.has_eds3 ? "lib_noeds3" : !D.dyn_a2c ? "lib_sa2c" : "lib") : "nolib" /* a pass without libraries (AG_VK_PREP=1, run s10n0) or with another dynamic-state set must not make a later run skip its own */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
     if (on && GetFileAttributesA(g_prep_marker) != INVALID_FILE_ATTRIBUTES && !(e && atoi(e) == 2)) {
         printf("nvn_vk_prep: every container of the game's data was prepared for this GPU and driver by an earlier run (%s): only the %d container(s) kept in memory are made again, from their records (AG_VK_PREP=2 does everything again)\n", g_prep_marker, g_prep_keep > 0 ? g_prep_keep : 0);

@@ -113,6 +113,7 @@ typedef struct {
 #define MX_FO_NO_EARLY 0x80000000u
 int mx_quadtest(void);                /* [Hotel Luigi #131] the fragment SHFL emulation's variant (mx_translate.c) */
 void mx_quadtest_set(int bits);
+int mx_invariant(void);               /* AG_VK_INVARIANT: gl_Position is invariant (default 1; 0 = off, 2 = also precise) */
 
 /* Returns 1 on success. out->glsl must be freed by the caller. */
 int mx_translate(const MxIn *in, MxOut *out);

@@ -63,6 +63,7 @@ No code is copied from these; they are named in comments as the source of number
 | SDL3 | 3.4.18 | zlib |
 | Vulkan-Headers | vulkan-sdk-1.4.341.0 | Apache-2.0 / MIT |
 | glslang (built into `ag_glslang.dll`) | 16.6.0 | BSD-3-Clause, Apache-2.0 and others (see its LICENSE.txt) |
+| SPIRV-Tools (its optimizer, built into `ag_glslang.dll`) | vulkan-sdk-1.4.341.0 | Apache-2.0 |
 | LLVM / clang (optional MSVC build, `--toolchain msvc`) | 9.0.0 | Apache-2.0 with LLVM exception |
 | unicorn-engine (Rust crate, only in `tools/lifter-check`, a developer's check never built for or shipped to players) | 2.1.5 | GPL-2.0 |
 
@@ -71,7 +72,7 @@ package** (`scripts/make_package.py`) contains this source plus the tools above 
 Python with lz4 and Pillow, SDL3, Vulkan-Headers, `ag_glslang.dll`, the Microsoft Visual C++ runtime files that DLL
 needs), with their licences in `licenses\` and `THIRD-PARTY-NOTICES.md`. `ag_glslang.dll` is the one program of ours
 in it in compiled form (`runtime/vk_glslang_shim.c` linked with glslang and SPIRV-Tools); its corresponding source is
-in the package itself (GPL-3.0 section 6), plus glslang 16.6.0's public source. A build with
+in the package itself (GPL-3.0 section 6), plus the public sources of glslang 16.6.0 and SPIRV-Tools. A build with
 llvm-mingw links parts of the MinGW-w64 runtime into `affogato-game.exe` and `affogato-launcher.exe`; the build copies the
 runtime's notices (`COPYING.MinGW-w64-runtime.txt`, from the toolchain's `x86_64-w64-mingw32/share/mingw32/`) beside
 them.

@@ -1833,6 +1833,7 @@ static void analyze(Mx *e) {
 static int g_quadtest = -1;
 int mx_quadtest(void) { if (g_quadtest < 0) g_quadtest = getenv("AG_VK_QUADTEST") ? atoi(getenv("AG_VK_QUADTEST")) & 6 : 0; return g_quadtest; }
 void mx_quadtest_set(int bits) { if (!getenv("AG_VK_QUADTEST")) g_quadtest = bits & 6; }
+int mx_invariant(void) { static int inv = -1; if (inv < 0) { const char *e = getenv("AG_VK_INVARIANT"); inv = e && e[0] ? atoi(e) : 1; } return inv; }
 
 /* ---------------------------------------------------------------- whole shader */
 static const char *const k_prelude =
@@ -2063,8 +2064,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
             {   /* The position is declared invariant (AG_VK_INVARIANT=0 off, =2 also precise): two programs that draw the same mesh,
                  * a depth pass and a colour pass with a depth test for equality, must give bit-equal depths. [issue 92] Without it,
                  * stages run as blocks in order (no dispatcher between the sums) lost a third of the goo's colour fragments on RADV. */
-                static int inv = -1;
-                if (inv < 0) inv = getenv("AG_VK_INVARIANT") ? atoi(getenv("AG_VK_INVARIANT")) : 1;
+                int inv = mx_invariant();
                 if (vk && inv) emit(&h, "invariant gl_Position;\n");
                 if (vk && inv >= 2) emit(&h, "precise gl_Position;\n");
             }
