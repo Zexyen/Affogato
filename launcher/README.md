@@ -82,7 +82,9 @@ runtime itself.
   newer, offers "Update to vX.Y.Z" on the title menu. That downloads this platform's archive with the system's `curl`,
   checks it against the SHA-256 digest GitHub lists for it (`build/agbuild sha256`), unpacks it with `tar`,
   moves its files over the installed ones (keeping the player's `config/`) and starts the new launcher. Started by
-  RecompLauncher (`RECOMPLAUNCHER=1`) it never looks: RecompLauncher installs the releases itself.
+  RecompLauncher (`RECOMPLAUNCHER=1`) it never looks: RecompLauncher installs the releases itself. Settings > General >
+  Check for updates (`check_updates = off` in `config/launcher.ini`) turns the check off; the row shows once `UPDATE_REPO`
+  is set.
 - **Straight to the game.** `affogato-launcher --play` (on Windows `affogato-launcher.exe --play`) starts the game at once and ends
   when it does, for a Steam shortcut (Steam Deck game mode), Playnite, LaunchBox or a desktop entry.
 - **Input.** Mouse, keyboard (arrows, Enter, Escape) and controllers (d-pad or stick, A/Cross select, B/Circle back;

@@ -1,5 +1,6 @@
 #include "update.h"
 #include "platform.h"
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,6 +34,7 @@ const char* const ASSET = "-linux-x86_64.tar.gz";
 struct Shared {
 	std::mutex m;
 	State state = State::none;
+	unsigned gen = 0;            // which check may answer: cancel() and a new check() raise it, and a late answer is dropped
 	std::string tag, url, sha256, message;
 };
 Shared& shared()
@@ -152,35 +154,74 @@ void run_update(Paths paths, std::string tag, std::string url, std::string sha25
 
 } // namespace
 
+bool enabled(const Paths& paths)
+{
+	std::string v = ini_get(paths.config + "/launcher.ini", "", "check_updates", "on");
+	for (char& c : v)
+		c = char(std::tolower(static_cast<unsigned char>(c)));
+	return v != "off" && v != "false" && v != "0";
+}
+
+void cancel()
+{
+	Shared& s = shared();
+	std::lock_guard<std::mutex> l(s.m);
+	if (s.state == State::working || s.state == State::done)
+		return;
+	s.gen++;
+	s.state = State::none;
+	s.tag = s.url = s.sha256 = s.message = "";
+}
+
 void check(const Paths& paths)
 {
+	{
+		std::lock_guard<std::mutex> l(shared().m);
+		if (shared().state != State::none)         // the settings row, while a check, an offer or an update is on
+			return;
+	}
 	std::error_code ec;
 	fs::remove_all(to_path(paths.build + "/update"), ec);    // what the last update replaced (fails harmlessly if busy)
+	if (!enabled(paths))
+		return;
 	const long long mine = version_number(AG_VERSION);
 	if (mine < 0 || !UPDATE_REPO[0])           // a developer's build, or a project that names no repository to update from
 		return;
 	// started by RecompLauncher: it installs this game's releases itself, and two updaters on one folder fight
 	if (const char* rl = std::getenv("RECOMPLAUNCHER"); rl && !std::strcmp(rl, "1"))
 		return;
-	set(State::checking, "");
-	std::thread([mine] {
+	unsigned gen;
+	{
+		std::lock_guard<std::mutex> l(shared().m);
+		gen = ++shared().gen;
+		shared().state = State::checking;
+		shared().message = "";
+	}
+	std::thread([mine, gen] {
+		auto nothing = [gen] {
+			std::lock_guard<std::mutex> l(shared().m);
+			if (shared().gen == gen)
+				shared().state = State::none;
+		};
 		int code = -1;
 		std::string json = run_capture({"curl", "-sSfL", "--max-time", "20", "-H", "Accept: application/vnd.github+json", LATEST}, ".", &code);
 		std::vector<std::string> tags = json_strings(json, "tag_name");
 		if (code || tags.empty() || version_number(tags[0]) <= mine)
-			return set(State::none, "");
+			return nothing();
 		std::string url;
 		for (const std::string& u : json_strings(json, "browser_download_url"))
 			if (ends_with(u, ASSET))
 				url = u;
 		if (url.empty())
-			return set(State::none, "");
+			return nothing();
 		// GitHub lists an asset's digest ("sha256:<hash>") ahead of its download URL
 		size_t at = json.rfind("\"digest\"", json.find(url));
 		std::vector<std::string> digests = at == std::string::npos ? std::vector<std::string>{} : json_strings(json.substr(at), "digest");
 		if (digests.empty() || digests[0].size() != 71 || digests[0].compare(0, 7, "sha256:") != 0)
-			return set(State::none, "");
+			return nothing();
 		std::lock_guard<std::mutex> l(shared().m);
+		if (shared().gen != gen)
+			return;
 		shared().tag = tags[0];
 		shared().url = url;
 		shared().sha256 = digests[0].substr(7);
