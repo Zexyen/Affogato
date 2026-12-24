@@ -12,14 +12,32 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 
 /* test aid: LAUNCHER_SLOWMO=<n> slows every animation n times (RmlUi's clock), so frames of a 0.3 s motion can be grabbed */
 struct SlowSystem : SystemInterface_SDL
 {
 	double slow = 1;
-	explicit SlowSystem(SDL_Window* w) : SystemInterface_SDL(w) { if (const char* e = std::getenv("LAUNCHER_SLOWMO")) slow = std::max(1.0, std::atof(e)); }
+	std::FILE* log_file = nullptr;     // launcher.log: RmlUi's warnings and errors go there too
+	std::string last_error;
+	explicit SlowSystem(SDL_Window* w, std::FILE* log = nullptr) : SystemInterface_SDL(w), log_file(log) { if (const char* e = std::getenv("LAUNCHER_SLOWMO")) slow = std::max(1.0, std::atof(e)); }
 	double GetElapsedTime() override { return SystemInterface_SDL::GetElapsedTime() / slow; }
+	bool LogMessage(Rml::Log::Type type, const Rml::String& message) override
+	{
+		const bool warning = type == Rml::Log::LT_WARNING;
+		if (warning || type == Rml::Log::LT_ERROR || type == Rml::Log::LT_ASSERT)
+		{
+			if (log_file)
+			{
+				std::fprintf(log_file, "rmlui [%s]: %s\n", warning ? "warn" : "error", message.c_str());
+				std::fflush(log_file);
+			}
+			if (!warning)
+				last_error = message;
+		}
+		return SystemInterface_SDL::LogMessage(type, message);
+	}
 	// RmlUi's own drops a query (it rebuilds the path from the URL's parts); ui_render.cpp reads a picture's "?a=" alpha
 	void JoinPath(Rml::String& out, const Rml::String& document, const Rml::String& path) override
 	{
@@ -38,11 +56,16 @@ struct MenuRow { Rml::String label, tag; std::string action; bool dim = false; }
 
 class App {
 public:
+	~App();
 	bool init(int argc, char** argv);
 	int run();
 
 private:
 	Paths paths;
+	std::FILE* log_file = nullptr;     // <run>/launcher.log: this start's versions, drivers and why it stopped
+	std::string log_path;
+	bool gpu_claimed = false, rml_inited = false;   // how far init got: release_window undoes only that much
+	bool draw_err_logged = false;      // a failing frame is logged once, not every refresh
 	SDL_Window* window = nullptr;
 	SDL_GPUDevice* gpu = nullptr;
 	std::unique_ptr<UiRender> render;
@@ -56,16 +79,20 @@ private:
 	void prompts_read();
 	void prompts_use(int family);
 	void prompts_use(SDL_Gamepad* pad);
+	bool mirrored(Rml::Input::KeyIdentifier k, SDL_JoystickID pad);
 	std::vector<std::vector<Rml::byte>> font_data;
 
 	// what the screens show (the data model "ag")
 	Rml::String screen = "title";
 	bool built = false, status_bad = false;
-	Rml::String status_title, status_line, footer_info, version;
+	Rml::String status_line, footer_info, version;
 	std::vector<MenuRow> menu;
 	Rml::String update_tag;            // a newer release to install, or empty
 	bool stale = false;                // built by another release than this launcher
-	Rml::String dump;
+	Rml::String dump;                  // the dump's folder, or the game's package (.nup, .xci, .nsp)
+	Rml::String update_file, keys_file;   // a package's update (optional) and prod.keys
+	Rml::String dump_seen;             // the three as tick() last saw them: picked or typed, a change is checked anew
+	bool is_package = false, is_nup = false;   // which of the package's rows show (a .nup needs no keys)
 	bool checking = false, verified = false;
 	bool move_dump = false;   // setup moves the dump's game data into the build folder instead of copying it
 	bool dump_modified = false;    // the last check found files that differ from the supported version
@@ -87,14 +114,14 @@ private:
 	int row_count = 0;                // rows of the tab shown
 	bool leaving = false;                  // a screen is on its way out (its leaving animations play); next_screen then opens
 	Rml::String next_screen; double leave_at = 0;
-	int bump_count[64] = {};               // per setting row: how many changes, signed by the last one                       // settings: 0 Display, 1 Graphics, 2 Controls
+	int bump_count[64] = {};               // per setting row: how many changes, signed by the last one
 	Rml::String app_name = APP_NAME;
 	Rml::String tex_note, tex_action, tex_switch;  // settings: the converted textures (#54); tex_switch: "Turn off"/"Turn on" (#136)
 	bool tex_remove = false;
 	Rml::String shortcut_note = "Starts the game without the launcher";   // settings: the desktop shortcut (#143), then where it is
 	Rml::String vendor_note;               // settings, Upscaling: the vendors' upscaler files (agbuild runtimes), or the download's state
 	Rml::String vendor_why;                // why the last download failed, whole
-	bool get_dlss = false, get_fsr4 = false, vendor_row = false;   // their Get buttons; vendor_row: this system uses one of them
+	bool get_dlss = false, get_fsr4 = false, get_xess = false, vendor_row = false;   // their Get buttons; vendor_row: this system uses one of them
 	int vendor_seen = 0;                   // the download's state as the row last showed it
 
 	// work for the main loop
@@ -106,10 +133,13 @@ private:
 	bool play_only = false;            // --play: the game starts at once, and the launcher ends with it
 	bool update_offered = false;       // --play held for a newer release once; Play then starts the game and still ends with it
 	bool play_after_stop = false;      // Play during the texture conversion: it is stopped, and the game starts when it has
+	Rml::Input::KeyIdentifier nav_key = Rml::Input::KI_UNKNOWN;   // the last press and where it came from (mirrored)
+	SDL_JoystickID nav_pad = 0;
+	Uint64 nav_ms = 0;
 	bool typed = false;                // the dump folder's box was typed or clicked in since the screen opened
 	int returned_code = -1;            // --returned <code>: the game just ended
 	std::mutex picked_mutex;
-	std::string picked_folder;         // from the folder dialog (another thread)
+	std::string picked_path, picked_what;   // from a file or folder dialog (another thread), and the box it is for
 	bool picked = false;
 	SDL_AudioStream* sound_stream = nullptr;   // navigation sounds (issue 141): open from the first one until Play
 	bool sound_failed = false;
@@ -117,6 +147,10 @@ private:
 	int update_seen = 0;               // the update's state and line as the title last showed them
 	Rml::String update_message;
 
+	void open_log();
+	void close_log();
+	void log_line(const char* fmt, ...);
+	void fail(const std::string& message);
 	bool create_window();
 	bool create_ui();
 	void bind_model();
@@ -127,6 +161,8 @@ private:
 	void back();
 	void tick();
 	void draw();
+	void render_to(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, Uint32 w, Uint32 h);
+	void save_shot(const char* path);
 	void rescale();
 	void focus_first();
 
@@ -145,9 +181,14 @@ private:
 	void toggle_mod(int index);
 	void check_dump();
 	void start_build();
-	void browse();
+	void browse(const std::string& what);
+	void dump_changed();
+	std::vector<std::string> dump_args() const;
 	void play();
 	void release_window();
 	void sound(int which);
 	void close_sound();
 };
+
+// affogato-launcher --prepare <agbuild setup's arguments>: the build without a window, for RecompLauncher's setup step (app.cpp)
+int prepare_main(int argc, char** argv);

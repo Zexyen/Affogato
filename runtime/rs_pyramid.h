@@ -15,4 +15,16 @@
 static int rs_pyramid_next(int src_format, int src_w, int src_h, unsigned stage_inputs, int format, int w, int h) {
     return !stage_inputs && src_format == RS_PYRAMID_FORMAT && format == RS_PYRAMID_FORMAT && abs(w * 2 - src_w) <= 1 && abs(h * 2 - src_h) <= 1;
 }
+/* from Hotel Luigi #245: a bloom pyramid of the format bloom (960x540 -> 60x33 docked, 640x360 -> 40x22 handheld) that runs
+ * 4-tap box downsamples and 7-tap linear-filtered 13-tap Gaussian blurs with fixed game-resolution UV steps. Scaling those
+ * targets above 1.0 makes the bilinear taps skip scaled texels, a plaid halo around bright lights. The blurred levels (a quarter
+ * of the screen and smaller) stay at the game's size above 1.0 (below 1.0 they still shrink). The half-size level is not blurred
+ * and may be the depth of field's target too: it stays scaled. */
+static int rs_bloom_target_ok(int bloom, int format, int w, int h, int base_w, int base_h) {
+    return format == bloom && w > 0 && h > 0 && w <= base_w / 4 && h <= base_h / 4;
+}
+static int rs_bloom_next(int bloom, int src_format, int src_w, int src_h, int format, int w, int h, int base_w, int base_h) {
+    if (src_format != bloom || !rs_bloom_target_ok(bloom, format, w, h, base_w, base_h)) return 0;
+    return (w == src_w && h == src_h) || (abs(w * 2 - src_w) <= 1 && abs(h * 2 - src_h) <= 1);
+}
 #endif

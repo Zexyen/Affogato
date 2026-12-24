@@ -72,8 +72,8 @@ const WINDOWS_LIBS: [(&str, &str, &str); 4] = [
     ("FFmpeg", "libavformat/avformat.h", "-lavformat -lavcodec -lswscale -lswresample -lavutil"),
 ];
 
-const USAGE: &str = "usage: agbuild setup [--dump <folder|.nsp|.xci>] [--update <.nsp|.xci>] [--keys <prod.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
-                     [--accept-licenses <nvidia,amd>]
+const USAGE: &str = "usage: agbuild setup [--dump <folder|.nup|.nsp|.xci>] [--update <.nup|.nsp|.xci>] [--keys <prod.keys>] [--title-keys <title.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
+                     [--accept-licenses <nvidia,amd,intel>]
                      [--mods <folder>] [--llvm <folder>] [--repo <folder>]
 steps: deps verify convert mods tables lift compile link check (tools/agbuild/README.md, \"Steps\", describes them)";
 
@@ -88,6 +88,7 @@ struct Args {
     dump: Option<String>,
     update: Option<String>,
     keys: Option<String>,
+    title_keys: Option<String>,
     jobs: Option<usize>,
     only: Option<String>,
     from: Option<String>,
@@ -105,6 +106,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         dump: None,
         update: None,
         keys: None,
+        title_keys: None,
         jobs: None,
         only: None,
         from: None,
@@ -132,6 +134,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--dump" => a.dump = Some(val()?),
             "--update" => a.update = Some(val()?),
             "--keys" => a.keys = Some(val()?),
+            "--title-keys" => a.title_keys = Some(val()?),
             "--jobs" => a.jobs = Some(val()?.parse().map_err(|_| "argument --jobs: invalid int value".to_string())?),
             "--only" | "--from" => {
                 let v = val()?;
@@ -200,6 +203,16 @@ fn abspath(p: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
+/// an optional path argument: absolute, the saved one when it is not given, and none when it is empty (RecompLauncher
+/// passes an input left empty as --update=, which must not become the current folder)
+fn path_arg(given: &Option<String>, saved: Option<String>) -> Option<String> {
+    match given.as_deref() {
+        Some("") => None,
+        Some(p) => Some(abspath(p)),
+        None => saved,
+    }
+}
+
 struct Ctx {
     a: Args,
     repo: String,
@@ -211,6 +224,7 @@ struct Ctx {
     dump: Option<String>,
     update: Option<String>,
     keys: Option<String>,
+    title_keys: Option<String>,
     jobs: usize,
     clang: String,
 }
@@ -331,19 +345,28 @@ pub fn dump_json(v: &Value, level: usize, out: &mut String) {
 fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
     let t = Target::host();
     let clang_exe = target::exe("clang");
-    if let Some(l) = &cx.a.llvm {
-        if !Path::new(l).join("bin").join(&clang_exe).exists() {
+    let bundled = cx.root().join("deps").join("llvm").join("bin").join(&clang_exe);
+    let clang = if let Some(l) = &cx.a.llvm {
+        let p = PathBuf::from(abspath(l));
+        if !p.join("bin").join(&clang_exe).exists() {
             return Err(Fail(format!("--llvm {}: there is no bin/{} in it", l, clang_exe)));
         }
-        std::env::set_var("LLVM_ROOT", abspath(l));
-    } else if std::env::var_os("LLVM_ROOT").is_none() {
-        if let Some(saved) = cx.state.get("tools").and_then(|t| t.get("LLVM_ROOT")).and_then(|v| v.as_str()) {
-            if Path::new(saved).join("bin").join(&clang_exe).exists() {
-                std::env::set_var("LLVM_ROOT", saved);
+        std::env::set_var("LLVM_ROOT", &p);
+        p.join("bin").join(&clang_exe).to_string_lossy().into_owned()
+    } else if bundled.exists() {
+        // A release ships its own clang in deps/llvm: an ambient LLVM_ROOT (e.g. an older system LLVM on Windows)
+        // or a saved path in setup_state.json must not override it unless --llvm was passed explicitly.
+        bundled.to_string_lossy().into_owned()
+    } else {
+        if std::env::var_os("LLVM_ROOT").is_none() {
+            if let Some(saved) = cx.state.get("tools").and_then(|t| t.get("LLVM_ROOT")).and_then(|v| v.as_str()) {
+                if Path::new(saved).join("bin").join(&clang_exe).exists() {
+                    std::env::set_var("LLVM_ROOT", saved);
+                }
             }
         }
-    }
-    let clang = compile::find_clang(cx.root());
+        compile::find_clang(cx.root())
+    };
     if !Path::new(&clang).exists() && which(&clang).is_none() {
         return Err(Fail(if t.windows() {
             "clang not found: a release has it in deps\\llvm; a checkout needs llvm-mingw (--llvm <folder>, README)".into()
@@ -355,8 +378,10 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
     }
     let mut tools = Map::new();
     tools.insert("TOOLCHAIN".into(), json!(t.name()));
-    if let Some(l) = std::env::var_os("LLVM_ROOT") {
-        tools.insert("LLVM_ROOT".into(), json!(l.to_string_lossy()));
+    if cx.a.llvm.is_some() || !bundled.exists() {
+        if let Some(l) = std::env::var_os("LLVM_ROOT") {
+            tools.insert("LLVM_ROOT".into(), json!(l.to_string_lossy()));
+        }
     }
     let ver = Command::new(&clang)
         .arg("--version")
@@ -444,7 +469,27 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
             Target::MacOS => "macOS",
             Target::Linux => "Linux",
         };
-        build_run(&[]).map_err(|e| Fail(format!("the compiler cannot build and run a {} program\n{}", os, e)))?;
+        let rejected = link::prebuilt_rejected(cx.root());
+        if let Some(why) = &rejected {
+            say(format!("  runtime: {}", why));
+        }
+        build_run(&[]).map_err(|e| {
+            Fail(match &rejected {
+                // a release's bundled clang has no system headers: the runtime can only come from prebuilt/
+                Some(why) => format!(
+                    "{}, and this PC cannot build the runtime itself. Reinstall {}{}\n{}",
+                    why.trim_end_matches(": the runtime is built here"),
+                    if t.windows() { "the release" } else { "the release, or install your distribution's C headers" },
+                    if t.windows() {
+                        format!(". If the antivirus removed {} from prebuilt\\, restore it and allow the game folder first", t.game_exe())
+                    } else {
+                        String::new()
+                    },
+                    e
+                ),
+                None => format!("the compiler cannot build and run a {} program\n{}", os, e),
+            })
+        })?;
         let linker = t.linker();
         build_run(&linker.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|e| {
             Fail(format!(
@@ -518,7 +563,7 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
 }
 
 /// every file below root with its size: symbolic links to folders are not followed (os.walk)
-fn walk_files(root: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
+pub fn walk_files(root: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
     let Ok(rd) = fs::read_dir(root) else { return };
     for e in rd.flatten() {
         let p = e.path();
@@ -550,7 +595,7 @@ fn romfs_manifest(root: &Path) -> ((usize, u64, String), HashMap<String, u64>) {
 }
 
 fn step_verify_packages(cx: &mut Ctx, dump: &str, pkg_files: &[PathBuf]) -> Result<(), Fail> {
-    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
+    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), cx.title_keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
     say(format!("  keys: {}", ts.keys_path.display()));
     let exefs = ts.open_exefs().map_err(Fail)?;
     let mut warnings = Vec::new();
@@ -635,16 +680,105 @@ fn step_verify_packages(cx: &mut Ctx, dump: &str, pkg_files: &[PathBuf]) -> Resu
         cx.state.remove("update");
     }
     cx.state.insert("keys".into(), json!(ts.keys_path.to_string_lossy()));
+    if let Some(tk) = &cx.title_keys {
+        cx.state.insert("title_keys".into(), json!(tk));
+    } else {
+        cx.state.remove("title_keys");
+    }
+    say(format!("  exefs and romfs match the supported version: {} ({} RomFS files)", VERSION, count));
+    Ok(())
+}
+
+/// verify for a `.nup` (no keys): the same checks as for an NSP/XCI, on the program the package holds
+fn step_verify_nup(cx: &mut Ctx, dump: &str, nup_files: &[PathBuf]) -> Result<(), Fail> {
+    let ns = switch::nup::NupSet::open(nup_files).map_err(Fail)?;
+    say(format!("  .nup: {}, no keys needed", ns.picked));
+    let mut warnings = Vec::new();
+    if EXEFS.is_empty() {
+        return Err(Fail(format!("this checkout names no game yet: fill in games/{}/agbuild/mod.rs", crate::game::NAME)));
+    }
+    for &(name, _size, digest, bid) in EXEFS {
+        let Some(entry) = ns.exefs.get(name) else {
+            if REQUIRED.contains(&name) {
+                return Err(Fail(format!("exefs/{} is missing from the .nup", name)));
+            }
+            warnings.push(format!("exefs/{} is missing", name));
+            continue;
+        };
+        let data = entry.read().map_err(Fail)?;
+        let magic: &[u8] = if name == "main.npdm" { b"META" } else { b"NSO0" };
+        if data.get(..4) != Some(magic) {
+            return Err(Fail(format!(
+                "exefs/{} is not a plain {} file (magic {}): the .nup was made from an encrypted or broken dump",
+                name,
+                if name == "main.npdm" { "NPDM" } else { "NSO" },
+                crate::py::repr_bytes(&data[..data.len().min(4)])
+            )));
+        }
+        if crate::util::hex(&Sha256::digest(&data)) == digest {
+            continue;
+        }
+        let got = (data.len() >= 0x54 && &data[..4] == b"NSO0").then(|| crate::util::hex(&data[0x40..0x54]));
+        if bid.is_some() && got.as_deref() == bid {
+            say(format!(
+                "  exefs/{}: same build ID, different file (recompressed?); segment hashes are checked in convert",
+                name
+            ));
+        } else if name == "main" || name == "sdk" {
+            return Err(Fail(format!(
+                "exefs/{} is a different version (another update or region), or a modified file (build ID {}). This port handles only {} (main build ID {}).",
+                name,
+                got.unwrap_or_else(|| "None".into()),
+                VERSION,
+                EXEFS[0].3.unwrap_or("none")
+            )));
+        } else {
+            warnings.push(format!("exefs/{} differs from the expected version (modified or other version)", name));
+        }
+    }
+    let ((count, total, digest), sizes) = ns.manifest();
+    if digest != ROMFS_MANIFEST.2 {
+        let missing = ROMFS_FILES.iter().any(|(p, _, _)| !sizes.contains_key(*p));
+        let msg = format!("romfs: {} files / {} bytes, expected {} / {}", count, total, ROMFS_MANIFEST.0, ROMFS_MANIFEST.1);
+        if count < ROMFS_MANIFEST.0 || missing {
+            return Err(Fail(format!("{}: files are missing (incomplete package, or not {})", msg, VERSION)));
+        }
+        warnings.push(format!("{}: the file list differs (other version, or modded)", msg));
+    }
+    for &(rel, size, want) in ROMFS_FILES {
+        // the package records each file's SHA-256, and convert checks the bytes against it as it writes them
+        if !ns.romfs.get(rel).is_some_and(|e| e.size == size && e.sha256_hex() == want) {
+            warnings.push(format!("romfs/{} differs (corrupt, other version, or modded)", rel));
+        }
+    }
+    for w in &warnings {
+        say(format!("  warning: {}", w));
+    }
+    if !warnings.is_empty() && !cx.a.accept_modified {
+        return Err(Fail(format!(
+            "the .nup differs from the supported version, {} (above). Fix it, or run again with --accept-modified to continue at your own risk.",
+            VERSION
+        )));
+    }
+    cx.state.insert("dump".into(), json!(dump));
+    match nup_files.get(1) {
+        Some(upd) => cx.state.insert("update".into(), json!(upd.to_string_lossy())),
+        None => cx.state.remove("update"),
+    };
+    cx.state.remove("keys");
+    cx.state.remove("title_keys");
     say(format!("  exefs and romfs match the supported version: {} ({} RomFS files)", VERSION, count));
     Ok(())
 }
 
 fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
     let Some(dump) = cx.dump.clone() else {
-        return Err(Fail("--dump <folder|.nsp|.xci> is required".into()));
+        return Err(Fail("--dump <folder|.nup|.nsp|.xci> is required".into()));
     };
-    if let Some(DumpSource::Packages(pkg_files)) = cx.dump_source()? {
-        return step_verify_packages(cx, &dump, &pkg_files);
+    match cx.dump_source()? {
+        Some(DumpSource::Packages(pkg_files)) => return step_verify_packages(cx, &dump, &pkg_files),
+        Some(DumpSource::Nup(nup_files)) => return step_verify_nup(cx, &dump, &nup_files),
+        _ => {}
     }
     // encrypted packages anywhere outside romfs/
     fn scan(d: &Path) -> Result<(), Fail> {
@@ -883,12 +1017,18 @@ fn copy2(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 fn convert_nso(src: &Path, dst: &Path) -> Result<Vec<u8>, String> {
+    let elf = nso_elf(src)?;
+    fs::write(dst, &elf).map_err(|e| format!("{}: {}", dst.display(), e))?;
+    Ok(elf)
+}
+
+/// an NSO as its ELF, in memory
+fn nso_elf(src: &Path) -> Result<Vec<u8>, String> {
     let d = fs::read(src).map_err(|e| format!("{}: {}", src.display(), e))?;
     let c = nso::nso2elf(&d)?;
     if !c.hashes_ok {
         return Err(c.report.join("\n"));
     }
-    fs::write(dst, &c.elf).map_err(|e| format!("{}: {}", dst.display(), e))?;
     Ok(c.elf)
 }
 
@@ -912,7 +1052,7 @@ fn convert_nsos_in(out: &Path) -> Result<(), Fail> {
 }
 
 fn step_convert_packages(cx: &mut Ctx, pkg_files: &[PathBuf]) -> Result<(), Fail> {
-    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
+    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), cx.title_keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
     let out = cx.targets.join("exefs");
     let n_exe = ts.extract_exefs(&out).map_err(Fail)?;
     say(format!("  extracted {} ExeFS files -> targets/exefs", n_exe));
@@ -949,12 +1089,51 @@ fn step_convert_packages(cx: &mut Ctx, pkg_files: &[PathBuf]) -> Result<(), Fail
     Ok(())
 }
 
+/// convert for a `.nup`: its exefs and romfs are written into targets/, as for an NSP/XCI (each file checked against
+/// the SHA-256 the package records)
+fn step_convert_nup(cx: &mut Ctx, nup_files: &[PathBuf]) -> Result<(), Fail> {
+    let ns = switch::nup::NupSet::open(nup_files).map_err(Fail)?;
+    let out = cx.targets.join("exefs");
+    let n_exe = ns.extract_exefs(&out).map_err(Fail)?;
+    say(format!("  extracted {} ExeFS files from the .nup ({}) -> targets/exefs", n_exe, ns.picked));
+    convert_nsos_in(&out)?;
+    let romfs_dst = cx.targets.join("romfs");
+    if fs::symlink_metadata(&romfs_dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        target::remove_dir_link(&romfs_dst).map_err(|e| Fail(e.to_string()))?;
+    }
+    say("  extracting RomFS from the .nup into targets/romfs (resumes if interrupted)...");
+    let mut last_report = Instant::now();
+    let (total_f, extracted_f) = ns
+        .extract_romfs(&romfs_dst, &mut |done_f, tot_f, done_b, tot_b| {
+            if done_f == tot_f || last_report.elapsed().as_millis() >= 750 {
+                say(format!(
+                    "  extracting romfs: [{}/{}] {:.2} / {:.2} GB",
+                    done_f,
+                    tot_f,
+                    done_b as f64 / (1u64 << 30) as f64,
+                    tot_b as f64 / (1u64 << 30) as f64
+                ));
+                last_report = Instant::now();
+            }
+        })
+        .map_err(Fail)?;
+    say(format!("  targets/romfs: {} files ({} extracted from the .nup)", total_f, extracted_f));
+    if cx.targets.join("sysdata").join("fonts").is_dir() {
+        say("  targets/sysdata/fonts: in place");
+    } else {
+        say("  no sysdata/fonts in the dump: a font of this PC will stand in for the console's system fonts");
+    }
+    Ok(())
+}
+
 fn step_convert(cx: &mut Ctx) -> Result<(), Fail> {
     let Some(dump) = cx.dump.clone() else {
-        return Err(Fail("the dump folder is not known: run with --dump <folder|.nsp|.xci>".into()));
+        return Err(Fail("the dump folder is not known: run with --dump <folder|.nup|.nsp|.xci>".into()));
     };
-    if let Some(DumpSource::Packages(pkg_files)) = cx.dump_source()? {
-        return step_convert_packages(cx, &pkg_files);
+    match cx.dump_source()? {
+        Some(DumpSource::Packages(pkg_files)) => return step_convert_packages(cx, &pkg_files),
+        Some(DumpSource::Nup(nup_files)) => return step_convert_nup(cx, &nup_files),
+        _ => {}
     }
     let out = cx.targets.join("exefs");
     let d = exefs_source(Path::new(&dump), &cx.targets);
@@ -1017,13 +1196,14 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
     let applied = cx.state.get("mods").and_then(|v| v.as_str()).map(String::from);
     let files = pchtxt::find_mods(&folder_p);
     if files.is_empty() && applied.is_none() {
+        let _ = fs::remove_file(elf.with_extension("switches")); // no switches of mods long gone in the next lift
         say(format!("  no mods (no .pchtxt / .ips files in {}): main.elf as converted", folder));
         return Ok(());
     }
     if !nso_p.is_file() || !elf.is_file() {
         return Err(Fail("targets/exefs/main / main.elf are missing: run convert first".into()));
     }
-    let settings = pchtxt::read_settings(&cx.root().join("config").join("mods.ini")); // the launcher's Mods window switches
+    let settings = pchtxt::read_settings(&crate::util::mods_ini(&cx.root())); // the launcher's Mods window switches
     let rel = |f: &PathBuf| f.strip_prefix(&folder_p).unwrap_or(f).to_string_lossy().into_owned();
     let mut off: Vec<String> = files
         .iter()
@@ -1035,10 +1215,25 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
         off.dedup();
         say(format!("  switched off in config/mods.ini: {}", off.join(", ")));
     }
-    let mods = pchtxt::load_mods(&folder_p, Some(&nso_p), &settings).map_err(|pchtxt::ModError(e)| Fail(e))?;
-    let want = pchtxt::fingerprint(&mods);
+    let blocks = pchtxt::load_all(&folder_p, Some(&nso_p), &settings).map_err(|pchtxt::ModError(e)| Fail(e))?;
+    // main as the dump has it (as convert makes it): which blocks are switches, and the image the others go into
+    let mut img = nso_elf(&nso_p).map_err(|e| Fail(format!("main: NSO conversion error\n{}", e)))?;
+    let (mods, switches) = pchtxt::split(&img, blocks);
+    let want = pchtxt::build_fingerprint(&mods, &switches);
+    let (sw_p, sw_text) = (elf.with_extension("switches"), (!switches.keys.is_empty() || switches.patched > 0).then(|| switches.to_text()));
+    let sw_on = switches.on(&settings);
+    let sw_line = || {
+        format!(
+            "{} switch(es) compiled in, {} on in config/mods.ini (switched at the game's start, no rebuild)",
+            sw_on.len(),
+            sw_on.iter().filter(|o| **o).count()
+        )
+    };
     let elf_hash = || sha256_file(&elf).ok();
-    if want == applied && (want.is_none() || elf_hash().as_deref() == cx.state.get("mods_elf").and_then(|v| v.as_str())) {
+    if want == applied
+        && fs::read_to_string(&sw_p).ok() == sw_text
+        && (want.is_none() || elf_hash().as_deref() == cx.state.get("mods_elf").and_then(|v| v.as_str()))
+    {
         say(format!(
             "  {} mod file(s), {}",
             files.len(),
@@ -1048,11 +1243,13 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
                 "no enabled patches"
             }
         ));
+        if !sw_on.is_empty() {
+            say(format!("  {}", sw_line()));
+        }
         return Ok(());
     }
     // main.elf again from the NSO, exactly as convert makes it, then the patches on top
     let tmp = elf.with_extension("elf.tmp");
-    let mut img = convert_nso(&nso_p, &tmp).map_err(|e| Fail(format!("main: NSO conversion error\n{}", e)))?;
     let mut lines = Vec::new();
     let n = match pchtxt::apply(&mut img, &mods, &mut |l| lines.push(l)) {
         Ok(n) => n,
@@ -1063,6 +1260,15 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
     };
     fs::write(&tmp, &img).map_err(|e| Fail(e.to_string()))?;
     fs::rename(&tmp, &elf).map_err(|e| Fail(e.to_string()))?;
+    match &sw_text {
+        Some(t) => fs::write(&sw_p, t).map_err(|e| Fail(format!("{}: {}", sw_p.display(), e)))?,
+        None => {
+            let _ = fs::remove_file(&sw_p);
+        }
+    }
+    for ((d, k), on) in switches.keys.iter().zip(&sw_on) {
+        lines.push(format!("  switch: {}  ({}; default {})", k[2], if *on { "on" } else { "off" }, if *d { "on" } else { "off" }));
+    }
     let _ = fs::create_dir_all(&cx.logs);
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(cx.logs.join("mods.log")) {
         let _ = write!(
@@ -1079,12 +1285,15 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
     }
     say(format!(
         "  main.elf: {}",
-        if want.is_some() {
+        if !mods.is_empty() {
             format!("{} bytes patched by {} enabled patch(es) from {} file(s)", n, mods.len(), files.len())
         } else {
-            "unpatched again (no enabled patches left)".into()
+            "unpatched (no enabled patches outside the switches)".into()
         }
     ));
+    if !sw_on.is_empty() {
+        say(format!("  {}", sw_line()));
+    }
     if want != applied {
         let after = &STEPS[STEPS.iter().position(|s| *s == "mods").unwrap() + 1..];
         let done = cx.done();
@@ -1122,6 +1331,7 @@ fn step_lift(cx: &mut Ctx) -> Result<(), Fail> {
         let img = fs::read(&elf).map_err(|e| format!("{}: {}", elf.display(), e))?;
         let mut im = lifter::Image::main(img);
         crate::game::patches(&mut im)?;
+        im.switches = pchtxt::Switches::read(&elf.with_extension("switches"))?; // the mods step's
         lifter::eh::lift_main(&im, &out, log).map(|_| ())
     })
     .map(|_| ())
@@ -1155,6 +1365,12 @@ fn step_link(cx: &mut Ctx) -> Result<(), Fail> {
                 cx.logs.join("link.log").display()
             )));
         }
+    }
+    // the code mod switches this game has (the Mods window trusts these, not a mods step whose rebuild never ran)
+    let (sw, built) = (cx.targets.join("exefs").join("main.switches"), cx.build.join("main.switches"));
+    let _ = fs::remove_file(&built);
+    if sw.is_file() {
+        fs::copy(&sw, &built).map_err(|e| Fail(format!("{}: {}", built.display(), e)))?;
     }
     let mb = |f: &str| fs::metadata(cx.build.join(f)).map(|m| m.len()).unwrap_or(0) as f64 / (1u64 << 20) as f64;
     say(format!(
@@ -1237,21 +1453,13 @@ pub fn main(args: &[String]) -> i32 {
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| if let Value::Object(m) = v { Some(m) } else { None })
         .unwrap_or_default();
-    let dump = a
-        .dump
-        .as_deref()
-        .map(abspath)
-        .or_else(|| state.get("dump").and_then(|v| v.as_str()).map(String::from));
-    let update = a
-        .update
-        .as_deref()
-        .map(abspath)
-        .or_else(|| state.get("update").and_then(|v| v.as_str()).map(String::from));
-    let keys = a
-        .keys
-        .as_deref()
-        .map(abspath)
-        .or_else(|| state.get("keys").and_then(|v| v.as_str()).map(String::from));
+    let saved = |k: &str| state.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from);
+    let (old_dump, old_update) = (saved("dump"), saved("update"));
+    let dump = a.dump.as_deref().map(abspath).or_else(|| old_dump.clone());
+    // the update of an earlier dump does not go with another one
+    let update = path_arg(&a.update, old_update.clone().filter(|_| a.dump.is_none() || dump == old_dump));
+    let keys = path_arg(&a.keys, saved("keys"));
+    let title_keys = path_arg(&a.title_keys, saved("title_keys"));
     let jobs = a.jobs.filter(|j| *j > 0).unwrap_or_else(crate::util::default_jobs);
     let mut cx = Ctx {
         repo: repo.clone(),
@@ -1263,6 +1471,7 @@ pub fn main(args: &[String]) -> i32 {
         dump,
         update,
         keys,
+        title_keys,
         jobs,
         clang: String::new(),
         a,
@@ -1284,15 +1493,13 @@ pub fn main(args: &[String]) -> i32 {
         return 0;
     }
     // setup --accept-licenses: the vendors' upscaler files are optional, so a failed download is a warning and the build goes on
+    // (affogato-launcher --prepare knows the line by its start, launcher/src/app.cpp)
     if !cx.a.accept_licenses.is_empty() && crate::runtimes::fetch(Path::new(&repo), &cx.a.accept_licenses, &mut |l| say(l)).is_err() {
+        // (the launcher's BuildRunner::line looks for "runtimes: not downloaded" to warn at the end of Prepare: keep those words)
         say("runtimes: not downloaded (above), the build goes on; the game runs FSR 3.1 in its place. Prepare again to retry.");
     }
-    if cx.a.dump.is_some() {
-        if let (Some(d), Some(old)) = (&cx.dump, cx.state.get("dump").and_then(|v| v.as_str())) {
-            if d != old {
-                cx.done().clear(); // another dump: everything is made again
-            }
-        }
+    if (cx.a.dump.is_some() && old_dump.is_some() && cx.dump != old_dump) || (cx.a.update.is_some() && cx.update != old_update) {
+        cx.done().clear(); // another dump or update package: everything is made again
     }
     let todo: Vec<&str> = match &cx.a.only {
         Some(o) => STEPS.iter().filter(|s| ALWAYS.contains(s) || *s == o).cloned().collect(),
@@ -1414,6 +1621,24 @@ mod tests {
         assert_eq!(fs::read(dst.join("a.pkz")).unwrap(), b"aa");
         assert!(place_folder(&dst, &src, true).is_ok()); // moved before: in place
         fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn parse_title_keys_flag() {
+        let args: Vec<String> = vec!["--keys=prod.keys", "--title-keys=my title.keys"].into_iter().map(String::from).collect();
+        assert_eq!(parse(&args).unwrap().title_keys.as_deref(), Some("my title.keys"));
+        let args: Vec<String> = vec!["--title-keys", "title.keys"].into_iter().map(String::from).collect();
+        assert_eq!(parse(&args).unwrap().title_keys.as_deref(), Some("title.keys"));
+        assert!(parse(&[]).unwrap().title_keys.is_none());
+    }
+
+    #[test]
+    fn an_empty_path_argument_is_none() {
+        let a = parse(&["--update=".to_string(), "--keys=prod.keys".to_string()]).unwrap();
+        let saved = || Some("/saved".to_string());
+        assert_eq!(path_arg(&a.update, saved()), None); // not the current folder
+        assert_eq!(path_arg(&a.keys, saved()), Some(abspath("prod.keys")));
+        assert_eq!(path_arg(&a.title_keys, saved()), saved()); // not given: the one of the run before
     }
 
     #[test]

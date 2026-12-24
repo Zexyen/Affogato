@@ -28,10 +28,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
 #include <windows.h>
 #include <io.h>                 /* [Recomps#1] _get_osfhandle: was implicitly declared (int return), an error in clang >= 16 */
 #include "runtime.h"
 #include "hostrt.h"
+#include "mp_net.h"
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -163,6 +165,8 @@ static void mods_ini_path(char *out) {                   /* beside controllers.i
         if (s) { *s = 0; snprintf(out, MAX_PATH, "%s\\mods.ini", tmp); } else snprintf(out, MAX_PATH, "mods.ini");
         return;
     }
+    const char *d = getenv("AG_DATA");                   /* [affogato] the launcher's data folder, as graphics.ini */
+    if (d && d[0]) { snprintf(out, MAX_PATH, "%s\\config\\mods.ini", d); return; }
     GetModuleFileNameA(NULL, tmp, MAX_PATH);
     char *s = strrchr(tmp, '\\'), *s2 = strrchr(tmp, '/');      /* [witchtime] '/' on Linux, as graphics.ini (gfx_options.c) */
     if (s2 > s) s = s2;
@@ -237,6 +241,110 @@ static void mod_report(const char *dir, const char *rel, int *files, int *repl, 
         trace_printf("     romfs mod: %s rom:/%s\n", r ? "replaces" : "adds    ", shown);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
+}
+/* [affogato] the code mods compiled in as switches (tools/agbuild/src/pchtxt.rs Switches; the lifter writes each
+ * word one patches as if (game_mod_on[k]) the mod's, else the game's). A switch is on when its mod, its file and its block
+ * are on in config/mods.ini (mods_ini.h, read as pchtxt.rs reads it); a key not listed: mod and file on, the block as its
+ * @enabled / @disabled line. Set before the game's first instruction (boot.c), and again when the PC Settings panel's Mods
+ * page switches a mod (pcmenu.c; the game is held then). AG_MODS=none: all off, and no Mods page. (Witch Time #253) */
+__declspec(dllimport) extern const int game_mod_count;              /* the game library's mod_switches.c (lifter/eh.rs) */
+__declspec(dllimport) extern const char *const game_mod_keys[];     /* 3 per switch: mod, file, block */
+__declspec(dllimport) extern const unsigned char game_mod_default[];
+__declspec(dllimport) extern volatile unsigned char game_mod_on[];
+__declspec(dllimport) extern const int game_mod_patched;           /* blocks patched into main.elf: code mods on all run */
+__declspec(dllimport) extern const char *const game_mod_names[];    /* per switch: its mod's folder as written */
+#include "mods_ini.h"
+static int mods_none(void) {
+    const char *env = getenv("AG_MODS");
+    return env && (!_stricmp(env, "none") || !strcmp(env, "0"));
+}
+/* the file's text, or NULL: *bad 0 when there is no file, 1 when it is there but was not read whole (a write must not
+ * replace it then: every other line would be lost) or holds a NUL (UTF-16: the text routines would cut it) */
+static char *mods_read(const char *path, int *bad) {
+    *bad = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) { *bad = errno != ENOENT; return NULL; }
+    long sz = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
+    char *t = sz >= 0 && !fseek(f, 0, SEEK_SET) ? calloc(1, (size_t)sz + 1) : NULL;
+    if (!t || (sz > 0 && fread(t, 1, (size_t)sz, f) != (size_t)sz) || memchr(t, 0, (size_t)sz)) { free(t); t = NULL; *bad = 1; }
+    fclose(f);
+    return t;
+}
+static int mods_apply(const char *ini, int none) {         /* game_mod_on from ini; how many are on */
+    int on = 0;
+    for (int k = 0; k < game_mod_count; k++) {
+        int v = !none && mods_switch_on(ini, game_mod_keys + 3 * k, game_mod_default[k]);
+        game_mod_on[k] = (unsigned char)v;
+        on += v;
+    }
+    return on;
+}
+void mod_switches_init(void) {
+    int n = game_mod_count, bad;
+    if (game_mod_patched > 0) printf("code mods: %d block(s) patched into main, on for the whole run\n", game_mod_patched);
+    if (n <= 0) return;
+    int none = mods_none();
+    char path[MAX_PATH];
+    mods_ini_path(path);
+    char *ini = none ? NULL : mods_read(path, &bad);
+    int on = mods_apply(ini, none);
+    free(ini);
+    printf("code mod switches: %d compiled in, %d on%s (%s)\n", n, on, none ? " (AG_MODS=none)" : "", path);
+    for (int k = 0; k < n; k++) if (game_mod_on[k]) printf("  on: %s\n", game_mod_keys[3 * k + 2]);
+}
+/* the PC Settings panel's Mods page (pcmenu.c): one row a mod that has switches, by its first switch */
+#define MOD_ROWS_MAX 256
+static int g_mod_rows = -1, g_mod_first[MOD_ROWS_MAX];
+static void mod_rows(void) {
+    if (g_mod_rows >= 0) return;
+    g_mod_rows = 0;
+    if (mods_none()) return;
+    for (int k = 0; k < game_mod_count && g_mod_rows < MOD_ROWS_MAX; k++) {
+        int seen = 0;
+        for (int i = 0; i < g_mod_rows && !seen; i++) seen = !strcmp(game_mod_keys[3 * g_mod_first[i]], game_mod_keys[3 * k]);
+        if (!seen) g_mod_first[g_mod_rows++] = k;
+    }
+}
+int mod_switch_mod_count(void) { mod_rows(); return g_mod_rows; }
+const char *mod_switch_mod_name(int i) {
+    if (i < 0 || i >= mod_switch_mod_count()) return "";
+    const char *n = game_mod_names[g_mod_first[i]];
+    return n && n[0] ? n : game_mod_keys[3 * g_mod_first[i]];
+}
+int mod_switch_mod_get(int i) {                            /* 1 when any of the mod's switches runs now */
+    if (i < 0 || i >= mod_switch_mod_count()) return 0;
+    for (int k = 0; k < game_mod_count; k++)
+        if (game_mod_on[k] && !strcmp(game_mod_keys[3 * k], game_mod_keys[3 * g_mod_first[i]])) return 1;
+    return 0;
+}
+/* writes the mod's line in mods.ini (as gfx_option_set does: a .tmp, then moved), then switches: 1 done; 0 mods.ini not
+ * written (nothing changed); 2 written on, but none of its switches is (its file or blocks are off there, or @disabled) */
+int mod_switch_mod_set(int i, int on) {
+    if (i < 0 || i >= mod_switch_mod_count()) return 0;
+    char path[MAX_PATH], tmp[MAX_PATH + 8];
+    mods_ini_path(path);
+    int bad;
+    char *ini = mods_read(path, &bad), *t = bad ? NULL : mods_ini_set(ini, mod_switch_mod_name(i), on);
+    free(ini);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = t ? fopen(tmp, "wb") : NULL;
+    int ok = f && fwrite(t, 1, strlen(t), f) == strlen(t);
+    if (f && fclose(f)) ok = 0;
+    if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+        if (f) DeleteFileA(tmp);
+        printf("code mod switches: %s = %s NOT written to %s\n", mod_switch_mod_name(i), on ? "on" : "off", path);
+        free(t);
+        return 0;
+    }
+    const char *mk = game_mod_keys[3 * g_mod_first[i]];
+    for (int k = 0; k < game_mod_count; k++)                /* this mod's switches only: the others run as they do */
+        if (!strcmp(game_mod_keys[3 * k], mk)) game_mod_on[k] = (unsigned char)mods_switch_on(t, game_mod_keys + 3 * k, game_mod_default[k]);
+    free(t);
+    int n_on = 0;
+    for (int k = 0; k < game_mod_count; k++) n_on += game_mod_on[k] != 0;
+    printf("code mod switches: %s switched %s, %d of %d on (%s)\n", mod_switch_mod_name(i), on ? "on" : "off", n_on, game_mod_count, path);
+    fflush(stdout);
+    return on && !mod_switch_mod_get(i) ? 2 : 1;
 }
 static void rom_mods_init(void) {
     const char *env = getenv("AG_MODS");
@@ -1004,30 +1112,33 @@ static void acc_PopOpenUsers(Ctx *c) { int program_switched_in(void); int n = (i
 static void acc_OpenUser(Ctx *c) { acc_open_handle(A0); RET(0); }
 static void acc_ShowUserSelector(Ctx *c) { wr64(A0, 1); wr64(A0 + 8, 0); RET(0); }
 static void acc_CloseUser(Ctx *c) { (void)c; }          /* the user stays open for the save-data checks (one user, one session) */
-/* The nickname of the console user is the name of the Windows user (AG_NICKNAME overrides): UTF-8, at most 32
- * bytes, NUL-terminated, in the 33-byte Nickname. */
+/* The nickname of the console user: AG_NICKNAME overrides; otherwise the Steam persona name when Steamworks
+ * is active, falling back to the OS username (UTF-8, at most 32 bytes, NUL-terminated, in the 33-byte Nickname). */
 static void acc_GetNickname(Ctx *c) {
-    static char name[33];
-    static volatile LONG ready;
-    if (InterlockedCompareExchange(&ready, 1, 0) == 0) {
-        const char *env = getenv("AG_NICKNAME");
-        char utf8[512] = "";
-        if (env && env[0]) snprintf(utf8, sizeof utf8, "%s", env);
-        else {
+    static char os_name[512];
+    static volatile LONG os_ready;
+    char utf8[512] = "";
+    const char *env = getenv("AG_NICKNAME");
+    if (env && env[0]) {
+        snprintf(utf8, sizeof utf8, "%s", env);
+    } else if (!mp_steam_persona_name(utf8, sizeof utf8)) {
+        if (InterlockedCompareExchange(&os_ready, 1, 0) == 0) {
             wchar_t wname[257] = L"";
             DWORD n = 257;
-            if (GetUserNameW(wname, &n)) WideCharToMultiByte(CP_UTF8, 0, wname, -1, utf8, sizeof utf8, NULL, NULL);
+            if (GetUserNameW(wname, &n)) WideCharToMultiByte(CP_UTF8, 0, wname, -1, os_name, sizeof os_name, NULL, NULL);
+            if (!os_name[0]) strcpy(os_name, "Player");
+            os_ready = 2;
         }
-        if (!utf8[0]) strcpy(utf8, "Player");
-        size_t len = strlen(utf8);
-        if (len > 32) { len = 32; while (len > 0 && ((unsigned char)utf8[len] & 0xc0) == 0x80) len--; }   /* cut between characters */
-        memcpy(name, utf8, len);
-        name[len] = 0;
-        ready = 2;
+        while (os_ready != 2) SwitchToThread();
+        snprintf(utf8, sizeof utf8, "%s", os_name);
     }
-    while (ready != 2) SwitchToThread();
-    memset((void *)(uintptr_t)A0, 0, 33);
-    strcpy((char *)(uintptr_t)A0, name);
+    if (!utf8[0]) strcpy(utf8, "Player");
+    size_t len = strlen(utf8);
+    if (len > 32) { len = 32; while (len > 0 && ((unsigned char)utf8[len] & 0xc0) == 0x80) len--; }   /* cut between characters */
+    char *dst = (char *)(uintptr_t)A0;
+    memset(dst, 0, 33);
+    memcpy(dst, utf8, len);
+    dst[len] = 0;
     RET(0);
 }
 /* [sdk] 0x4b3a8 (EnsureNetworkServiceAccountAvailable): the SDK treats the account results 124-0200 .. 124-0269 from

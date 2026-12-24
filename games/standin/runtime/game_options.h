@@ -1,0 +1,114 @@
+/* What the settings menus show of this game: the panel (runtime/pcmenu.c) and the launcher (launcher/src/app.cpp) both
+ * read this file, so a game sets it in one place. Plain C and C++, no includes but string.h and mp_game.h.
+ * A row that needs a hook in the game stays hidden in both until the game has the hook and says so here. */
+#ifndef GAME_OPTIONS_H
+#define GAME_OPTIONS_H
+#include <string.h>
+#include "mp_game.h"
+
+/* The languages the game takes (its control data, or what its language tables accept): the nn::settings code and the name
+ * shown, in the order of the Language row. language_pick.h chooses among them; the first is the answer for a system
+ * language that is none of them. The stand-in's list is only an example. */
+#ifndef GAME_LANGUAGES
+#define GAME_LANGUAGES(X) \
+    X("en-US", "English") X("fr", "French") X("de", "German") X("it", "Italian") X("es", "Spanish") X("ja", "Japanese") \
+    X("ko", "Korean") X("zh-Hans", "Chinese (Simp.)") X("zh-Hant", "Chinese (Trad.)") X("ru", "Russian")
+#endif
+
+/* The height the game's 3D scene has at resolution_scale 1.0, docked and handheld: the Internal resolution row shows
+ * "1.2 x (1296p)" from it. 0 = not measured yet: no height is shown. The Console mode row is there when the two differ
+ * (a game that renders the same in both has nothing to choose). */
+#ifndef GAME_NATIVE_H_DOCKED
+#define GAME_NATIVE_H_DOCKED 0
+#define GAME_NATIVE_H_HANDHELD 0
+#endif
+
+/* The picture's shape: how the game draws a screen of RECOMPS_ASPECT (aspect_ratio; ../../../runtime/aspect_shape.h).
+ * 0: it does not, and the Aspect ratio and HUD area rows are not there. 1: its window texture takes the shape (2100x900), and its
+ * 16:9 scene targets are made as much wider (runtime/nvn_vk_draw.c rs_xstretch). 2: it draws the shape into its own 16:9 window
+ * texture, and the present shows that wider or narrower (rs_pic_xstretch): the projection must take ratios below 16:9 too, or
+ * their picture is squeezed. GAME_ASPECT_TALLER 1 (with 1): narrower than 16:9 the window texture keeps its width and gets
+ * taller (1600x1000), instead of keeping its height (1440x900): for a game with 16:9 views of a fixed size. */
+#ifndef GAME_HAS_ASPECT
+#define GAME_HAS_ASPECT 0
+#endif
+#ifndef GAME_ASPECT_TALLER
+#define GAME_ASPECT_TALLER 0
+#endif
+/* 1 = the game's HUD follows hud_area (RECOMPS_HUD_CENTRE = 1: kept in 16:9; it changes while the game runs), with GAME_HAS_ASPECT */
+#ifndef GAME_HAS_HUD_AREA
+#define GAME_HAS_HUD_AREA 0
+#endif
+
+/* 1 = the game reads game_model_lod / game_effects (game_shim_eh.c): the Model detail and Effects rows are there. */
+#ifndef GAME_HAS_MODEL_LOD
+#define GAME_HAS_MODEL_LOD 0
+#endif
+#ifndef GAME_HAS_EFFECTS
+#define GAME_HAS_EFFECTS 0
+#endif
+
+/* 1 = nvn_vk_game_fx.h's game_shadow_map knows the game's shadow maps: the Shadow resolution row is there. */
+#ifndef GAME_HAS_SHADOW_SCALE
+#define GAME_HAS_SHADOW_SCALE 0
+#endif
+
+/* 1 = nvn_vk_ao.c draws on the game's scene (nvn_vk_game_fx.h GAME_AO_UNIT, game_ao_opaque): the Ambient occlusion rows are there. */
+#ifndef GAME_HAS_AO
+#define GAME_HAS_AO 0
+#endif
+
+/* 1 = the game takes game_mouse_spin / game_mash_assist (game_shim_eh.c), its prompts.c has coloured Xbox pictures
+ * (nnpad_xbox_coloured): the Mouse spin, Mash assist and Xbox buttons rows are there. */
+#ifndef GAME_HAS_MOUSE_SPIN
+#define GAME_HAS_MOUSE_SPIN 0
+#endif
+#ifndef GAME_HAS_MASH_ASSIST
+#define GAME_HAS_MASH_ASSIST 0
+#endif
+#ifndef GAME_HAS_XBOX_COLOURED
+#define GAME_HAS_XBOX_COLOURED 0
+#endif
+
+/* 1 = the game opens a 6-channel output (nn::audio::OpenDefaultAudioOut with 6 channels, "game asks ... 6 channels" in the
+ * log) and mixes 5.1 itself: the Audio output row is there. A game that asks the sound settings first gets the channel count
+ * from GetActiveAudioDeviceChannelCountForOutput (runtime/b3_imports.c); one that asks through another import needs its own
+ * handler, which answers by audio_surround_wanted() (runtime/nnaudio.c). */
+#ifndef GAME_HAS_SURROUND
+#define GAME_HAS_SURROUND 0
+#endif
+
+/* The Graphics preset row (from Moon River #133): Low, Medium, High and Ultra set these keys of graphics.ini together and lock
+ * nothing; a file that matches none is Custom. Medium is the file's defaults. Every value is one of its row's (runtime/pcmenu.c),
+ * and a key whose row is not there is left out. The values are the stand-in's: measure the game's (its own height times the
+ * scale; what model_lod and shadow_scale cost it), and keep recomplauncher.json's graphics_preset the same. */
+#ifndef GAME_GFX_PRESETS
+#define GAME_GFX_PRESETS(X) \
+    X("resolution_scale",  "0.5",  "1.0",  "1.6",     "2.0") \
+    X("shadow_scale",      "1",    "1",    "2",       "4") \
+    X("hud_upscale",       "off",  "off",  "2x",      "4x") \
+    X("deband",            "off",  "on",   "on",      "on") \
+    X("ambient_occlusion", "off",  "off",  "on",      "on") \
+    X("model_lod",         "game", "game", "highest", "highest")
+#endif
+
+/* 1 = the row is there. The option itself is read and written either way (runtime/gfx_options.c). */
+static inline int game_row(const char *key) {
+    if (!strcmp(key, "console_mode")) return GAME_NATIVE_H_DOCKED != GAME_NATIVE_H_HANDHELD;
+    if (!strcmp(key, "aspect_ratio")) return GAME_HAS_ASPECT != 0;
+    if (!strcmp(key, "hud_area")) return GAME_HAS_ASPECT && GAME_HAS_HUD_AREA;
+    if (!strcmp(key, "model_lod")) return GAME_HAS_MODEL_LOD;
+    if (!strcmp(key, "effects")) return GAME_HAS_EFFECTS;
+    if (!strcmp(key, "shadow_scale")) return GAME_HAS_SHADOW_SCALE;
+    if (!strcmp(key, "ambient_occlusion")) return GAME_HAS_AO;
+    if (!strcmp(key, "ambient_occlusion_strength")) return GAME_HAS_AO;
+    if (!strcmp(key, "ambient_occlusion_radius")) return GAME_HAS_AO;
+    if (!strcmp(key, "mouse_spin")) return GAME_HAS_MOUSE_SPIN;
+    if (!strcmp(key, "mash_assist")) return GAME_HAS_MASH_ASSIST;
+    if (!strcmp(key, "audio_output")) return GAME_HAS_SURROUND;
+    if (!strcmp(key, "multiplayer")) return GAME_MULTIPLAYER;
+    if (!strcmp(key, "steam_lobby_privacy")) return GAME_MULTIPLAYER;
+    if (!strcmp(key, "xbox_buttons")) return GAME_HAS_XBOX_COLOURED;
+    return 1;
+}
+#endif

@@ -276,7 +276,7 @@ pub fn sites(im: &Image, entry: i64, end: i64) -> Vec<Site> {
 }
 
 /// AGBUILD_FPS_CENSUS=1 at lift time: every site's store reports its site, field and the value stored first
-/// (games/standin/runtime/game_shim_eh.c fps_census; a test build: the normal lift writes the files back)
+/// (runtime/fps_counters.h fps_census; a test build: the normal lift writes the files back)
 pub fn census_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AGBUILD_FPS_CENSUS").map(|v| v == "1").unwrap_or(false))
@@ -387,6 +387,7 @@ mod tests {
             base: b,
             file_off: 0x1000,
             text_size: 4 * words.len() as i64,
+            orig_text_size: 4 * words.len() as i64,
             rela: 0,
             relasz: 0,
             jmprel: 0,
@@ -395,6 +396,7 @@ mod tests {
             strtab: 0,
             patches: Default::default(),
             fps_counters: Default::default(),
+            switches: Default::default(),
             game: false,
         };
         let got: Vec<(i64, i64, i64, u32, i64)> =

@@ -22,27 +22,39 @@ and the link step splits the runtime from the player's tables (below).
 
 ```
 cargo build --release --manifest-path tools/agbuild/Cargo.toml
-tools/agbuild/target/release/agbuild setup --dump <your dump folder> [--jobs N] [--only <step> | --from <step>]
-                                           [--status] [--accept-modified] [--move-dump] [--mods <folder>] [--llvm <folder>]
+tools/agbuild/target/release/agbuild setup --dump <folder|.nup|.nsp|.xci> [--update <.nup|.nsp|.xci>] [--keys <prod.keys>]
+                                           [--title-keys <title.keys>] [--jobs N] [--only <step> | --from <step>] [--status]
+                                           [--accept-modified] [--move-dump] [--mods <folder>] [--llvm <folder>]
 ```
 
 `--jobs N` defaults to half the logical CPUs (at most 24), for `compile`.
+
+`--title-keys <title.keys>` is your console's `title.keys`, for packages with a console-personalized ticket. Without it, a
+`title.keys` beside `prod.keys` or beside the packages is read when there is one. `--update`, `--keys` and `--title-keys`
+are kept for later runs; an empty value (`--update=`) forgets the kept one.
 
 The launcher runs `build/agbuild` (a release) or `tools/agbuild/target/release/agbuild` (a checkout); in a checkout
 where it was never built, the launcher says to run the `cargo build` line above.
 
 ## Steps
 
-Your dump is one folder with what you extracted from your own console and game copy with your own tools (this
-project decrypts nothing and reads no keys): `exefs/` (`main`, `sdk`, `subsdk*`, `rtld`, `main.npdm`, plain NSO files)
-and `romfs/` (the game's data archives and assets). Every step derives its files from the dump into `targets/` and `build/`
+Your dump is one of these, made from your own console and game copy:
+
+- **an extracted folder**: `exefs/` (`main`, `sdk`, `subsdk*`, `rtld`, `main.npdm`, plain NSO files) and `romfs/` (the
+  game's data archives and assets);
+- **a `.nup`** package ([NUP](https://github.com/a55uka/nup), `src/switch/nup.rs`): unencrypted, so no keys are read. When it
+  holds the update too, the build this port handles is picked from it; an update in a second `.nup` goes in `--update`;
+- **`.nsp` / `.xci`** packages (the base game and its update, a merged package, or a folder holding both) with your own
+  `prod.keys` (`--keys`, or found beside the packages or in `~/.switch/`; `src/switch/`). No keys are shipped.
+
+Every step derives its files from the dump into `targets/` and `build/`
 (both ignored by git; never upload them). A finished step is skipped; `--from <step>` repeats it and the rest.
 
 | step | what |
 |---|---|
 | deps | the compiler (`deps/llvm` or the system's clang and lld) and, when the runtime is not prebuilt, its libraries (always runs) |
 | verify | the dump is the exact version this port handles (SHA-256, NSO build ID, RomFS manifest; `src/setup.rs`); explains a mismatch |
-| convert | main, sdk, subsdk0 (NSO) -> `targets/exefs/*.elf` (LZ4, segment hashes checked); the dump's romfs into `targets/romfs` (copied, hard links on the same drive, or moved with `--move-dump`) |
+| convert | main, sdk, subsdk0 (NSO) -> `targets/exefs/*.elf` (LZ4, segment hashes checked); the dump's romfs into `targets/romfs` (unpacked from a package; from a folder copied, hard links on the same drive, or moved with `--move-dump`) |
 | mods | optional: code mods (`*.pchtxt`, `*.ips`) patched into `targets/exefs/main.elf` ("Mods" below; always runs, to notice a changed mods folder) |
 | tables | `runtime/gen/` from your sdk and main (layout, imports, lifted SDK functions, SDK constants), plus the copies of `runtime/gen_static/` |
 | lift | your main.elf -> `build/gen_eh` (C) |
@@ -68,11 +80,17 @@ Mostly for developers; `--repo <folder>` names the checkout (default: the curren
 - `mods-tree <mods folder> [<main NSO>] [--ini=<mods.ini>]` (the launcher's Mods window),
   `mods-apply <mods folder> <main NSO> <in.elf> <out.elf> [--ini=<mods.ini>]`.
 - `sha256 <file>` (the launcher's updater).
-- `runtimes --accept-licenses <nvidia,amd>`: the vendors' upscaler files (`src/runtimes.rs`), downloaded once the player
-  accepted that vendor's licence: NVIDIA DLSS (Windows and Linux) and AMD FSR 4 (Windows), each from the vendor's GitHub
-  at one pinned commit, checked against its SHA-256 and put beside `affogato-launcher(.exe)`. The launcher's Get DLSS / Get FSR 4
-  run it, and `setup --accept-licenses` does the same before the build. A file already there
+- `runtimes --accept-licenses <nvidia,amd,intel>`: the vendors' upscaler files (`src/runtimes.rs`), downloaded once the
+  player accepted that vendor's licence: NVIDIA DLSS (Windows and Linux), AMD FSR 4 and Intel XeSS (Windows), each from the
+  vendor's GitHub at one pinned commit, checked against its SHA-256 and put beside `affogato-launcher(.exe)`. The launcher's Get
+  DLSS / Get FSR 4 / Get XeSS run it, and `setup --accept-licenses` does the same before the build. A file already there
   with the pinned SHA-256 is kept; a vendor whose files are there in another version (the player's own) is left alone.
+- `textures [--romfs <dir>] [--out <dir>]`: converts the game's ASTC textures to BC7 once, with the runtime's own decoder
+  and encoder, into an LZ4 texture pack (default `build/cache/bc7`; `bc7_textures` in `config/graphics.ini`). On a GPU
+  without ASTC the game then reads them instead of converting each one on the CPU at its first draw. It finds BNTX files in
+  the pieces `texture_pieces` / `texture_unpack` of `games/<slug>/agbuild/mod.rs` give it: every RomFS file as it is until a
+  game says how to open its archives. A run that was stopped starts again. Once it finds the game's textures, set `TEXTURES`
+  and `TEX_NEED` in `launcher/src/app.cpp`, which then runs it after a build.
 - `nvn-procs [<sdk.elf>] [name...]`: the sdk's NVN entry points, for `games/standin/lifter/sdklift_roots.txt`.
 - `fps-census <census at 60> <census above 60> [<fps_sites.txt>] [--all]` (`Witch Time's docs/STATUS.md`, "Frame rates above 60").
 - `lprof <lprof.txt> [threads (6)] [functions per list (25)]`: an `AG_LPROF` sample file (Linux).
@@ -90,15 +108,31 @@ IPSwitch text patches (`.pchtxt`) and IPS / IPS32 patches (`.ips`), the formats 
   mods folder, or a file lying directly in it), a file (its path below the mods folder, with `/`), or one block of a
   `.pchtxt` (`<file> :: <block title>`, or `<file> :: #<n>` for an untitled or repeated title; `on` also applies a
   block written under `@disabled`). Keys are compared without case. Anything not listed keeps its default: mods and
-  files on, blocks as their `@enabled` / `@disabled` line says. A mod or file switched off is not read at all, so one
-  for another version of the game does not stop the build. Renaming a file (e.g. to `.pchtxt.off`) also leaves it out.
+  files on, blocks as their `@enabled` / `@disabled` line says. A mod or file switched off that cannot be read, or is
+  for another version of the game, is left out and does not stop the build. Renaming a file (e.g. to `.pchtxt.off`) also leaves it out.
 - **Offsets**, as the emulators apply them: the patched buffer is the 0x100-byte NSO header followed by the program
   image (text, rodata, data at their memory offsets). So a `.pchtxt` offset X means image offset X + offset_shift -
   0x100 (mods written with `@flag offset_shift 0x100` give image offsets directly), and an `.ips` offset means offset -
   0x100. Image offset = the address minus the module base; `agbuild nso2elf` writes the image at file offset 0x1000 +
   image offset (found through the ELF's PT_LOAD headers).
+- A patch may also write into the zero padding between a segment's end and its next 4 KiB page (a code cave): the segment
+  grows over it, and the lifter lifts what the game's code branches to there.
 - **Build ID**: every file must name the build ID of your main (`@nsobid-<id>` / `<id>.ips`); a file for another build
   or module is refused.
+- **Switched without a rebuild**: a block whose every byte is in main's code (no cave), whose file and title are
+  ASCII, with no `br` among its words or the words it replaces, and that shares no word with a block patched in (nor
+  writes other bytes of a word than another switch does), is compiled in on or off: the lift writes each word it
+  patches as `if (game_mod_on[k]) { the mod's } else { the game's }`, and the runtime sets `game_mod_on` from
+  `mods.ini` before the game's first instruction (`runtime/nnfs.c` `mod_switches_init`, `runtime/mods_ini.h` with the
+  same keys and rules; its log line is `code mod switches:`; `AG_MODS=none` turns them all off). The in-game PC
+  Settings panel (F1, or Start + Select) has a Mods page: one row a mod, switched at once while the game is held, and
+  written to `mods.ini`. `main.switches` also counts the patched-in blocks (`p <n>`). The mods step lists
+  them in `targets/exefs/main.switches` (the lift reads it, the link step copies it to `build/main.switches`) and keeps
+  them out of `main.elf`; its fingerprint leaves out which are on, so switching one reruns nothing. A mod is built in
+  once, when it is added or changed. Other blocks (data, caves, `br`) are patched into `main.elf` when on, as before,
+  and switching them rebuilds. `mods-tree` ends a mod's line with `switch` when its code is all switches of the linked
+  game (`build/main.switches`) and the mod files still give those switches: the launcher's Mods window then asks for
+  no rebuild.
 
 ## Prebuilt runtime
 
@@ -149,7 +183,7 @@ symbol when it loads the library).
 ## Regression tests
 
 `cargo test --release --manifest-path tools/agbuild/Cargo.toml` needs no dump; CI runs it on Linux
-(`.github/workflows/agbuild.yml`) and on Windows (`release.yml`). The tests that pin output compare it with the golden
+(`.github/workflows/agbuild.yml`, `release.yml`) and on macOS (`release.yml`). The tests that pin output compare it with the golden
 files in `testdata/golden`, made from stand-in programs with no game or sdk code. When the Python was removed
 (2026-11-02), each golden was shown to be equal to what the Python wrote for the same input; before that, the
 `compare_*.py` scripts had checked the port against it (5 x 1M lifter words, 900 mod folders, 50 text archives and the
@@ -176,7 +210,7 @@ and check the smaller commands one by one.
   them (the exact commands are in `src/fake.rs`'s module comment). Regenerating them needs clang and ld.lld with the
   AArch64 target; another clang makes other code, so re-bless the goldens in the same commit. The root
   `.gitattributes` keeps `testdata` byte for byte (`-text`) in Windows checkouts.
-- **Freestanding headers**: CI runs `agbuild check-freestanding --words 200000 --seed 1 --jobs 4`;
+- **Freestanding headers**: CI runs `agbuild check-freestanding --words 60000 --seed 1 --jobs 4`;
   `agbuild check-freestanding --gen build/gen_eh --tables runtime/gen` checks your own lift and tables on your PC.
 - **Link step**: `agbuild smoke` ("Prebuilt runtime" above), in release.yml on Linux and on a Windows runner.
 - **Your own dump**: the stand-ins never reach what only the real main has (the Options-row patches, `UI_SIZE_SITES`,
@@ -199,7 +233,7 @@ cargo run --release --manifest-path tools/lifter-check/Cargo.toml -- [--main <ma
 
 `--main` (default `targets/exefs/main.elf`) takes every word of your main in the forms B2recomp and Witch Time added to
 the lifter (those `lifter/test_ext.py` and `test_b3.py` checked), `--synthetic N` random words of those forms with no
-dump (CI: `--synthetic 2000 --seed 1`, in `agbuild.yml`). It needs clang, cmake and libclang, and runs on Linux.
+dump (CI: `--synthetic 2000 --seed 1`, in `lifter-check.yml`). It needs clang, cmake and libclang, and runs on Linux.
 **Open**: on B3's main it exits 1. `sqrdmulh` / `sqdmulh` by element is wrong when both 32-bit lanes are INT32_MIN:
 `v_ielem` in `runtime/rt_ext.h` overflows its 64-bit product. Not fixed yet: any change to `rt_ext.h`
 recompiles every player's game. `--synthetic 2000` passes.

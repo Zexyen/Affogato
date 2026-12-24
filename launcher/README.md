@@ -13,7 +13,8 @@ put in a bundle, `build/Affogato.app` (`macos/make_app.sh`).
 `src/platform.h` holds what a project made from this template sets: `APP_NAME` (the window title, the title screen, the
 shortcut), `APP_ID` (the windows' app id and the desktop entry) and `UPDATE_REPO` (`owner/name` of the GitHub repository
 whose releases the launcher updates itself from; empty, as here, it never looks). The program itself is
-`affogato-launcher` (`LAUNCHER_NAME`, and the target in `CMakeLists.txt`).
+`affogato-launcher` (`LAUNCHER_NAME`, and the target in `CMakeLists.txt`). `recomplauncher.json`, at the repository's top,
+has the name, the repository, the program and AppImage names and the game's Title IDs for RecompLauncher.
 
 ## Build
 
@@ -53,13 +54,20 @@ runtime itself.
 
 ## How it works
 
+- **Dump.** A folder with `exefs` and `romfs`, or the game's `.nup`, `.xci` or `.nsp` with, for the last two, `prod.keys`
+  (filled in when `agbuild find-keys` finds one) and, when it is a file of its own, the update.
 - **Build.** Runs `agbuild setup` (`build/agbuild` in a release, `tools/agbuild/target/release/agbuild` in a checkout,
   built with cargo first; the launcher says so when it is missing) and reads its `[i/10]` step lines and `build/logs/compile.log` for
   progress. Stop sends SIGTERM (on Windows it ends the build's job object); the next build resumes.
 - **Button hints.** The footer shows the game's own prompts (`gen:glyph`, drawn by `runtime/prompt_art.h`): those of the
   device used last, or of `button_prompts` in `config/controllers.ini` when that names one (read at start).
-- **Mods.** Listed with `agbuild mods-tree`; switches are written to `config/mods.ini` (the rules: `tools/agbuild/README.md`, "Mods"). Code mods need a rebuild
-  from the mods step, data mods apply at the next start.
+- **Mods.** Listed with `agbuild mods-tree`; switches are written to `config/mods.ini` (the rules: `tools/agbuild/README.md`, "Mods"). Most code
+  mods are built in once and then switch without a rebuild, at the next start or in the game (PC Settings, Mods); the
+  others rebuild from the mods step. Data mods apply at the next start.
+- **Settings.** The rows are `setting_defs` in `src/app.cpp`, the same as the in-game panel's (`runtime/pcmenu.c`) and
+  `recomplauncher.json`'s. A row that needs a hook in the game stays hidden until `game_options.h` in the game folder says
+  the game has it. Graphics preset (Low, Medium, High, Ultra) sets several rows at once from `GAME_GFX_PRESETS` in the same
+  file and reads Custom when they match none.
 - **Converted textures.** After a build that succeeds, `agbuild textures` runs on the build screen when `TEXTURES` is enabled in `src/app.cpp` unless `bc7_textures`
   is off or the drive lacks the room.
 - **Play in the same window.** The runtime link step also makes `build/libaffogato.so`. The launcher loads it, hands its
@@ -67,15 +75,31 @@ runtime itself.
   When the game exits through `ExitProcess`, `plat_exit_hook` starts the launcher again (`affogato-launcher --returned
   <code>`), unless the player closed the window or it was started with `--play`. If `libaffogato.so` is missing or fails to load, the launcher hides its
   window and runs `build/affogato-game` instead. On Windows the game always runs that way, as
-  `build\affogato-game.exe` with its own window. Either way the game's output goes to `build/run/affogato-game.log`.
+  `build\affogato-game.exe` with its own window. Either way the game's output goes to `build/run/affogato-game.log`, and the four runs before it stay
+  beside it as `affogato-game.1.log` to `.4.log`. Each start of the launcher itself writes `launcher.log` there (versions,
+  drivers, why it stopped).
+- **Data folder.** `--data <folder>`, else `AG_DATA`, else RecompLauncher's `RECOMPLAUNCHER_DATA`: the player's settings
+  (`config/`), saves (`userdata/`), logs (`logs/`) and shader caches (`cache/`) go there, and the built game stays in
+  `build/` and `targets/`. Nothing is copied in from `config/` or `build/userdata`.
+- **Building with no window.** `affogato-launcher --prepare <agbuild setup's arguments>` is the Build screen's build for
+  RecompLauncher (`recomplauncher.json`): it prints `progress <0..1> <what>` lines, stops at SIGTERM and resumes at the
+  next run, ends with the reason and a non-zero code when a step fails, and says so when the DLSS / FSR 4 / XeSS files that were
+  ticked did not download.
 - **Updates.** A release build (`AG_VERSION` `vX.Y.Z`) asks GitHub for the latest release at start (when `UPDATE_REPO` is set) and, if it is
   newer, offers "Update to vX.Y.Z" on the title menu. That downloads this platform's archive with the system's `curl`,
   checks it against the SHA-256 digest GitHub lists for it (`build/agbuild sha256`), unpacks it with `tar`,
-  moves its files over the installed ones (keeping the player's `config/`) and starts the new launcher.
+  moves its files over the installed ones (keeping the player's `config/`) and starts the new launcher. Started by
+  RecompLauncher (`RECOMPLAUNCHER=1`) it never looks: RecompLauncher installs the releases itself. Settings > General >
+  Check for updates (`check_updates = off` in `config/launcher.ini`) turns the check off; the row shows once `UPDATE_REPO`
+  is set.
 - **Straight to the game.** `affogato-launcher --play` (on Windows `affogato-launcher.exe --play`) starts the game at once and ends
   when it does, for a Steam shortcut (Steam Deck game mode), Playnite, LaunchBox or a desktop entry.
 - **Input.** Mouse, keyboard (arrows, Enter, Escape) and controllers (d-pad or stick, A/Cross select, B/Circle back;
   left and right change a setting).
+- **Test aids.** `LAUNCHER_SHOT=<file.png>` writes a picture of the first screen and ends, the window never shown;
+  `LAUNCHER_SCREEN` (`setup`, `build`, `mods`, `settings`) and `LAUNCHER_TAB` (a number) pick that screen,
+  `LAUNCHER_SLOWMO=<n>` slows the animations, `LAUNCHER_BUILD_DEMO=<n>` shows n finished stages, and
+  `LAUNCHER_NO_DIALOG` keeps a failed start from showing its message box on Windows.
 
 Fonts in `ui/fonts` (Source Sans 3) are under the SIL Open Font License (`OFL-SourceSans3.txt`). The generic Affogato
 icons (`ui/img/icon.png`, `win32/launcher.ico`) are original project assets.

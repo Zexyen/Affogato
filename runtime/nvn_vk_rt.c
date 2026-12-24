@@ -17,7 +17,7 @@
  *            Pixels whose surface is not in the structure keep the game's value.
  *  shadows:  a shadowed light's fragment stage is translated again (Stage.rtsh, rt_shadow_text) so its shadow-map
  *            lookups read a mask traced per light at texture unit 31. Each shadow map's draws are captured in world
- *            space so off-screen casters count; a light that cannot be placed reads 2.0 and keeps its shadow map.
+ *            space so off-screen casters count, and a light's rays see only its own map's casters (rt_tlas); a light that cannot be placed reads 2.0 and keeps its shadow map.
  *  bounce & path tracing: half-resolution multi-bounce diffuse GI with 1-ray RIS lamps_one(), Russian Roulette,
  *            emissive tile NEE (k_em), temporal accumulation and separable 7+7 bilateral blur; half-resolution glossy
  *            Fresnel reflections into the specular light image; and full-resolution path-traced direct light
@@ -76,7 +76,7 @@ static RtVbCache g_rtvb[4096];                     /* write-stamp + dirty-cooldo
 typedef struct { RtDraw *d; int n, cap; uint32_t verts; } RtList;
 /* a shadow map: the view-projection it was drawn with (vertex UBO 0: row vectors), the map it is a copy of, and
  * its casters: what its own draws drew, in world space. drawn / alive: last frame drawn / referenced. */
-typedef struct RtLight { Tex *t, *src; float vp[16]; float near_d; RtGeo geo; uint32_t verts, pend; int dirty, skip, steady, fast_trace, near_ok; LONG64 drawn, alive; } RtLight;
+typedef struct RtLight { Tex *t, *src; float vp[16]; float near_d; RtGeo geo; uint32_t verts, pend; int dirty, skip, steady, fast_trace, near_ok; uint32_t bit; LONG64 drawn, alive; } RtLight;
 static RtLight g_rtl[64];
 static struct {
     int ext, ok;                                   /* ext: device created with RT extensions; ok: 0 not set up, 1 ready, -1 cannot run */
@@ -99,6 +99,7 @@ static struct {
      *   [8..10] colour * intensity, [11] spot outer cosine
      *   [12]    spot inner cosine 1, [13] kind (0 point, 1 spot, 2 ramp), [14] spot inner cosine 2, [15] shadow near bias (<0 unshadowed)
      *   [16..17] fade-in start / end, [18] ramp or projected texture slot (0 none), [19] projection scale / ramp symmetry
+     *   [20]    ray mask of its shadow rays (rt_cast_mask; 0: every caster)
      *   [24..39] light clip-from-view mat4 (column-major, for projected texture lookup) */
     float lamp[RT_LIGHTS][RT_LF]; int nl, nl_skip; LONG64 nl_frame; uint64_t lb_off; int lb_n;
     FImg mask, none, zero; int mw, mh;
@@ -165,6 +166,7 @@ static int rt_on(void) { return H.ext && H.ok >= 0; }
  *   bit 4: path tracing (AG_RT_PT, with bits 2 & 3; direct light traced at full size in place of the diffuse light image).
  * F6 steps through path tracing, hybrid, occlusion, shadows, GI, GI + reflections, and off live. */
 extern const char *display_title_note;             /* display.c */
+void pcmenu_note(const char *t);                   /* pcmenu.c: a few seconds at the top right of the picture */
 extern volatile LONG pcmenu_rt_key;                /* pcmenu.c pcmenu_gate: F6 presses, read on the pad's thread */
 static int g_rt_mode = -1, g_rt_alt;
 static int rt_mode(void) {
@@ -219,7 +221,7 @@ static const char k_rt_head[] =
     "layout(set = 0, binding = 4) uniform accelerationStructureEXT tlas;\nlayout(std430, set = 0, binding = 5) readonly buffer VB { vec4 vb[]; };\nlayout(set = 0, binding = 6) uniform " GAME_RT_GBUF_SAMPLER_TYPE " gb;\nlayout(set = 1, binding = 0) uniform sampler2D mats[256];\n"
     "layout(std430, set = 0, binding = 7) readonly buffer LB { vec4 lhdr; vec4 lt[]; };\n"      /* lhdr.x: how many; ten vec4 a light (rt_light_note) */
     "layout(std430, set = 0, binding = 8) buffer EM { uint em_cnt, em_p0, em_p1, em_p2; vec4 em[]; };\n"      /* compacted active emissive tiles from k_em */
-    /* pr: P00, P11, P02, P12; ab: P22, P23, frame, mode; sz: w, h, rays, 0; k: radius, power, 0, 0 */
+    /* pr: P00, P11, P02, P12; ab: P22, P23, frame (a light's shadow: + 64 x its ray mask), mode; sz: w, h, rays, 0; k: radius, power, 0, 0 */
     "layout(push_constant) uniform U { vec4 pr; vec4 ab; vec4 sz; @ } u;\n"
     "vec3 rt_decode_normal(vec2 uv) { " GAME_RT_DECODE_NORMAL_GLSL " }\n"
     /* Every ray starts through RT_TRACE: NaN/Inf fail the strict < / >= range tests in IEEE-754 so bad rays become zero-length. */
@@ -256,25 +258,27 @@ static const char k_rt_head[] =
     "    col *= pc.w > 0.0 && pu.x > 0.0 && pu.y > 0.0 && pu.x < 1.0 && pu.y < 1.0 ? textureLod(mats[nonuniformEXT(int(lf.z))], pu, 0.0).rgb : vec3(0.0);\n"
     "    if (max(col.r, max(col.g, col.b)) < 1e-4) return vec3(0.0);\n  }\n"
     "  ov = v; od = d; otm = d - lm.w; osh = lm.w;\n  return col;\n}\n"
+    /* the ray mask of a lamp's shadow rays (rt_light_note): the pre-pass and its own shadow map's casters; 0 (a hand-placed lamp): every caster */
+    "uint lamp_mask(int i) { uint m = uint(lt[i * 10 + 5].x); return m == 0u ? 0xfbu : m; }\n"
     "vec3 lamps(vec3 P, vec3 n) {\n  vec3 s = vec3(0.0);\n  int nl = int(clamp(lhdr.x, 0.0, 128.0));\n"
     "  for (int i = 0; i < nl; i++) {\n    vec3 v; float d, tm, sh;\n"
     "    vec3 col = lamp_eval(i, P, n, v, d, tm, sh);\n"
     "    if (col == vec3(0.0)) continue;\n"
     "    if (sh >= 0.0 && tm > 0.0) {\n      rayQueryEXT q;\n"
-    "      RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x03u, P + n * 0.01, 0.0, normalize(v * d + rt_jit), tm);\n"
+    "      RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, lamp_mask(i), P + n * 0.01, 0.0, normalize(v * d + rt_jit), tm);\n"
     "      if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) continue;\n    }\n"
     "    s += col;\n  }\n  return s;\n}\n"
     /* Secondary bounce/reflection lighting: unshadowed fill lights accumulated directly, shadowed lights reservoir-sampled to at most 1 shadow ray. */
-    "vec3 lamps_one(vec3 P, vec3 n, float rng) {\n  vec3 unsh = vec3(0.0), bcol = vec3(0.0), bv = vec3(0.0);\n  float wsum = 0.0, bw = 0.0, btm = 0.0;\n"
+    "vec3 lamps_one(vec3 P, vec3 n, float rng) {\n  vec3 unsh = vec3(0.0), bcol = vec3(0.0), bv = vec3(0.0);\n  float wsum = 0.0, bw = 0.0, btm = 0.0;\n  int bi = 0;\n"
     "  int nl = int(clamp(lhdr.x, 0.0, 128.0));\n"
     "  for (int i = 0; i < nl; i++) {\n    vec3 v; float d, tm, sh;\n"
     "    vec3 col = lamp_eval(i, P, n, v, d, tm, sh);\n"
     "    if (col == vec3(0.0)) continue;\n"
     "    if (sh < 0.0 || tm <= 0.0) { unsh += col; continue; }\n"
     "    float w = dot(col, vec3(0.3, 0.6, 0.1));\n    wsum += w;\n"
-    "    if (fract(rng + float(i) * 0.6180339) * wsum < w) { bw = w; bcol = col; bv = v; btm = tm; }\n  }\n"
+    "    if (fract(rng + float(i) * 0.6180339) * wsum < w) { bw = w; bcol = col; bv = v; btm = tm; bi = i; }\n  }\n"
     "  if (bw > 0.0) {\n    rayQueryEXT q;\n"
-    "    RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x03u, P + n * 0.01, 0.0, bv, btm);\n"
+    "    RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, lamp_mask(bi), P + n * 0.01, 0.0, bv, btm);\n"
     "    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) unsh += bcol * (wsum / bw);\n  }\n  return unsh;\n}\n"
     "vec3 albedo(int prim, vec2 w, float f) {\n  int i = prim * 6;\n  vec4 ua = vb[i + 1];\n  int m = int(ua.z);\n  if (m <= 0) return vec3(0.5);\n  if (f < 0.0) w = w.yx;\n"
     "  vec2 t = ua.xy * (1.0 - w.x - w.y) + vb[i + 3].xy * w.x + vb[i + 5].xy * w.y;\n"
@@ -328,13 +332,13 @@ static const char k_rt_shadow[] =
     "  vec3 o = P + n * (0.004 * L + 0.003), ld = normalize(u.lp.xyz - o);\n"
     "  if (dot(n, ld) <= 0.0) { imageStore(o0, p, vec4(0.0)); return; }\n"
     "  vec3 tx = normalize(abs(ld.y) < 0.99 ? cross(ld, vec3(0.0, 1.0, 0.0)) : cross(ld, vec3(1.0, 0.0, 0.0))), ty = cross(ld, tx);\n"
-    "  float fr = u.ab.z, r0 = fract(52.9829189 * fract(dot(vec2(p) + 5.588238 * fr, vec2(0.06711056, 0.00583715))));\n"
+    "  uint lmk = uint(u.ab.z) >> 6u;\n  float fr = mod(u.ab.z, 64.0), r0 = fract(52.9829189 * fract(dot(vec2(p) + 5.588238 * fr, vec2(0.06711056, 0.00583715))));\n"
     "  int N = int(u.sz.z);\n  float vis = 0.0;\n"
     "  for (int s = 0; s < N; s++) {\n"
     "    float a = 6.2831853 * fract(r0 + float(s) * 0.618034), rr = u.sz.w * sqrt((float(s) + fract(r0 * 7.0 + 0.5)) / float(N));\n"
     "    vec3 t2 = u.lp.xyz + (tx * cos(a) + ty * sin(a)) * rr - o;\n    float d2 = length(t2), tm = d2 - u.lp.w;\n"
     "    if (tm <= 0.0) { vis += 1.0; continue; }\n"
-    "    rayQueryEXT q;\n    RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x03u, o, 0.0, t2 / d2, tm);\n"
+    "    rayQueryEXT q;\n    RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, lmk, o, 0.0, t2 / d2, tm);\n"
     "    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) vis += 1.0;\n"
     "    if (s == 1 && N > 2 && (vis == 0.0 || vis == 2.0)) { vis *= 0.5 * float(N); break; }\n"
     "  }\n  imageStore(o0, p, vec4(vis / float(N)));\n}\n";
@@ -399,7 +403,7 @@ static const char k_gi_trace[] =
     "      float g = e.a * cr * ce / max(d2, e.a), w = dot(e.rgb, vec3(0.3, 0.6, 0.1)) * g;\n      wsum += w;\n"
     "      if (fract(r0 * 31.0 + float(i) * 0.6180339) * wsum < w) { wp = w; ec = e.rgb * g; ev = v; ed = dd; }\n    }\n"
     "    if (wp > 0.0) {\n      rayQueryEXT q2;\n"
-    "      RT_TRACE(q2, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x03u, o, 0.0, ev, max(ed - 0.2, 0.0));\n"
+    "      RT_TRACE(q2, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xfbu, o, 0.0, ev, max(ed - 0.2, 0.0));\n"
     "      if (rayQueryGetIntersectionTypeEXT(q2, true) == gl_RayQueryCommittedIntersectionNoneEXT) nee = ec * (wsum / wp) * (lhdr.z / 3.14159265);\n    }\n  }\n"
     "  imageStore(o0, p, vec4(sum / float(N) + nee, L));\n}\n";
 
@@ -412,7 +416,9 @@ static const char k_em[] =
     "    if (u.k.w > 0.5) { vec2 h = 0.25 / vec2(240.0, 135.0);\n"
     "      c -= 0.5 * (textureLod(ta, q + vec2(-h.x, -h.y), 0.0).rgb + textureLod(ta, q + vec2(h.x, -h.y), 0.0).rgb + textureLod(ta, q + vec2(-h.x, h.y), 0.0).rgb + textureLod(ta, q + h, 0.0).rgb); }\n"
     "    else c -= vec3(cap);\n"
-    "    c = max(c, vec3(0.0));\n    float l = dot(c, vec3(0.3, 0.6, 0.1));\n"
+    /* no glow gives more than the cap: a game may paint its glows far brighter than the light they are meant to give, for the bloom,
+     * and place a lamp of its own for that light: uncapped, they flood the room (Hotel Luigi #157) */
+    "    c = clamp(c, vec3(0.0), vec3(cap));\n    float l = dot(c, vec3(0.3, 0.6, 0.1));\n"
     "    if (l <= 0.0 || textureLod(dep, q, 0.0).r >= 1.0) continue;\n"
     "    s += c; cnt += 1.0;\n    if (l > best) { best = l; bu = q; }\n  }\n"
     "  if (cnt == 0.0) return;\n"
@@ -466,6 +472,14 @@ static const char k_pt_direct[] =
     "  rt_jit = vec3(jr * cos(ja), jr * sin(ja), jz) * (u.k.x * pow(r2, 0.3333));\n"
     "  imageStore(o0, p, vec4(lamps(P + n * (0.004 * L + 0.003), n), L));\n}\n";
 
+/* the spread of a reflection: the pixel's own roughness squared where the game gives it (GAME_RT_ROUGHNESS_GLSL), else one spread for all */
+#ifdef GAME_RT_ROUGHNESS_GLSL
+#define RT_ROUGH_GLSL "max(" GAME_RT_ROUGHNESS_GLSL ", 0.02)"
+#define RT_REFL_SPREAD 1.0f
+#else
+#define RT_ROUGH_GLSL "1.0"
+#define RT_REFL_SPREAD 0.03f
+#endif
 static const char k_rf_trace[] =
     "  float d = textureLod(dep, uv, 0.0).r;\n  if (d >= 1.0) { imageStore(o0, p, vec4(0.0)); return; }\n"
     "  float L = u.ab.y / (u.ab.x + d);\n"
@@ -473,8 +487,8 @@ static const char k_rf_trace[] =
     "  vec3 n = rt_decode_normal(uv);\n"
     "  vec3 e = normalize(P), o = P + n * (0.004 * L + 0.003);\n  float ce = max(dot(-e, n), 0.0);\n"
     "  float fr = u.ab.z, r0 = fract(52.9829189 * fract(dot(vec2(p) + 5.588238 * fr, vec2(0.06711056, 0.00583715)))), ph = 6.2831853 * fract(r0 * 7.0 + 0.5);\n"
-    "  vec3 rd = reflect(e, n);\n  vec3 tx = normalize(abs(rd.y) < 0.99 ? cross(rd, vec3(0.0, 1.0, 0.0)) : cross(rd, vec3(1.0, 0.0, 0.0))), ty = cross(rd, tx);\n"
-    "  rd = normalize(rd + (tx * cos(ph) + ty * sin(ph)) * (u.sz.z * sqrt(r0)));\n"
+    "  float rough = " RT_ROUGH_GLSL ";\n  vec3 rd = reflect(e, n);\n  vec3 tx = normalize(abs(rd.y) < 0.99 ? cross(rd, vec3(0.0, 1.0, 0.0)) : cross(rd, vec3(1.0, 0.0, 0.0))), ty = cross(rd, tx);\n"
+    "  rd = normalize(rd + (tx * cos(ph) + ty * sin(ph)) * (u.sz.z * rough * rough * sqrt(r0)));\n"
     "  if (dot(rd, n) <= 0.0) { imageStore(o0, p, vec4(0.0, 0.0, 0.0, L)); return; }\n"
     "  float f5 = 1.0 - ce, fres = 0.04 + 0.96 * f5 * f5 * f5 * f5 * f5;\n"
     "  vec3 avg = textureLod(gao, vec2(0.5), 20.0).rgb, c = vec3(0.0);\n  float cap = u.k.z * max(avg.r, max(avg.g, avg.b));\n"
@@ -667,7 +681,9 @@ static int rt_setup(void) {                        /* render thread, once */
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = mod; ci.stage.pName = "main"; ci.layout = p == 10 ? H.split_pl : H.pl;
         if (p == 2) ci.flags = VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;
+        LONG64 t_mk = tk();
         VkResult r = vkCreateComputePipelines(V.device, g_pcache, 1, &ci, NULL, &H.pipe[p]);
+        pc_dirty_time(t_mk);
         vkDestroyShaderModule(V.device, mod, NULL);
         if (r != VK_SUCCESS) { rt_off("vkCreateComputePipelines failed"); return 0; }
     }
@@ -740,9 +756,11 @@ static VkPipeline rt_pipe(VStage *vs, int now) {
     VkPipelineRenderingCreateInfo ren = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &ren; gi.stageCount = 1; gi.pStages = &st; gi.pInputAssemblyState = &ia; gi.pRasterizationState = &rs; gi.pDynamicState = &ds; gi.layout = H.cap_pl;
+    LONG64 t_mk = tk();
     VkResult r = cpf_make(1, fnv(vh, "rt", 2), &gi, &rp->p);      /* [issue 368] the game's vertex stage: the driver-fault guard */
     vkDestroyShaderModule(V.device, vm, NULL);
     if (r != VK_SUCCESS) { rp->p = NULL; return NULL; }
+    pc_dirty_note(fnv(vh, "rt", 2), NULL, t_mk);
     rp->state = 1; H.bad--; H.pipes++;
     return rp->p;
 }
@@ -832,7 +850,7 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
     if (ls->n == ls->cap) { ls->cap = ls->cap ? ls->cap * 2 : 256; ls->d = realloc(ls->d, (size_t)ls->cap * sizeof *ls->d); }
     RtDraw *rd = &ls->d[ls->n];
     MvDraw *e = &rd->d;
-    e->gen = (uint32_t)R.ring_gen; e->p = p; e->nb = 0;
+    e->gen = g_draw_gen; e->p = p; e->nb = 0;
     const float *cm = H.cam.m;
     int cam_ok = kind == 1 && R.cam_seq && cm[28] == 0.0f && cm[29] == 0.0f && cm[30] < -0.5f && cm[31] == 0.0f;
     int32_t mq[12];
@@ -866,7 +884,7 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
     for (unsigned n = 1, ib = 0; n < 18; n++) {
         if (!(vs->cbufs >> n & 1)) continue;
         const BufRef *b = &bufs[ib++];
-        if (!b->zero && b->buf != R.ring) { H.left_out++; return; }
+        if (!b->zero && b->buf != R.ring_gpu) { H.left_out++; return; }
         e->b[e->nb].binding = n; e->b[e->nb].buf = b->zero ? R.zero : b->buf; e->b[e->nb].off = b->zero ? 0 : b->off; e->b[e->nb].range = b->zero ? 65536 : b->size; e->nb++;
         if (is_st && n != 3) {
             uint64_t bn = ((uint64_t)n << 32) | (b->zero ? 0u : (uint32_t)b->size);
@@ -956,7 +974,7 @@ static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType 
     if (!inst) inst = 1;
     count -= count % 3;
     uint64_t nv = (uint64_t)count * inst;
-    if (!count || (indexed && ib != R.ring && !ikept)) { H.left_out++; return; }
+    if (!count || (indexed && ib != R.ring_gpu && !ikept)) { H.left_out++; return; }
     if (((uint64_t)ls->verts + nv) * (RT_VF * 4) > (ls == &H.main ? H.geo.vb.size : 256ull << 20)) { H.over++; return; }
     if (ikept && ikept->busy < R.serial + 256) ikept->busy = R.serial + 256;
     RtDraw *rd = &ls->d[ls->n];
@@ -1019,7 +1037,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
         for (int i = 0; i < ls->n; i++) {
             if (filter == 1 && !ls->d[i].is_static) continue;
             if (filter == 2 && ls->d[i].is_static) continue;
-            if (ls->d[i].d.gen != (uint32_t)R.ring_gen) { H.stale++; cmd_begin(); return ~0u; }
+            if (ring_lost(ls->d[i].d.gen)) { H.stale++; cmd_begin(); return ~0u; }
         }
         if (!sel_n) { b_off[0] = b_off[1] = at0 / 3; b_cnt[0] = b_cnt[1] = 0; return 0; }
         int bp[2] = {0, bn[0]};
@@ -1050,7 +1068,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
         for (int i = 0; i < ls->n; i++) ord[i] = i;
     }
     cmd_begin();
-    if (ip) fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT, VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT);
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT, VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT);
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea.extent.width = ri.renderArea.extent.height = 1; ri.layerCount = 1;
     vkCmdBeginRendering(R.cmd, &ri);
@@ -1070,7 +1088,8 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
         VkWriteDescriptorSet wr[20]; VkDescriptorBufferInfo bi[20];
         int k;
         RtLight *l = ip ? NULL : ls->d[i].l;
-        if (e->gen != (uint32_t)R.ring_gen) { H.left_out++; continue; }
+        if (ring_lost(e->gen)) { H.left_out++; if (l) l->skip = 1; continue; }
+        ring_keep(e->gen);
         if (l) {
             if (l->skip) continue;
             if (l != xfb_l) {
@@ -1087,7 +1106,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
             bi[k].buffer = e->b[k].buf; bi[k].offset = e->b[k].off; bi[k].range = e->b[k].range;
             wr[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, NULL, e->b[k].binding, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[k], NULL};
         }
-        bi[k].buffer = R.ring; bi[k].offset = off[i]; bi[k].range = 80;
+        bi[k].buffer = R.ring_gpu; bi[k].offset = off[i]; bi[k].range = 80;
         wr[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, NULL, 60, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[k], NULL}; k++;
         if (e->p != bound) { vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, e->p); bound = e->p; }
         vkCmdSetVertexInputEXT(R.cmd, e->vnb, e->vbd, e->vna, e->vad);
@@ -1279,11 +1298,17 @@ static void rt_tlas(void) {
         n++;
     }
     H.casters = 0; H.cast_tris = 0;
+    for (int i = 0; i < 64; i++) g_rtl[i].bit = 0;
+    /* each map's casters have a mask bit of their own (8 .. 128, the first five; the rest share 2), so a lamp's shadow rays see its own
+     * map's casters and not another's: with one shared bit, what only a torch's map held (the window panes the moon's map leaves out)
+     * put the moonlight out whenever the torch pointed at the window (Hotel Luigi #231) */
+    int own = 0;
     for (int i = 0; i < 64 && g_rtl[i].t && n < RT_INST; i++) {
         RtLight *l = &g_rtl[i];
         if (!l->geo.as || !l->geo.tris || l->alive < F.frame - 1 || !(rt_mode() & 18)) continue;
+        l->bit = own < 5 ? 8u << own++ : 2u;
         memcpy(in[n].transform.matrix, H.cam.m, 48);
-        in[n].mask = 2; in[n].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR; in[n].accelerationStructureReference = l->geo.as_addr; n++;
+        in[n].mask = l->bit; in[n].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR; in[n].accelerationStructureReference = l->geo.as_addr; n++;
         H.casters++; H.cast_tris += l->geo.tris;
     }
     gi.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
@@ -1332,7 +1357,7 @@ static void rt_cast_flush(void) {
 static VkImageView g_rt_ta; static VkSampler g_rt_s1;
 static void rt_dispatch(int p, VkImageView dep, VkImageLayout dl, VkImageView gao, VkImageLayout gl, VkImageView gb, VkImageLayout gbl, VkImageView out, int ow, int oh, const float *k, uint32_t kn, const uint32_t *rect) {
     VkWriteDescriptorSet w[9];
-    VkDescriptorBufferInfo li = {H.lb_n ? R.ring : H.geo.vb.buf, H.lb_n ? H.lb_off : 0, H.lb_n ? 16 + (uint64_t)H.lb_n * RT_LF * 4 : 16};
+    VkDescriptorBufferInfo li = {H.lb_n ? R.ring_gpu : H.geo.vb.buf, H.lb_n ? H.lb_off : 0, H.lb_n ? 16 + (uint64_t)H.lb_n * RT_LF * 4 : 16};
     VkImageView ta = g_rt_ta ? g_rt_ta : H.img[RT_A].vt ? H.img[RT_A].all : out;
     VkDescriptorImageInfo ii[5] = {{H.smp, dep, dl}, {g_rt_s1 ? g_rt_s1 : H.smp, gao, gl}, {H.smp, ta, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, out, VK_IMAGE_LAYOUT_GENERAL}, {H.smp, gb, gbl}};
     VkDescriptorBufferInfo bi = {H.geo.vb.buf, 0, VK_WHOLE_SIZE}, ei = {H.em_buf.buf, 0, VK_WHOLE_SIZE};
@@ -1497,6 +1522,13 @@ static void rt_run(void) {
     if (H.runs++ == 0) printf("nvn_vk_rt: first occlusion run: %d draws, %u triangles, occlusion image %dx%d, projection %.3f %.3f, depth terms %.5f %.5f\n", H.main.n, verts / 3, H.w, H.h, (double)m[16], (double)m[21], (double)m[26], (double)m[27]);
 }
 
+/* the ray mask of a shadowed light's rays: the pre-pass and the casters of its map and of the map it is a copy of (rt_tlas); every caster
+ * while neither is in the top level yet */
+static uint32_t rt_cast_mask(RtLight *l) {
+    RtLight *s = l->src ? rt_light_of(l->src, 0) : NULL;
+    uint32_t b = l->bit | (s ? s->bit : 0u);
+    return b ? 1u | b : 0xfbu;
+}
 static void rt_light_note(VStage *fs) {
     if (H.nl_frame != F.frame) { H.nl_frame = F.frame; H.nl = 0; H.nl_skip = 0; }
     if (H.nl == RT_LIGHTS) { H.nl_skip++; return; }
@@ -1504,6 +1536,8 @@ static void rt_light_note(VStage *fs) {
     memset(l, 0, RT_LF * 4);
     l[15] = -1.0f;
     if (!game_rt_parse_light(fs, l) || !(l[3] > 0.0f) || !(l[3] < 1e4f)) { H.nl_skip++; return; }
+    RtLight *sl = l[15] >= 0.0f ? rt_light_of(game_rt_shadow_map_tex(fs), 0) : NULL;
+    if (sl) l[20] = (float)rt_cast_mask(sl);
     H.nl++;
 }
 
@@ -1851,7 +1885,7 @@ static void rt_gi(VStage *fs) {
     {   Tex *st = NULL; VTex *vsp;
         if ((rt_mode() & 8) && un == 0 && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][1], &st, &view, &sp) & 1) && st && !st->dead && game_rt_is_refl_target(st, lt) &&
             (vsp = vt_get(st)) != NULL && vsp->w == vl->w && vsp->h == vl->h && vsp->fmt == vl->fmt) {
-            k[8] = (float)H.gw; k[9] = (float)H.gh; k[10] = rt_env("AG_RT_REFL_SPREAD", 0.03f); k[12] = rt_env("AG_RT_REFL_DIST", 30.0f); k[13] = rt_env("AG_RT_REFL_STRENGTH", 2.0f);
+            k[8] = (float)H.gw; k[9] = (float)H.gh; k[10] = rt_env("AG_RT_REFL_SPREAD", RT_REFL_SPREAD); k[12] = rt_env("AG_RT_REFL_DIST", 30.0f); k[13] = rt_env("AG_RT_REFL_STRENGTH", 2.0f);
             k[15] = reset ? 1.0f : rt_env("AG_RT_REFL_BLEND", 0.15f);
             VkImageView sv = rt_view(st, vsp);
             fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -1896,7 +1930,7 @@ static void rt_light(VStage *fs) {
     double eye[3] = {inv[2] / inv[14], inv[6] / inv[14], inv[10] / inv[14]};
     double nr[3] = {inv[3] / inv[15] - eye[0], inv[7] / inv[15] - eye[1], inv[11] / inv[15] - eye[2]};
     const float *m = H.cam.m;
-    float k[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("AG_RT_DEBUG", 0.0f), (float)vc->w, (float)vc->h, rt_env("AG_RT_SHADOW_RAYS", 2.0f), rt_env("AG_RT_SHADOW_SOFT", 0.03f)};
+    float k[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64 + 64 * rt_cast_mask(l)), rt_env("AG_RT_DEBUG", 0.0f), (float)vc->w, (float)vc->h, rt_env("AG_RT_SHADOW_RAYS", 2.0f), rt_env("AG_RT_SHADOW_SOFT", 0.03f)};
     for (int r = 0; r < 3; r++) k[12 + r] = (float)(m[r * 4] * eye[0] + m[r * 4 + 1] * eye[1] + m[r * 4 + 2] * eye[2] + m[r * 4 + 3]);
     k[15] = (float)sqrt(nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]);
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { double v = 0; for (int i = 0; i < 4; i++) v += lvp[r * 4 + i] * m[48 + i * 4 + c]; k[16 + c * 4 + r] = (float)v; }
@@ -2051,11 +2085,13 @@ static void rt_present(void) {                     /* a frame ends (before fsr_p
     if (rt_on()) {
         static char name[96];
         rt_mode();
-        if (InterlockedExchange(&pcmenu_rt_key, 0)) g_rt_mode = g_rt_mode == 28 ? 15 : g_rt_mode == 15 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 4 : g_rt_mode == 4 ? 12 : g_rt_mode == 12 ? 0 : 28;
+        int key = InterlockedExchange(&pcmenu_rt_key, 0) != 0;
+        if (key) g_rt_mode = g_rt_mode == 28 ? 15 : g_rt_mode == 15 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 4 : g_rt_mode == 4 ? 12 : g_rt_mode == 12 ? 0 : 28;
         else if (name[0]) goto named;
         if (g_rt_mode & 16) snprintf(name, sizeof name, " - ray tracing: path tracing");
         else snprintf(name, sizeof name, " - ray tracing:%s%s%s%s%s", g_rt_mode & 1 ? " occlusion" : "", g_rt_mode & 2 ? " shadows" : "", g_rt_mode & 4 ? " bounce light" : "", (g_rt_mode & 12) == 12 ? " reflections" : "", g_rt_mode & 7 ? "" : " OFF");
         printf("nvn_vk_rt: frame %lld:%s\n", (long long)F.frame, name + 2); fflush(stdout);
+        if (key) pcmenu_note(name + 3);            /* on screen too, a fullscreen window has no title */
         named: display_title_note = name;
         rt_edit();
         rt_cmd();

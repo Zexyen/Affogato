@@ -47,7 +47,7 @@ add_executable(affogato-launcher
 	"${RMLUI_BACKENDS}/RmlUi_Platform_SDL.cpp"
 	"${RMLUI_BACKENDS}/RmlUi_Renderer_SDL_GPU.cpp")
 # src/shim: <SDL3_image/SDL_image.h> for RmlUi's SDL GPU renderer, without the SDL3_image library (ui_render.cpp
-# makes every picture the screens use; files are loaded as BMP)
+# makes every picture the screens use; files are loaded as PNG or BMP)
 target_include_directories(affogato-launcher PRIVATE src src/shim "${RMLUI_BACKENDS}")
 set(AG_VERSION "dev build" CACHE STRING "The version shown in the launcher (release builds pass the tag, e.g. v0.1.0)")
 target_compile_definitions(affogato-launcher PRIVATE RMLUI_SDL_VERSION_MAJOR=3 AG_VERSION="${AG_VERSION}")

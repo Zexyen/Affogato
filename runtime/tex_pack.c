@@ -1,9 +1,8 @@
 /* [witchtime] #54: ASTC textures already turned into BC7 (`agbuild textures`; bc7_textures in graphics.ini, on by default). A texture
  * is found by a hash of its ASTC bytes, so nothing of the game's data changes, a mod's texture is simply not found, and
- * anything not found goes the way it always went (decoded here, BC3).
+ * anything not found goes the way it always went (decoded here, BC7 or BC3).
  *   <dir>/index.wtx   "WTXI", u32 version, u32 shards, u32 entries; shards x 32 bytes of file name; the entries, sorted by hash
- *   <dir>/<name>.wtx  LZ4 blocks one after the other (stored == raw: plain BC7); the shard's own entries and a footer follow,
- *                     from which the build tool resumes and writes the index
+ *   <dir>/<name>.wtx  LZ4 blocks one after the other (stored == raw: plain blocks)
  * A read opens the file: the workers of tex_prep read at the same time, and a read is rare next to what it saves. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,12 +41,14 @@ int tex_pack_open(const char *dir) {
     for (uint32_t i = 0; i < g_shards; i++) g_name[i][31] = 0;
     return (int)g_n;
 }
+static int norm_astc_fmt(int f) { return (f >= 0x87 && f <= 0x94) ? f - 14 : f; }
 const TexPackEntry *tex_pack_find(uint64_t hash, size_t data_size, int format, int width, int height, int levels, int layers) {
     uint32_t lo = 0, hi = g_n;
+    int nf = norm_astc_fmt(format);
     while (lo < hi) { uint32_t m = lo + (hi - lo) / 2; if (g_e[m].hash < hash) lo = m + 1; else hi = m; }
     for (; lo < g_n && g_e[lo].hash == hash; lo++) {
         const TexPackEntry *e = &g_e[lo];
-        if (e->data_size == data_size && (int)e->format == format && (int)e->width == width && (int)e->height == height && e->levels == levels && e->layers == layers) return e;
+        if (e->data_size == data_size && norm_astc_fmt((int)e->format) == nf && (int)e->width == width && (int)e->height == height && e->levels == levels && e->layers == layers) return e;
     }
     return NULL;
 }

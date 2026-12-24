@@ -19,7 +19,10 @@
 #include <wincrypt.h>
 #include "runtime.h"
 #include "hostrt.h"
+#include "gfx_options.h"
 #include "image_layout.h"          /* GUEST_RO_END: the start of main's data segment */
+#include "plat_hash.h"
+#include "nn_crypto_aes.h"
 
 #pragma comment(lib, "advapi32.lib")
 
@@ -290,15 +293,16 @@ static void settings_CodeEqualsLanguage(Ctx *c) {         /* operator==(const La
 }
 /* nn::oe::GetDesiredLanguage: the language the application should use = the system language when the application
  * supports it, otherwise the system's choice among the supported ones (language_pick.h). The system language here is
- * the Windows display language of the user. AG_LANGUAGE=<code> overrides (for example AG_LANGUAGE=en-US). */
+ * the language key of graphics.ini, or with auto the Windows display language of the user. AG_LANGUAGE=<code | auto> wins. */
 static uint64_t desired_language(void) {
     static uint64_t cached;
     if (cached) return cached;
     char name[LOCALE_NAME_MAX_LENGTH * 3] = "", pick[16];
-    const char *env = getenv("AG_LANGUAGE");
+    const char *env = getenv("AG_LANGUAGE"), *src = "system language";
     wchar_t wname[LOCALE_NAME_MAX_LENGTH] = L"";
     ULONG count = 0, size = 0;
-    if (env && env[0]) snprintf(name, sizeof name, "%s", env);
+    if (env && env[0] && _stricmp(env, "auto")) { snprintf(name, sizeof name, "%s", env); src = "AG_LANGUAGE"; }
+    else if (!(env && env[0]) && gfx_options()->language[0]) { snprintf(name, sizeof name, "%s", gfx_options()->language); src = "graphics.ini"; }
     else {
         /* the display language of the user interface, not the regional format */
         wchar_t list[512];
@@ -310,7 +314,7 @@ static uint64_t desired_language(void) {
     language_pick(name, pick);
     uint64_t v = 0;
     memcpy(&v, pick, strlen(pick));
-    printf("nn::oe::GetDesiredLanguage: Windows display language \"%s\" -> \"%s\"\n", name, pick);
+    printf("nn::oe::GetDesiredLanguage: %s \"%s\" -> \"%s\"\n", src, name, pick);
     cached = v;
     return v;
 }
@@ -355,6 +359,9 @@ static void random_bytes(void *p, size_t n) {
     HCRYPTPROV prov = crypt_provider();
     if (!prov || !CryptGenRandom(prov, (DWORD)n, p)) for (size_t i = 0; i < n; i++) ((uint8_t *)p)[i] = (uint8_t)rand();
 }
+/* [sdk] GenerateCryptographicallyRandomBytes(void *, size_t): the SDK's own code opens the csrng service first
+ * (InitializeCsrng -> nn::sm::Initialize, a kernel call), so it cannot run lifted (Hotel Luigi #150). */
+static void crypto_GenerateRandomBytes(Ctx *c) { random_bytes((void *)(uintptr_t)A0, (size_t)A1); }
 /* [sdk] GenerateUuid: 16 random bytes made an RFC 4122 version-4 UUID (byte 6 = 0x4X, byte 8 =
  * 10xxxxxx), returned by value in x0/x1 (16-byte struct; [game] 0x71016fa08c stores x0 and x1). */
 static void util_GenerateUuid(Ctx *c) {
@@ -385,6 +392,50 @@ static void socket_swap32(Ctx *c) { RET(bswap32((uint32_t)A0)); }
 #define SO(n) "_ZN2nn6socket" n
 #define LDN(n) "_ZN2nn3ldn" n
 
+/* nn::crypto's SHA-1 and AES-128 objects: Pia signs and encrypts its packets with them. The state lives in the game's
+ * object: nothing to free. */
+static void crypto_Sha1_Initialize(Ctx *c) {              /* (this) -> void; PlatHash is 96 B, fits inside 108 B Sha1Impl */
+    PlatHash h;
+    ph_init(&h, 1);
+    memcpy((void *)(uintptr_t)A0, &h, sizeof h);
+}
+static void crypto_Sha1_Update(Ctx *c) {                  /* (this, const void *data, size_t size) */
+    PlatHash h;
+    memcpy(&h, (const void *)(uintptr_t)A0, sizeof h);
+    if (A1 && A2) ph_update(&h, (const uint8_t *)(uintptr_t)A1, (size_t)A2);
+    memcpy((void *)(uintptr_t)A0, &h, sizeof h);
+}
+static void crypto_Sha1_GetHash(Ctx *c) {                 /* (this, void *out, size_t outSize) */
+    PlatHash h;
+    uint8_t digest[20];
+    memcpy(&h, (const void *)(uintptr_t)A0, sizeof h);
+    ph_final(&h, digest);
+    memcpy((void *)(uintptr_t)A1, digest, A2 < sizeof digest ? (size_t)A2 : sizeof digest);
+}
+static void crypto_Aes128_Initialize(Ctx *c) {            /* (this, const void *key, size_t keySize, bool isEncryption) */
+    if (!A0 || !A1 || A2 < 16) return;
+    uint8_t key[16], rk[176];
+    memcpy(key, (const void *)(uintptr_t)A1, 16);
+    aes128_expand_key(key, rk);
+    memcpy((void *)(uintptr_t)A0, rk, sizeof rk);
+}
+static void crypto_Aes128_EncryptBlock(Ctx *c) {          /* (this, void *dst, size_t dstSize, const void *src, size_t srcSize) */
+    if (!A0 || !A1 || !A3 || A2 < 16 || A4 < 16) return;
+    uint8_t rk[176], in[16], out[16];
+    memcpy(rk, (const void *)(uintptr_t)A0, sizeof rk);
+    memcpy(in, (const void *)(uintptr_t)A3, 16);
+    aes128_encrypt_block(rk, in, out);
+    memcpy((void *)(uintptr_t)A1, out, 16);
+}
+static void crypto_Aes128_DecryptBlock(Ctx *c) {          /* (this, void *dst, size_t dstSize, const void *src, size_t srcSize) */
+    if (!A0 || !A1 || !A3 || A2 < 16 || A4 < 16) return;
+    uint8_t rk[176], in[16], out[16];
+    memcpy(rk, (const void *)(uintptr_t)A0, sizeof rk);
+    memcpy(in, (const void *)(uintptr_t)A3, 16);
+    aes128_decrypt_block(rk, in, out);
+    memcpy((void *)(uintptr_t)A1, out, 16);
+}
+
 /* Replace whatever is registered: exact SDK behaviour for one small class (see nn::err above). */
 static const ImportDef replace_imports[] = {
     {"_ZN2nn2oe25TryPopNotificationMessageEPj", oe_TryPopNotificationMessage}, {"_ZN2nn2oe20GetCurrentFocusStateEv", oe_GetCurrentFocusState},
@@ -392,10 +443,20 @@ static const ImportDef replace_imports[] = {
     {"_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb", oe_SetOperationModeChangedNotificationEnabled},
     {"_ZN2nn2oe18GetDesiredLanguageEv", oe_GetDesiredLanguage},
     {"_ZN2nn8settingseqERKNS0_12LanguageCodeERKNS0_8LanguageE", settings_CodeEqualsLanguage},
+    /* both look pure and end in a service call the lifted SDK cannot make (settings proxy / csrng -> nn::sm::Initialize), so
+     * neither may be a lift root (games/<slug>/lifter/sdklift_roots.txt; Hotel Luigi #150) */
+    {"_ZN2nn8settingseqERKNS0_8LanguageERKNS0_12LanguageCodeE", settings_LanguageEqualsCode},
+    {"_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm", crypto_GenerateRandomBytes},
 };
 
 /* Only installed where no other file provides the function. */
 static const ImportDef fill_imports[] = {
+    /* nn::crypto */
+    {"_ZN2nn6crypto6detail8Sha1Impl10InitializeEv", crypto_Sha1_Initialize}, {"_ZN2nn6crypto6detail8Sha1Impl6UpdateEPKvm", crypto_Sha1_Update},
+    {"_ZN2nn6crypto6detail8Sha1Impl7GetHashEPvm", crypto_Sha1_GetHash},
+    {"_ZN2nn6crypto6detail7AesImplILm16EE10InitializeEPKvmb", crypto_Aes128_Initialize},
+    {"_ZNK2nn6crypto6detail7AesImplILm16EE12EncryptBlockEPvmPKvm", crypto_Aes128_EncryptBlock},
+    {"_ZNK2nn6crypto6detail7AesImplILm16EE12DecryptBlockEPvmPKvm", crypto_Aes128_DecryptBlock},
     /* C wrappers */
       {"nnosGetSystemTick", nnos_GetSystemTick},
     {"nnosGetSystemTickFrequency", nnos_GetSystemTickFrequency}, {"nnosConvertTickToNanoSeconds", nnos_ConvertTickToNanoSeconds},

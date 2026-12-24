@@ -43,7 +43,7 @@ Before building out game-specific features, pick consistent project identifiers 
 2. **Build tool & CI**
    - Rename `tools/agbuild/` (`Cargo.toml`, `Cargo.lock`, `README.md`) and update all emitted filenames, env vars, and error/log messages in `src/target.rs`, `src/link.rs`, `src/setup.rs`, `src/smoke.rs`, `src/compile.rs`, `src/lprof.rs`, `src/golden.rs`, etc.
    - Update `tools/lifter-check/src/main.rs` and `.gitattributes`.
-   - Rename `.github/workflows/agbuild.yml` and update both workflows (`.github/workflows/release.yml`, build/test workflow) for the new tool, library, executable, and archive names.
+   - Rename `.github/workflows/agbuild.yml` and update the workflows (`.github/workflows/release.yml`, `.github/workflows/lifter-check.yml`, build/test workflow) for the new tool, library, executable, and archive names.
    - Re-run tests and re-bless golden outputs (`<BUILDTOOL>_BLESS=1 cargo test --release`) once output strings change.
 3. **Runtime binaries, libraries, symbols, and metadata**
    - `runtime/ag_main.c` -> `runtime/<prefix>_main.c` and `runtime/ag_tables.c` -> `runtime/<prefix>_tables.c` (and update `TABLE_SOURCES` / link rules).
@@ -60,6 +60,8 @@ Before building out game-specific features, pick consistent project identifiers 
    - Update `launcher/CMakeLists.txt` (`AG_VERSION`, `AG_ORIGIN`, `Affogato.app`, executable target name) and `launcher/macos/Info.plist.in`.
    - Update `launcher/src/game_host.cpp` & `launcher/src/game_host.h` (runtime `.so` name, executable name, log file `build/run/<slug>-game.log`, SDL property name, `ag_host_main`).
    - Update `launcher/src/config.cpp`, `launcher/src/config.h`, `launcher/src/update.cpp`, `launcher/src/app.cpp`, and `launcher/ui/launcher.rml` (`data-model="ag"` -> project model name).
+   - Update the `#include` of `game_options.h` in `launcher/src/app.cpp` to the renamed game folder, and set the project's own `GAME_MP_ID`, `GAME_MP_MAGIC` and `GAME_MP_CODE_PREFIX` in `games/<slug>/runtime/mp_game.h` (`docs/MULTIPLAYER.md`): two projects with the same ones see each other's rooms.
+   - Fill in `recomplauncher.json` (RecompLauncher's manifest, in every release): `name`, `repo`, the dump's and update's labels, the game's Title IDs (`check.ids`, placeholders until then), the program, AppImage and `{data}` paths, and the prepare label. RecompLauncher installs and updates the game by it.
 5. **Config files, docs, and final audit**
    - Update `config/graphics.ini`, `config/controllers.ini`, `README.md`, `launcher/README.md`, and `tools/<slug>build/README.md`.
    - Run a case-insensitive repo-wide search (`git grep -i "affogato\|agbuild\|ag_\|AG_"`) to confirm no stale template references remain in code, build scripts, or user-facing strings (keep historical attribution in `NOTICE.md`, `LICENSE`, and `runtime/UPSTREAM.md` intact).
@@ -75,7 +77,7 @@ Affogato ships a clean generic dark-slate Launcher (`launcher/`) and matching in
 - **Redesign to match the target game**:
   - Replace the generic icons (`launcher/ui/img/icon.png`, `launcher/win32/launcher.ico`) and adjust typography (`launcher/ui/fonts/`, `runtime/third_party/*-pcmenu.ttf`) to fit the target game's art direction.
   - Customize `launcher/ui/launcher.rml`, `launcher/ui/launcher.rcss`, `launcher/src/ui_render.cpp`, and the matching in-game overlay in `runtime/pcmenu.c` so the color palette, layout, animations, sound cues, build-time/disk-space estimates, and iconography feel native to the target game.
-  - Keep the Launcher Settings screen (`launcher/src/app.cpp`) and in-game PC Settings panel (`runtime/pcmenu.c`) synchronized so both expose the project's full feature set (UW, arbitrary FPS, HDR, and controls/remapping).
+  - Keep the Launcher Settings screen (`launcher/src/app.cpp`) and in-game PC Settings panel (`runtime/pcmenu.c`) synchronized, and the `settings` of `recomplauncher.json` with them, so all three expose the project's full feature set (UW, arbitrary FPS, HDR, and controls/remapping).
 
 ---
 
@@ -91,8 +93,8 @@ Every project built on Affogato must implement full Ultrawide and Arbitrary FPS 
 
 ### Arbitrary FPS Support
 - Support **arbitrary target frame rates** (not capped at 60 or hardcoded to 120): lift the `120` upper clamp in `runtime/gfx_options.c` and update `runtime/display.c` pacing (`gfx_pace_rate`, VSync modes `auto`, `display`, `clock`, `off`, `mailbox`) so arbitrary refresh rates and custom caps (e.g. 60, 90, 120, 144, 165, 240, or uncapped) pace cleanly with VRR (G-Sync / FreeSync) and fixed-refresh monitors.
-- Hook the game's frame clock / delta-time step and remove hardcoded 30/60 fps caps in gameplay, menus, and cutscenes (`cutscene_fps`, `HOST_OVERRIDES` in `games/<slug>/runtime/game_shim_eh.c`).
-- Identify and convert frame-counting timers (`games/<slug>/lifter/fps_counters.txt`, `<slug>build fps-census`) so physics, animations, effects, camera movement, and input windows stay at real-time speed at any frame rate.
+- Hook the game's frame clock / delta-time step and remove hardcoded 30/60 fps caps in gameplay, menus, and cutscenes (`cutscene_fps`, `HOST_OVERRIDES` in `games/<slug>/runtime/game_shim_eh.c`; the step of a cutscene's frame: `runtime/scene_step.h`, `runtime/step_whole.h`).
+- Identify and convert frame-counting timers (`games/<slug>/lifter/fps_counters.txt`, `<slug>build fps-census`; the frame clock's host override calls `fps_counters_tick`, `runtime/fps_counters.h`) so physics, animations, effects, camera movement, and input windows stay at real-time speed at any frame rate.
 - Expose `frame_rate` (with common high-refresh presets plus custom INI values) and `cutscene_fps` (where applicable) in both `runtime/pcmenu.c` and `launcher/src/app.cpp`.
 
 ---

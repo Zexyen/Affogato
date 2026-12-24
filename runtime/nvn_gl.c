@@ -544,7 +544,7 @@ static int g_origin_mode = 1, g_depth_mode = 1;        /* what the game asks for
  * Rules, storage sizes and de-swizzling come from tex_decode.c (tex_layout / tex_deswizzle_level), which was
  * checked against the game's packaged textures; in particular 3D textures use block height 1 and a block depth. */
 static void tex_lay(const TexBuilder *b, TexLayout *L) {
-    tex_layout(L, b->target, b->format, b->width, b->height, b->depth, b->levels, b->flags & ~0x50, 0, b->has_layout && b->layout[0] <= 4 ? b->layout[0] : -1, b->has_layout ? b->layout[1] : 0);
+    tex_layout(L, b->target, b->format, b->width, b->height, b->depth, b->levels, b->flags & ~0x50, 0, b->has_layout && b->layout[0] <= 5 ? b->layout[0] : -1, b->has_layout ? b->layout[1] : 0);      /* 5 = 32 GOBs: see tex_layout */
 }
 static int tex_layers(const TexBuilder *b) {
     switch (b->target) {
@@ -575,6 +575,7 @@ static size_t tex_storage_size(const TexBuilder *b) { return tex_storage_size2(b
 
 /* ---------------------------------------------------------------- textures on the render thread */
 static uint32_t g_serial = 1;              /* one per submitted batch: texture memory is re-checked once per batch */
+static uint32_t g_batch_serial = 1;        /* one per submitted batch only (g_serial also moves at a texture barrier): the texture clusters' questions (ww_tex_newest) */
 static GLuint g_fbo_read, g_dummy_tex;
 static uint64_t g_dummy_handle;
 static void fbo_purge(GLuint tex);
@@ -704,8 +705,11 @@ static void ww_init(void) {
 }
 /* Asks Windows which pages of [p, p+n) were written since the last question; they (and their blocks and regions) get a new
  * stamp. 0 = the memory is not write-watched. */
+static void ww_apply(const uint8_t *p, size_t n, void *const *pages, ULONG_PTR count, int full);
+static void wwh_settle(uint64_t lo, uint64_t hi);
 static int ww_ask(const uint8_t *p, size_t n) {
     static void *pages[16384];
+    wwh_settle((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + n);      /* the helper's questions about these pages first (below) */
     ULONG_PTR count, cap;
     DWORD gran = 0;
     LONG64 t0 = g_ww_tmon ? pf_now() : 0;
@@ -717,12 +721,18 @@ static int ww_ask(const uint8_t *p, size_t n) {
     count = cap;
     if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, (void *)p, n, pages, &count, &gran)) return 0;
     if (g_ww_tmon) { LONG64 t1 = pf_now(); g_ww_tm[0] += t1 - t0; t0 = t1; g_ww_tm[2]++; g_ww_tm[3] += (LONG64)(((uintptr_t)p + n - 1) >> 12) - (LONG64)((uintptr_t)p >> 12) + 1; }
+    if (count == cap && count) ResetWriteWatch((void *)p, n);      /* more written pages than the list holds (or every page of the range) */
+    ww_apply(p, n, pages, count, count == cap);
+    if (g_ww_tmon) g_ww_tm[1] += pf_now() - t0;
+    return 1;
+}
+/* Gives the pages a question found (full: the list overflowed, so every page of the range) a new stamp, and their blocks and regions. */
+static void ww_apply(const uint8_t *p, size_t n, void *const *pages, ULONG_PTR count, int full) {
     uint64_t first = (uint64_t)(uintptr_t)p >> 12, last = ((uint64_t)(uintptr_t)p + n - 1) >> 12;
     if (g_ww_used > WW_SLOTS / 2) { memset(g_ww_tab, 0, WW_SLOTS * sizeof *g_ww_tab); g_ww_used = 0; g_ww_floor = ++g_ww_stamp; }      /* forget: everything counts as written once */
     if (count) {
         uint64_t stamp = ++g_ww_stamp;
-        if (count == cap) {                        /* more written pages than the list holds (or every page of the range): stamp the whole range */
-            ResetWriteWatch((void *)p, n);
+        if (full) {                                /* stamp the whole range */
             for (uint64_t pg = first; pg <= last; pg++) *ww_slot(pg, 1) = stamp;
             for (uint64_t bk = first >> 4; bk <= last >> 4; bk++) *ww_slot(bk | 1ull << 61, 1) = stamp;
             for (uint64_t rg = first >> 10; rg <= last >> 10; rg++) *ww_slot(rg | 1ull << 62, 1) = stamp;
@@ -737,8 +747,6 @@ static int ww_ask(const uint8_t *p, size_t n) {
         }
     }
     g_ww_found = count;
-    if (g_ww_tmon) g_ww_tm[1] += pf_now() - t0;
-    return 1;
 }
 /* The newest stamp of the keys first..last (| tag) in the table: the floor for a key not in it */
 static uint64_t ww_stamps(uint64_t first, uint64_t last, uint64_t tag) {
@@ -770,10 +778,12 @@ uint64_t nvn_front_mem_newest(const void *p, size_t n) { return ww_newest(p, n);
 uint64_t nvn_front_mem_region(const void *p, size_t n, int ask) {      /* ask = 0: only the table (the region was asked about) */
     ww_init();
     if (g_ww_off || !n || (ask && !ww_ask(p, n))) return 0;
+    if (!ask) wwh_settle((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + n);
     return ww_stamps((uint64_t)(uintptr_t)p >> 22, ((uint64_t)(uintptr_t)p + n - 1) >> 22, 1ull << 62);
 }
 uint64_t nvn_front_mem_stamp(const void *p, size_t n) {
     ww_init();
+    if (!g_ww_off && n) wwh_settle((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + n);
     return g_ww_off || !n ? 0 : ww_stamps((uint64_t)(uintptr_t)p >> 12, ((uint64_t)(uintptr_t)p + n - 1) >> 12, 0);
 }
 uint64_t nvn_front_mem_now(void) { ww_init(); return g_ww_stamp; }
@@ -797,27 +807,41 @@ uint64_t nvn_front_mem_now(void) { ww_init(); return g_ww_stamp; }
  * frame of B3 is two or three batches that draw with different textures, so a batch found almost none of its textures in
  * the clusters of the batch before and each asked for itself (a ride: 480 questions a frame, 0.5 ms of the render thread,
  * against 7 cluster questions). AG_VK_TEXCLUSTER=2: the last batch alone, as before. */
-static struct { uint64_t lo, hi; uint32_t frame, serial; } g_tcl_seen[TCL_N];      /* the ranges checked lately, one entry per check until the next batch sorts them */
-static struct { uint64_t lo, hi; } g_tcl[TCL_N];                        /* their clusters */
+typedef struct { uint64_t lo, hi; uint32_t frame, serial; uint8_t cur, prev; } TclSeen;      /* cur / prev: the batches of its frame / the frame before that checked it (bit = the batch's place in its frame, AG_WW_HELPER) */
+static TclSeen g_tcl_seen[TCL_N];                  /* the ranges checked lately, one entry per check until the next batch sorts them */
+static struct { uint64_t lo, hi; uint8_t used; } g_tcl[TCL_N];      /* their clusters; used: the batches (places in a frame) that checked a range of it, this frame or the last */
 static struct { uint32_t serial, gen; int bad; } g_tcl_q[TCL_N];        /* a cluster's last question; bad: Windows refused it */
 static int g_tcl_nseen, g_tcl_sorted, g_tcl_n, g_tcl_on = -1;
 static uint32_t g_tcl_serial;
 int nvn_vk_cutc_live(void);                        /* nvn_vk_draw.c: TEST ONLY AG_VK_CUTC_ALT */
 static int tcl_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+static uint32_t g_wwh_frame;
+static int g_wwh_bidx;                             /* the batch's place in its frame (nvn_front_tex_prefetch) */
+static unsigned tcl_bit(void) { return 1u << (g_wwh_bidx < 7 ? g_wwh_bidx : 7); }
+static void tcl_mark(int k, uint32_t now) {        /* entry k was checked now, by this batch */
+    if (g_tcl_seen[k].frame != now) { g_tcl_seen[k].prev = now - g_tcl_seen[k].frame == 1 ? g_tcl_seen[k].cur : 0; g_tcl_seen[k].cur = 0; }
+    g_tcl_seen[k].cur |= (uint8_t)tcl_bit(); g_tcl_seen[k].frame = now;
+}
+static void tcl_merge(TclSeen *a, const TclSeen *b) {      /* two entries of one range: one, with the newer check and both entries' batches */
+    if (b->frame - a->frame < 0x80000000u && b->frame != a->frame) { uint8_t c = a->cur; uint32_t f = a->frame; *a = *b; if (a->frame - f == 1) a->prev |= c; }
+    else if (b->frame == a->frame) { a->cur |= b->cur; a->prev |= b->prev; if (b->serial - a->serial < 0x80000000u) a->serial = b->serial; }
+    else if (a->frame - b->frame == 1) a->prev |= b->cur;
+}
 static void tcl_build(void) {                      /* a new batch: the clusters of the ranges checked in this frame and the last */
     uint32_t now = (uint32_t)g_st.frames;
     int n = 0;
     if (g_tcl_nseen > g_tcl_sorted) qsort(g_tcl_seen, (size_t)g_tcl_nseen, sizeof g_tcl_seen[0], tcl_cmp);
     for (int i = 0; i < g_tcl_nseen; i++) {        /* one entry a range, with its newest check; a range not checked since the frame before last goes */
         if (g_tcl_on == 2 ? g_tcl_seen[i].serial != g_tcl_serial : now - g_tcl_seen[i].frame > 1) continue;
-        if (n && g_tcl_seen[n - 1].lo == g_tcl_seen[i].lo && g_tcl_seen[n - 1].hi == g_tcl_seen[i].hi) { if (g_tcl_seen[i].frame - g_tcl_seen[n - 1].frame < 0x80000000u) g_tcl_seen[n - 1] = g_tcl_seen[i]; continue; }
+        if (n && g_tcl_seen[n - 1].lo == g_tcl_seen[i].lo && g_tcl_seen[n - 1].hi == g_tcl_seen[i].hi) { tcl_merge(&g_tcl_seen[n - 1], &g_tcl_seen[i]); continue; }
         g_tcl_seen[n++] = g_tcl_seen[i];
     }
     g_tcl_nseen = g_tcl_sorted = n;
     g_tcl_n = 0;
     for (int i = 0; i < g_tcl_nseen; i++) {
-        if (g_tcl_n && g_tcl_seen[i].lo <= g_tcl[g_tcl_n - 1].hi + TCL_GAP) { if (g_tcl_seen[i].hi > g_tcl[g_tcl_n - 1].hi) g_tcl[g_tcl_n - 1].hi = g_tcl_seen[i].hi; }
-        else { g_tcl[g_tcl_n].lo = g_tcl_seen[i].lo; g_tcl[g_tcl_n++].hi = g_tcl_seen[i].hi; }
+        uint8_t used = (uint8_t)(g_tcl_seen[i].frame == now ? g_tcl_seen[i].cur | g_tcl_seen[i].prev : now - g_tcl_seen[i].frame == 1 ? g_tcl_seen[i].cur : 0);
+        if (g_tcl_n && g_tcl_seen[i].lo <= g_tcl[g_tcl_n - 1].hi + TCL_GAP) { if (g_tcl_seen[i].hi > g_tcl[g_tcl_n - 1].hi) g_tcl[g_tcl_n - 1].hi = g_tcl_seen[i].hi; g_tcl[g_tcl_n - 1].used |= used; }
+        else { g_tcl[g_tcl_n].lo = g_tcl_seen[i].lo; g_tcl[g_tcl_n].used = used; g_tcl[g_tcl_n++].hi = g_tcl_seen[i].hi; }
     }
     memset(g_tcl_q, 0, sizeof g_tcl_q[0] * (size_t)g_tcl_n);      /* serial 0: never asked (g_serial starts at 1) */
 }
@@ -836,6 +860,95 @@ int nvn_front_tex_cluster_hit(uint64_t addr, uint64_t size) {   /* 1 if [addr, a
     if (lo < g_tcl_n && g_tcl[lo].lo < hi) return 1;
     return 0;
 }
+/* The clusters are asked about once per batch, not again at each of the game's texture barriers inside it (g_serial moves at
+ * those, and every texture is checked again after one, from the table): what the game's CPU wrote for the batch was written
+ * before the batch was handed to this thread, so the batch's first question has seen it, and our own writes into guest
+ * memory ask again by gen. AG_WW_BARRIER=1: asked again at every barrier, as before. */
+static uint32_t tcl_key(void) {
+    static int every = -1;
+    if (every < 0) every = getenv("AG_WW_BARRIER") && atoi(getenv("AG_WW_BARRIER"));
+    return every ? g_serial : g_batch_serial;
+}
+/* The clusters' questions on a helper thread (Windows only, AG_WW_HELPER, default 1; 0 = on the render thread at first use,
+ * as before). GetWriteWatch costs ~10 ns a page asked, and the answer is nearly always "nothing written" (issue 257's ride:
+ * ~130 questions a frame). At the start of a batch (nvn_front_tex_prefetch, after the back end's own "guest memory may have
+ * changed") every cluster the same place in the frame used last frame is queued; the helper asks about them in order while
+ * the render thread prepares the first draws. The render thread takes a cluster's answer at its first texture check there
+ * (or asks itself when the helper has not got to it yet), and gives the pages found their stamps then: the table is the
+ * render thread's alone. A question resets what it reports, so no other question about those pages may come between:
+ * every question of the render thread (ww_ask) and every read of the table for a guest range (nvn_front_mem_stamp, a
+ * region's stamp) first finishes and takes the clusters' answers over its pages (wwh_settle), and the next batch's queue
+ * waits for all answers of the last. Our own writes into a cluster after the queue (gen) ask again, as before. */
+#define WWH_CAP 256
+typedef struct { volatile LONG state; int ok, full; uint64_t lo, hi; ULONG_PTR count; void *pages[WWH_CAP]; } WwhSlot;      /* state: 1 queued, 2 being asked, 3 answered, 4 stamped */
+static WwhSlot g_wwh[TCL_N];
+static volatile LONG g_wwh_next;
+static int g_wwh_n, g_wwh_on = -1;
+static uint32_t g_wwh_key, g_wwh_gen;
+static HANDLE g_wwh_ev;
+static void wwh_question(WwhSlot *w) {             /* either thread, the slot taken (state 2) */
+    DWORD gran = 0;
+    ULONG_PTR cap = (ULONG_PTR)(((w->hi - 1) >> 12) - (w->lo >> 12) + 1);
+    if (cap > WWH_CAP) cap = WWH_CAP;
+    w->count = cap;
+    w->ok = !GetWriteWatch(WRITE_WATCH_FLAG_RESET, (void *)(uintptr_t)w->lo, (SIZE_T)(w->hi - w->lo), w->pages, &w->count, &gran);
+    w->full = w->ok && w->count == cap;
+    if (w->full) ResetWriteWatch((void *)(uintptr_t)w->lo, (SIZE_T)(w->hi - w->lo));
+    InterlockedExchange(&w->state, 3);
+}
+static DWORD WINAPI wwh_main(LPVOID arg) {
+    (void)arg;
+    for (;;) {
+        WaitForSingleObject(g_wwh_ev, INFINITE);
+        for (;;) {
+            LONG i = InterlockedIncrement(&g_wwh_next) - 1;
+            if (i >= g_wwh_n) break;
+            if (InterlockedCompareExchange(&g_wwh[i].state, 2, 1) == 1) wwh_question(&g_wwh[i]);
+        }
+    }
+    return 0;
+}
+static void wwh_take(WwhSlot *w) {                 /* render thread: the slot answered and its pages stamped */
+    if (w->state == 1 && InterlockedCompareExchange(&w->state, 2, 1) == 1) wwh_question(w);
+    for (int spin = 0; w->state == 2; spin++) { if (spin < 256) YieldProcessor(); else SwitchToThread(); }      /* (the helper in the middle of it) */
+    MemoryBarrier();
+    if (w->state == 3) {
+        if (w->ok) { ww_apply((const uint8_t *)(uintptr_t)w->lo, (size_t)(w->hi - w->lo), w->pages, w->count, w->full); g_ww_tm[4]++; g_ww_tm[8] += (LONG64)w->count; }
+        w->state = 4;
+    }
+}
+static void wwh_settle(uint64_t lo, uint64_t hi) {  /* the queued clusters over [lo, hi): answered and stamped (they are sorted and apart) */
+    if (!g_wwh_n || hi <= g_wwh[0].lo || lo >= g_wwh[g_wwh_n - 1].hi) return;
+    int a = 0, b = g_wwh_n;
+    while (a < b) { int m = (a + b) / 2; if (g_wwh[m].hi <= lo) a = m + 1; else b = m; }
+    for (int i = a; i < g_wwh_n && g_wwh[i].lo < hi; i++) if (g_wwh[i].state != 4 && g_wwh[i].state) wwh_take(&g_wwh[i]);
+}
+void nvn_front_tex_prefetch(uint32_t gen) {        /* nvn_vk_draw.c, at a batch's start: its clusters to the helper */
+    ww_init();
+    if (g_wwh_on < 0) {
+        g_wwh_on = !(getenv("AG_WW_HELPER") && !atoi(getenv("AG_WW_HELPER")));
+#ifndef _WIN32
+        g_wwh_on = 0;                              /* plat_posix.c's write watch is not asked from two threads */
+#endif
+        if (g_tcl_on < 0) g_tcl_on = getenv("AG_VK_TEXCLUSTER") ? atoi(getenv("AG_VK_TEXCLUSTER")) : 1;
+        if (g_wwh_on && (g_ww_off || g_tcl_on != 1)) g_wwh_on = 0;
+        if (g_wwh_on && !(g_wwh_ev = CreateEventA(NULL, FALSE, FALSE, NULL))) g_wwh_on = 0;
+        if (g_wwh_on) { HANDLE h = CreateThread(NULL, 0, wwh_main, NULL, 0, NULL); if (h) CloseHandle(h); else g_wwh_on = 0; }
+        printf("nvn_gl: write-watch questions about the texture clusters %s (AG_WW_HELPER=0: on the render thread)\n", g_wwh_on ? "on a helper thread, queued at each batch's start" : "on the render thread");
+    }
+    for (int i = 0; i < g_wwh_n; i++) if (g_wwh[i].state != 4 && g_wwh[i].state) wwh_take(&g_wwh[i]);      /* the last batch's answers: stamped before anything else asks */
+    g_wwh_n = 0;
+    if ((uint32_t)g_st.frames != g_wwh_frame) { g_wwh_frame = (uint32_t)g_st.frames; g_wwh_bidx = 0; } else g_wwh_bidx++;
+    if (!g_wwh_on || !nvn_vk_cutc_live()) return;
+    uint32_t key = tcl_key();
+    if (g_tcl_serial != key) { tcl_build(); g_tcl_serial = key; }
+    for (int i = 0; i < g_tcl_n; i++) { g_wwh[i].lo = g_tcl[i].lo; g_wwh[i].hi = g_tcl[i].hi; g_wwh[i].ok = 0; InterlockedExchange(&g_wwh[i].state, g_tcl_q[i].bad ? 4 : (g_tcl[i].used & tcl_bit()) ? 1 : 0); }      /* 0: no texture of it was checked by this batch's place last frame: asked at first use, if any */
+    g_wwh_key = key; g_wwh_gen = gen;
+    g_wwh_next = 0;
+    MemoryBarrier();
+    g_wwh_n = g_tcl_n;
+    if (g_wwh_n) SetEvent(g_wwh_ev);
+}
 static uint64_t ww_tex_newest(const uint8_t *p, size_t n, uint64_t seen, uint64_t *at, uint32_t gen) {
     ww_init();
     if (g_tcl_on < 0) g_tcl_on = getenv("AG_VK_TEXCLUSTER") ? atoi(getenv("AG_VK_TEXCLUSTER")) : 1;
@@ -843,16 +956,22 @@ static uint64_t ww_tex_newest(const uint8_t *p, size_t n, uint64_t seen, uint64_
     if (g_ww_off || !n) return 0;
     uint64_t lo = (uint64_t)(uintptr_t)p, hi = lo + n;
     int c, asked = 0;
-    if (g_tcl_serial != g_serial) { tcl_build(); g_tcl_serial = g_serial; }
+    uint32_t key = tcl_key();
+    if (g_tcl_serial != key) { tcl_build(); g_tcl_serial = key; }
     {   int a = 0, b = g_tcl_sorted, hit = 0;
         while (a < b) { int m = (a + b) / 2; if (g_tcl_seen[m].lo < lo) a = m + 1; else b = m; }
         for (int m = a; m < g_tcl_sorted && g_tcl_seen[m].lo == lo; m++)
-            if (g_tcl_seen[m].hi == hi) { g_tcl_seen[m].frame = (uint32_t)g_st.frames; g_tcl_seen[m].serial = g_serial; hit = 1; break; }
-        if (!hit && g_tcl_nseen < TCL_N) { g_tcl_seen[g_tcl_nseen].lo = lo; g_tcl_seen[g_tcl_nseen].hi = hi; g_tcl_seen[g_tcl_nseen].frame = (uint32_t)g_st.frames; g_tcl_seen[g_tcl_nseen++].serial = g_serial; }
+            if (g_tcl_seen[m].hi == hi) { tcl_mark(m, (uint32_t)g_st.frames); g_tcl_seen[m].serial = key; hit = 1; break; }
+        if (!hit && g_tcl_nseen < TCL_N) { int k = g_tcl_nseen++; g_tcl_seen[k].lo = lo; g_tcl_seen[k].hi = hi; g_tcl_seen[k].frame = (uint32_t)g_st.frames; g_tcl_seen[k].cur = (uint8_t)tcl_bit(); g_tcl_seen[k].prev = 0; g_tcl_seen[k].serial = key; }
     }
     if ((c = tcl_find(lo, hi)) >= 0 && !g_tcl_q[c].bad) {
-        if (g_tcl_q[c].serial != g_serial || g_tcl_q[c].gen != gen) {
-            g_tcl_q[c].serial = g_serial; g_tcl_q[c].gen = gen;
+        if ((g_tcl_q[c].serial != key || g_tcl_q[c].gen != gen) && c < g_wwh_n && g_wwh_key == key && g_wwh[c].state) {      /* the helper's answer (stamped already when a question nearby settled it) */
+            if (g_wwh[c].state != 4) wwh_take(&g_wwh[c]);
+            if (!g_wwh[c].ok) g_tcl_q[c].bad = 1;
+            else if (g_wwh_gen == gen) { g_tcl_q[c].serial = key; g_tcl_q[c].gen = gen; }
+        }
+        if (!g_tcl_q[c].bad && (g_tcl_q[c].serial != key || g_tcl_q[c].gen != gen)) {
+            g_tcl_q[c].serial = key; g_tcl_q[c].gen = gen;
             if (ww_ask((const uint8_t *)(uintptr_t)g_tcl[c].lo, (size_t)(g_tcl[c].hi - g_tcl[c].lo))) { g_ww_tm[4]++; g_ww_tm[8] += (LONG64)g_ww_found; }
             else g_tcl_q[c].bad = 1;
         }
@@ -876,7 +995,7 @@ static uint64_t ww_tex_newest(const uint8_t *p, size_t n, uint64_t seen, uint64_
  * AG_ASTC_LOG are set (their per-image output). The decoder's counters (tex_astc_bad_blocks ...) may then lose an
  * increment: informational. */
 #define DEC_MAX 16
-static struct { int nf, w, h, bh, rows, nbands; size_t srow, drow; const uint8_t *src; uint8_t *dst, *bc; volatile LONG next, left; } g_dj;      /* bc: also BC3 (issue 22) */
+static struct { int nf, w, h, bh, rows, nbands, bc_mode; size_t srow, drow; const uint8_t *src; uint8_t *dst, *bc; volatile LONG next, left; } g_dj;      /* bc_mode: 2=BC3, 3=BC7 */
 static HANDLE g_dec_go[DEC_MAX], g_dec_fin;
 static int g_dec_n = -1;
 static void dec_bands(void) {
@@ -884,8 +1003,13 @@ static void dec_bands(void) {
     while ((i = InterlockedIncrement(&g_dj.next) - 1) < g_dj.nbands) {
         int y0 = i * g_dj.rows, h = g_dj.h - y0 * g_dj.bh;
         if (h > g_dj.rows * g_dj.bh) h = g_dj.rows * g_dj.bh;
-        tex_decode_rgba8(g_dj.nf, g_dj.src + (size_t)y0 * g_dj.srow, g_dj.w, h, g_dj.dst + (size_t)y0 * g_dj.bh * g_dj.drow);
-        if (g_dj.bc) tex_encode_bc3(g_dj.dst + (size_t)y0 * g_dj.bh * g_dj.drow, g_dj.w, h, g_dj.bc + (size_t)y0 * g_dj.bh / 4 * ((g_dj.w + 3) / 4) * 16);      /* bands start on a multiple of 4 texel rows */
+        uint8_t *d = g_dj.dst + (size_t)y0 * g_dj.bh * g_dj.drow;
+        tex_decode_rgba8(g_dj.nf, g_dj.src + (size_t)y0 * g_dj.srow, g_dj.w, h, d);
+        if (g_dj.bc) {
+            uint8_t *bo = g_dj.bc + (size_t)y0 * g_dj.bh / 4 * ((g_dj.w + 3) / 4) * 16;      /* bands start on a multiple of 4 texel rows */
+            if (g_dj.bc_mode == 3) tex_encode_bc7(d, g_dj.w, h, bo);
+            else tex_encode_bc3(d, g_dj.w, h, bo);
+        }
     }
 }
 static DWORD WINAPI dec_worker(LPVOID a) {
@@ -896,7 +1020,7 @@ static DWORD WINAPI dec_worker(LPVOID a) {
     }
     return 0;
 }
-static void decode_par(int nf, const void *src, int w, int h, uint8_t *dst, uint8_t *bc) {      /* bc: also encoded to BC3 there, when not NULL */
+static void decode_par(int nf, const void *src, int w, int h, uint8_t *dst, uint8_t *bc, int bc_mode) {      /* bc_mode: 2=BC3, 3=BC7 when bc != NULL */
     const TexFormat *tf = tex_format(nf);
     if (g_dec_n < 0) {
         const char *e = getenv("AG_TEXDEC_THREADS");
@@ -908,8 +1032,12 @@ static void decode_par(int nf, const void *src, int w, int h, uint8_t *dst, uint
     }
     int wb = tf ? (w + tf->bw - 1) / tf->bw : 0, hb = tf ? (h + tf->bh - 1) / tf->bh : 0;
     static volatile LONG busy;
-    if (!g_dec_n || !tf || (size_t)wb * hb < 2048 || InterlockedExchange(&busy, 1)) { tex_decode_rgba8(nf, src, w, h, dst); if (bc) tex_encode_bc3(dst, w, h, bc); return; }      /* small (under about 0.5 ms), or another thread's job runs */
-    g_dj.nf = nf; g_dj.w = w; g_dj.h = h; g_dj.bh = tf->bh; g_dj.srow = (size_t)wb * tf->bpb; g_dj.drow = (size_t)w * 4;
+    if (!g_dec_n || !tf || (size_t)wb * hb < 2048 || InterlockedExchange(&busy, 1)) {
+        tex_decode_rgba8(nf, src, w, h, dst);
+        if (bc) { if (bc_mode == 3) tex_encode_bc7(dst, w, h, bc); else tex_encode_bc3(dst, w, h, bc); }
+        return;
+    }      /* small (under about 0.5 ms), or another thread's job runs */
+    g_dj.nf = nf; g_dj.w = w; g_dj.h = h; g_dj.bh = tf->bh; g_dj.bc_mode = bc_mode; g_dj.srow = (size_t)wb * tf->bpb; g_dj.drow = (size_t)w * 4;
     g_dj.src = (const uint8_t *)src; g_dj.dst = dst; g_dj.bc = bc;
     g_dj.rows = (hb + (g_dec_n + 1) * 4 - 1) / ((g_dec_n + 1) * 4);
     if (bc) g_dj.rows = (g_dj.rows + 3) & ~3;      /* rows * bh texel rows: a multiple of 4, whole BC3 blocks per band */
@@ -963,7 +1091,7 @@ static void tex_upload_memory(Tex *t, const Fmt *f) {
             if (need > tmp_cap) { tmp_cap = need * 2; tmp = realloc(tmp, tmp_cap); }
             tex_deswizzle_level(&L, l, p, tmp);
             if (tf && tf->sw_decode) {
-                decode_par(b->format, tmp, L.lvl_w[l], L.lvl_h[l], tmp + lin, NULL);
+                decode_par(b->format, tmp, L.lvl_w[l], L.lvl_h[l], tmp + lin, NULL, 0);
                 if (t->prompt_atlas > 0 && l == 0 && layer == 0 && prompts_needs_rgba_patch(t->prompt_atlas))
                     prompts_patch(t->prompt_atlas, tmp + lin, L.lvl_w[0], L.lvl_h[0], b->format);
                 tex_put(t, &sw, l, layer, 0, 0, 0, L.lvl_w[l], L.lvl_h[l], 1, tmp + lin);
@@ -2325,7 +2453,7 @@ static Cmd *rec(Ctx *c, uint32_t op, size_t blob) {
         [OP_BLEND]=3, [OP_COLOR]=3, [OP_CHANMASK]=3, [OP_MULTISAMPLE]=3, [OP_POLYGON]=3, [OP_DEPTHSTENCIL]=3
     };
     static const uint8_t scan_op[OP_COUNT] = {         /* the cases of scan_list, including nested command lists */
-        [OP_PROGRAM]=1, [OP_TARGETS]=1, [OP_VATTR]=1, [OP_VBUF]=1, [OP_VSTREAM]=1, [OP_COLOR]=1, [OP_DRAW_ARRAYS]=1, [OP_DRAW_ELEMENTS]=1, [OP_CALL]=1
+        [OP_PROGRAM]=1, [OP_TARGETS]=1, [OP_VATTR]=1, [OP_VBUF]=1, [OP_VSTREAM]=1, [OP_COLOR]=1, [OP_PATCHSIZE]=1, [OP_DRAW_ARRAYS]=1, [OP_DRAW_ELEMENTS]=1, [OP_CALL]=1
     };
     CmdBuf *cb = cb_get(A0);
     unsigned na = nargs[op] ? nargs[op] : 7;
@@ -2396,12 +2524,14 @@ static uint8_t *list_lookup(uint64_t h, size_t *len) {
 }
 /* Render thread, once per frame: drop lists not submitted for a while (NVN has no call that frees a command handle). */
 static void list_collect(void) {
+    int fps = gfx_options()->frame_rate;
+    LONG64 ttl = fps > 60 ? (LONG64)fps * 2 : 120;      /* two seconds, as 120 frames are at 60 fps */
     AcquireSRWLockExclusive(&g_list_lock);
     for (int i = 0; i < g_list_count; i++) {
         List *l = &g_lists[i];
         if (!l->data) continue;
         LONG64 last = l->used >= 0 ? l->used : l->created;
-        if (l->finalized || g_st.frames - last > 120) {
+        if (l->finalized || g_st.frames - last > ttl) {
             if (l->cap >= LIST_POOL_MIN && l->cap <= LIST_POOL_MAX) {
                 int i;
                 if (g_list_pool_n < 8) i = g_list_pool_n++;
@@ -3710,7 +3840,7 @@ static void replay(uint64_t handle, int depth) {
 static void job_submit(void *arg) {
     SubmitJob *j = arg;
     static int nlog;
-    g_serial++;
+    g_serial++; g_batch_serial++;
     g_arena_gen++;                               /* guest memory may have changed since the last batch */
     LONG64 pf0 = pf_now();
     for (int i = 0; i < j->count; i++) replay(j->handles[i], 0);
@@ -3881,7 +4011,7 @@ static void pf_frame_mark(LONG64 frame) {
             for (int i = 0; i < 7; i++) { d[i] = g_jw[k][i] - l[k][i]; l[k][i] += d[i]; }
             if (!d[0]) continue;
             void (*fn)(void *) = g_jw_fn[k];
-            const char *name = k < 5 ? sw[k] : fn == g_rb->finish ? "Finish" : fn == g_rb->read_texels ? "ReadTexels" : fn == g_rb->write_texels ? "WriteTexels" : fn == job_nop ? "barrier (queue empty)" :
+            const char *name = k < 5 ? sw[k] : fn == g_rb->finish ? "Finish" : fn == g_rb->read_texels ? "ReadTexels" : fn == g_rb->write_texels ? "WriteTexels" : fn == g_rb->invalidate_range ? "InvalidateMappedRange" : fn == job_nop ? "barrier (queue empty)" :
                                fn == g_rb->housekeeping ? "housekeeping (ApplyDeferredFinalizes)" : fn == g_rb->sync_drop ? "Sync finalize" : fn == g_rb->reset_status ? "QueueGetError" : fn == g_rb->server_wait ? "QueueWaitSync" :
                                fn == g_rb->submit ? "SubmitCommands (waited)" : fn == g_rb->present ? "PresentTexture (waited)" : fn == g_rb->sample_grid ? "sample locations grid" : "other";
             printf(" | %s%s %.2f calls %.2f ms = %.2f + %.2f + %.2f; posted during a replay %.2f, submissions queued ahead %.2f, presents ahead %.2f", name, k == JW_N - 1 ? " (and more)" : "", (double)d[0] / 300.0,
@@ -3942,6 +4072,7 @@ static const char *job_name(void (*fn)(void *), const void *arg) {
     if (fn == g_rb->finish) return "Finish";
     if (fn == g_rb->read_texels) return "ReadTexels";
     if (fn == g_rb->write_texels) return "WriteTexels";
+    if (fn == g_rb->invalidate_range) return "InvalidateMappedRange";
     if (fn == g_rb->housekeeping) return "housekeeping";
     if (fn == g_rb->sync_drop) return "Sync finalize";
     if (fn == job_nop) return "barrier";
@@ -4239,6 +4370,7 @@ void nvn_gl_start(void *hwnd) {
     g_job_event = CreateEventA(NULL, FALSE, FALSE, NULL);
     g_ready_event = CreateEventA(NULL, TRUE, FALSE, NULL);
     { const char *e = getenv("AG_STACKS_AT"); void nvn_vk_stacks_at(int seconds); if (e && atoi(e) > 0) nvn_vk_stacks_at(atoi(e)); }      /* session 13, TEST: every thread's call stack once, that many seconds from here, with either renderer (nvn_vk_wd.c) */
+    { const char *e = getenv("AG_EXIT_AT"); void nvn_vk_exit_at(int seconds); if (e && atoi(e) > 0) nvn_vk_exit_at(atoi(e)); }      /* TEST: the end-of-run report and an exit after that many seconds (nvn_vk_wd.c) */
     CreateThread(NULL, 16 << 20, render_thread, NULL, 0, NULL);
 #ifdef __APPLE__
     /* [witchtime] macOS: the render thread has the window's surface made on this thread, the program's first (nvn_vk.c) */
@@ -4606,11 +4738,21 @@ static void texb_get_samples(Ctx *c) { RET(TB->samples); }
 
 static void tex_initialize(Ctx *c) {                   /* (texture, builder) */
     Tex *t = hnew(A0, K_TEX, sizeof *t);
+    t->guest = A0;                                 /* before the SDK call below, which leaves its result in x0 */
     uint64_t mem = 0, size = 0;
     memcpy(&t->b, P(A1), sizeof t->b);
     if (t->b.pool && nvn_pool_range(t->b.pool, &mem, &size) && mem) { t->mem = (uint8_t *)P(mem) + t->b.offset; t->limit = (uint8_t *)P(mem) + size; }
     t->storage = tex_storage_size2(&t->b, &t->data_size);
-    t->guest = A0;
+    /* Use the SDK's own storage size for pool-backed textures (Hotel Luigi #226): the game packs static textures in its
+     * pools using nvnTextureBuilderGetStorageSize, whereas tex_storage_size2 rounds a single-layer mip chain up to a
+     * full block boundary (0x200..0xe00+ bytes larger), causing adjacent static textures to falsely overlap in
+     * nvn_front_tex_overlapping() and nvn_gl_memory_written() and cascade-evict each other during camera movement. */
+    if (t->mem && !t->b.glname && nvn_sdk_format_known((uint32_t)t->b.format)) {
+        NvnSdkTexBuilder r;
+        texb_sdk(&t->b, &r);
+        uint64_t real = nvn_sdk_texture_storage_size(c, &r);
+        if (real) t->storage = (size_t)real;
+    }
     do { t->all_next = g_all_tex; } while (InterlockedCompareExchangePointer((void *volatile *)&g_all_tex, t, t->all_next) != t->all_next);
     RET(1);
 }
@@ -5100,7 +5242,11 @@ void nvn_vk_fg_flush_job(void *arg);                   /* nvn_vk_draw.c */
 void nvn_front_post_fg_flush(void) { if (g_vk) gl_post(nvn_vk_fg_flush_job, NULL, 0); }      /* [witchtime] frame generation: the real frame, half a frame after the generated one (nvn_vk_fg.c's timer thread) */
 /* [witchtime] the PC settings menu (pcmenu.c, its own thread): its picture once more, as a job of the render thread */
 void nvn_vk_pcmenu_job(void *arg);                    /* nvn_vk_pcmenu.c */
-int nvn_front_post_pcmenu(void) { if (g_vk) gl_post(nvn_vk_pcmenu_job, NULL, 0); return g_vk; }
+int nvn_front_post_pcmenu(void) {
+    if (!g_vk || GetCurrentThreadId() == g_render_tid) return 0;      /* (the render thread, nvn_vk_rt.c's light editor: gl_post would run the job, a present, inside the present it is in) */
+    gl_post(nvn_vk_pcmenu_job, NULL, 0);
+    return 1;
+}
 /* ---- Track L1 (input latency), early present. The game submits the commands of a frame's picture BEFORE it waits for the
  * window texture (nvnSyncWait on the acquire sync = display_wait_refresh), then reads the pad, runs that frame's logic and
  * only then calls nvnQueuePresentTexture for the picture it had finished before the wait (measured: tests\logs\vk13_l1t_*,
@@ -5870,7 +6016,7 @@ void nvn_render_run(void (*fn)(void *), void *arg) { gl_run(fn, arg); }
 /* Seam step S2: the OpenGL back end as an RBackend (nvn_front.h); rb_vk is in nvn_vk_draw.c. */
 static void rb_gl_idle(void) { gl_housekeeping(); }
 const RBackend rb_gl = {"gl", job_submit, job_submit_async, job_present, job_fence, job_sync_wait, job_server_wait, job_sync_drop, job_flush, job_finish,
-                        job_write_texels, job_read_texels, job_housekeeping, job_reset_status, job_grid, rb_gl_idle};
+                        job_write_texels, job_read_texels, NULL, job_housekeeping, job_reset_status, job_grid, rb_gl_idle};
 
 /* ---- front-end services for the Vulkan back end (nvn_front.h). Until step S3 splits this file they are thin doors to
  * the statics above; nothing here calls OpenGL. Render thread only, except where the callee has its own lock. */
@@ -5882,7 +6028,7 @@ uint8_t *nvn_front_list(uint64_t handle, size_t *len) { return list_lookup(handl
 static volatile LONG g_step_shot;
 void nvn_front_shot_step(int step) { static int on = -1; if (on < 0) on = getenv("AG_SHOT_STEPS") != NULL; if (on) InterlockedExchange(&g_step_shot, step + 1); }
 int nvn_front_take_step_shot(void) { return g_step_shot ? (int)InterlockedExchange(&g_step_shot, 0) : 0; }
-void nvn_front_batch_begin(void) { g_serial++; }
+void nvn_front_batch_begin(void) { g_serial++; g_batch_serial++; }
 void nvn_front_barrier_texmem(void) { g_serial++; }
 int nvn_front_tex_layers(const Tex *t) { return tex_layers(&t->b); }
 int nvn_front_tex_levels(const Tex *t) {
@@ -5963,21 +6109,35 @@ int nvn_front_tex_changed(Tex *t, uint32_t gen) {
     g_st.tex_uploads++;
     return 1;
 }
-/* #54: the BC7 pack (tex_pack.c): bc7_textures in graphics.ini, on by default (AG_BC7_TEXTURES=0 or 1 wins), when
- * `agbuild textures` has made one. */
+/* #54: the texture pack (tex_pack.c): AG_TEX_PACK_DIR names its folder, else ../cache/bc7 while bc7_textures in graphics.ini
+ * is on (the default; AG_BC7_TEXTURES=0 or 1 wins), when `agbuild textures` has made one. A pack's textures are BC7, or BC1,
+ * BC3 or RGBA8 where a game has them that way in another release of it (TexPackEntry.out_fmt, Moon River #134). */
+static int g_live_bc7;
+void nvn_front_tex_set_live_bc7(int on) { g_live_bc7 = on != 0; }
 static int pack_on(void) {
     static volatile LONG on = -1;
     if (on < 0) {
         static SRWLOCK lock;
         AcquireSRWLockExclusive(&lock);
         if (on < 0) {
-            int want = getenv("AG_BC7_TEXTURES") ? atoi(getenv("AG_BC7_TEXTURES")) != 0 : gfx_options()->bc7_textures, n = want ? tex_pack_open("../cache/bc7") : 0;
-            if (want) printf(n ? "nvn_vk_tex: bc7_textures: %d converted textures in ../cache/bc7\n" : "nvn_vk_tex: bc7_textures is on, but there is no pack in ../cache/bc7 (%d): textures are decoded as without it\n", n);
+            const char *dir = getenv("AG_TEX_PACK_DIR");
+            int own = dir && *dir, want = own ? 1 : getenv("AG_BC7_TEXTURES") ? atoi(getenv("AG_BC7_TEXTURES")) != 0 : gfx_options()->bc7_textures;
+            if (!own) dir = "../cache/bc7";
+            int n = want ? tex_pack_open(dir) : 0;
+            if (want) printf(n ? "nvn_vk_tex: bc7_textures: %d converted textures in %s\n" : "nvn_vk_tex: bc7_textures is on (%d), but there is no pack in %s: textures are decoded as without it\n", n, dir);
             on = n > 0;
         }
         ReleaseSRWLockExclusive(&lock);
     }
     return on;
+}
+int nvn_front_tex_pack_on(void) { return pack_on(); }
+static int pack_entry_kind(const TexPackEntry *e) {
+    if (!e) return 0;
+    if (e->out_fmt == 0x42) return 4;              /* BC1 (8 B/block) */
+    if (e->out_fmt == 0x44) return 5;              /* BC3 (16 B/block) */
+    if (e->out_fmt == 0x25) return 6;              /* RGBA8 (4 B/pixel) */
+    return 3;                                      /* BC7 (16 B/block, out_fmt == 0 / 0x4D) */
 }
 static LONG64 g_pack_hit, g_pack_miss, g_pack_ns, g_pack_redo, g_pack_lowq;
 static double g_pack_worst = 99;
@@ -5987,19 +6147,19 @@ static const TexPackEntry *pack_find(const Tex *t, const uint8_t *src) {
     return tex_pack_find(tex_pack_hash(src, t->data_size), t->data_size, b->format, b->width, b->height, nvn_front_tex_levels(t), nvn_front_tex_layers(t));
 }
 
-/* #45, #54: ASTC textures decoded to BC3 ahead of their first draw, on threads of their own. At the draw a decode stops the
+/* #45, #54: ASTC textures decoded to BC7 or BC3 ahead of their first draw, on threads of their own. At the draw a decode stops the
  * frame: 5.5 s of the render thread in 100 s of the chapter 3 ride, 629 textures in one frame, though 94 % of them were known
  * 30 frames before. A job copies the texture's bytes first and keeps the copy: nvn_front_tex_read uses the result only if the
  * memory still equals it, so what the game writes later is never missed. Whichever of worker and render thread lets go of a
- * job second frees it (owner). With the BC7 pack a job finds the texture there instead (bc7 = 1: out holds BC7 blocks).
+ * job second frees it (owner). With a pack a job finds the texture there instead (kind: what `out` holds, nvn_front_tex_read's decode).
  * AG_TEXPREP_THREADS=<n> (default: half of the CPU's threads, 3 to 8; 0 = at the draw, as before). [lm3] It was 3 everywhere:
  * loading a save on 16 threads left 51 textures to be decoded at their draw (699 made or read at their use in play frames,
  * a 182 ms frame), with 8: none (38, 59 ms). AG_TEXPREP_CHECK=1 (test) decodes again at the draw and
  * compares; AG_TEXPACK_CHECK=1 (test) compares the pack's texels with the decode and prints the worst level. */
-typedef struct TexPrep { struct TexPrep *next; Tex *t; const uint8_t *src; size_t size, bytes; uint8_t *snap, *out; volatile LONG owner; int ok, kind; } TexPrep;
+typedef struct TexPrep { struct TexPrep *next; Tex *t; const uint8_t *src; size_t size, bytes; uint8_t *snap, *out; volatile LONG owner; int ok, kind, pack_only; } TexPrep;
 static TexPrep *g_tp_head, *g_tp_tail;
 static CRITICAL_SECTION g_tp_lock;
-static HANDLE g_tp_go;
+static CONDITION_VARIABLE g_tp_cv;
 static int g_tp_n = -1;
 static volatile LONG64 g_tp_held;                  /* bytes in finished jobs: a texture made at its use later than this is decoded there */
 static volatile LONG64 g_pack_miss_rgba;           /* #215: cumulative RGBA8 bytes kept lossless for pack-miss (mod) ASTC textures */
@@ -6016,12 +6176,14 @@ static void tp_free(TexPrep *j) { if (j->ok) InterlockedAdd64(&g_tp_held, -(LONG
 static void tp_decode(TexPrep *j) {
     Tex *t = j->t;
     TexLayout L;
-    size_t total_bc = 0, total_rgba = 0, max_lin = 0, tmp_n = 0;
+    size_t total_bc = 0, total_bc1 = 0, total_rgba = 0, max_lin = 0, tmp_n = 0;
     tex_lay(&t->b, &L);
     int levels = nvn_front_tex_levels(t);
     for (int l = 0; l < levels && l < L.levels; l++) {
         size_t lin = L.lvl_linear_size[l], rgba = (size_t)L.lvl_w[l] * L.lvl_h[l] * 4;
-        total_bc += (size_t)L.layers * ((L.lvl_w[l] + 3) / 4) * ((L.lvl_h[l] + 3) / 4) * 16;
+        size_t blks = (size_t)L.layers * ((L.lvl_w[l] + 3) / 4) * ((L.lvl_h[l] + 3) / 4);
+        total_bc += blks * 16;
+        total_bc1 += blks * 8;
         total_rgba += (size_t)L.layers * rgba;
         if (lin > max_lin) max_lin = lin;
         if (lin + rgba > tmp_n) tmp_n = lin + rgba;
@@ -6029,19 +6191,22 @@ static void tp_decode(TexPrep *j) {
     j->snap = malloc(j->size);
     if (!j->snap) return;
     memcpy(j->snap, j->src, j->size);
-    int use_rgba = 0;
+    int use_rgba = 0, use_bc7 = g_live_bc7;
     if (pack_on()) {
         const TexPackEntry *e = pack_find(t, j->snap);
-        if (e && e->raw == total_bc) {
-            j->out = malloc(total_bc);
+        int pk = pack_entry_kind(e);
+        size_t need_raw = pk == 4 ? total_bc1 : pk == 6 ? total_rgba : total_bc;
+        if (e && (!j->pack_only || pk >= 4) && e->raw == need_raw) {
+            j->out = malloc(need_raw);
             if (j->out && tex_pack_read(e, j->out)) {
                 InterlockedIncrement64(&g_pack_hit);
-                j->bytes = total_bc; j->kind = 3; j->ok = 1;
-                InterlockedAdd64(&g_tp_held, (LONG64)(total_bc + j->size));
+                j->bytes = need_raw; j->kind = pk; j->ok = 1;
+                InterlockedAdd64(&g_tp_held, (LONG64)(need_raw + j->size));
                 return;
             }
             free(j->out); j->out = NULL;
         }
+        if (j->pack_only) return;                  /* ASTC-capable GPU: pack miss keeps native ASTC, no CPU decode */
         InterlockedIncrement64(&g_pack_miss);
         use_rgba = g_pack_miss_rgba + (LONG64)total_rgba <= PACK_MISS_RGBA_MAX;
     }
@@ -6058,31 +6223,29 @@ static void tp_decode(TexPrep *j) {
                 o += (size_t)L.lvl_w[l] * L.lvl_h[l] * 4;
             } else {
                 tex_decode_rgba8(t->b.format, tmp, L.lvl_w[l], L.lvl_h[l], tmp + L.lvl_linear_size[l]);
-                tex_encode_bc3(tmp + L.lvl_linear_size[l], L.lvl_w[l], L.lvl_h[l], o);
+                if (use_bc7) tex_encode_bc7(tmp + L.lvl_linear_size[l], L.lvl_w[l], L.lvl_h[l], o);
+                else tex_encode_bc3(tmp + L.lvl_linear_size[l], L.lvl_w[l], L.lvl_h[l], o);
                 o += (size_t)((L.lvl_w[l] + 3) / 4) * ((L.lvl_h[l] + 3) / 4) * 16;
             }
         }
     free(tmp);
-    j->bytes = out_total; j->kind = use_rgba ? 1 : 2; j->ok = 1;
+    j->bytes = out_total; j->kind = use_rgba ? 1 : use_bc7 ? 3 : 2; j->ok = 1;
     InterlockedAdd64(&g_tp_held, (LONG64)(out_total + j->size));
 }
 static DWORD WINAPI tp_worker(LPVOID a) {
     (void)a;
     for (;;) {
-        WaitForSingleObject(g_tp_go, INFINITE);
-        for (;;) {
-            EnterCriticalSection(&g_tp_lock);
-            TexPrep *j = g_tp_head;
-            if (j && !(g_tp_head = j->next)) g_tp_tail = NULL;
-            LeaveCriticalSection(&g_tp_lock);
-            if (!j) break;
-            if (!j->owner) { LONG64 t0 = pf_now(); tp_decode(j); InterlockedAdd64(&g_pack_ns, pf_now() - t0); }
-            if (InterlockedExchange(&j->owner, 1)) tp_free(j);
-        }
+        EnterCriticalSection(&g_tp_lock);
+        while (!g_tp_head) SleepConditionVariableCS(&g_tp_cv, &g_tp_lock, INFINITE);
+        TexPrep *j = g_tp_head;
+        if (!(g_tp_head = j->next)) g_tp_tail = NULL;
+        LeaveCriticalSection(&g_tp_lock);
+        if (!j->owner) { LONG64 t0 = pf_now(); tp_decode(j); InterlockedAdd64(&g_pack_ns, pf_now() - t0); }
+        if (InterlockedExchange(&j->owner, 1)) tp_free(j);
     }
     return 0;
 }
-int nvn_front_tex_prep(Tex *t, size_t *bytes) {
+int nvn_front_tex_prep(Tex *t, size_t *bytes, int pack_only) {
     TexPrep *j = t->prep;
     if (j) {
         if (!j->owner) return 0;
@@ -6096,7 +6259,7 @@ int nvn_front_tex_prep(Tex *t, size_t *bytes) {
         int half = (int)si.dwNumberOfProcessors / 2;
         g_tp_n = e ? atoi(e) : half < 3 ? 3 : half > 8 ? 8 : half;
         if (getenv("AG_ASTC_DUMP") || getenv("AG_ASTC_LOG") || getenv("AG_TEX_RAWDUMP") || g_tp_n < 0) g_tp_n = 0;
-        if (g_tp_n) { InitializeCriticalSection(&g_tp_lock); g_tp_go = CreateEventA(NULL, FALSE, FALSE, NULL); }
+        if (g_tp_n) { InitializeCriticalSection(&g_tp_lock); InitializeConditionVariable(&g_tp_cv); }
         for (int k = 0; k < g_tp_n; k++) { HANDLE h = CreateThread(NULL, 0, tp_worker, NULL, 0, NULL); SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(h); }
     }
     const uint8_t *src = t->b.packaged ? P(t->b.packaged) : t->mem;
@@ -6104,35 +6267,45 @@ int nvn_front_tex_prep(Tex *t, size_t *bytes) {
     if (g_tp_held > TP_HELD_MAX) return 0;
     j = calloc(1, sizeof *j);
     if (!j) return -1;
-    j->t = t; j->src = src; j->size = t->data_size;
+    j->t = t; j->src = src; j->size = t->data_size; j->pack_only = pack_only != 0;
     t->prep = j;
     EnterCriticalSection(&g_tp_lock);
     if (g_tp_tail) g_tp_tail->next = j; else g_tp_head = j;
     g_tp_tail = j;
     LeaveCriticalSection(&g_tp_lock);
-    SetEvent(g_tp_go);
-    for (int k = 1; k < g_tp_n && g_tp_head; k++) SetEvent(g_tp_go);
+    WakeConditionVariable(&g_tp_cv);
     return 0;
 }
-/* A new ASTC image while the BC7 pack is on: 3 = BC7 from the pack; 1 = lossless RGBA8 (a pack miss, e.g. a mod texture,
- * kept out of lossy BC3 while within PACK_MISS_RGBA_MAX); 0 = BC3 (pack off, or over the RGBA8 cap). What a finished job
- * found holds; a read at the use then finds the same bytes, or (for BC7 rewritten by the game) tex_encode_bc7 makes blocks. */
+/* A new ASTC image on a GPU without ASTC: 4/5/6/3 = BC1/BC3/RGBA8/BC7 from the pack; 1 = lossless RGBA8 (a pack miss,
+ * e.g. a mod texture, while within PACK_MISS_RGBA_MAX); 3 = BC7 blocks made here; 0 = BC3 made here. */
 int nvn_front_tex_bc7(Tex *t) {
-    if (!pack_on()) return 0;
+    if (!pack_on()) return g_live_bc7 ? 3 : 0;
     TexPrep *j = t->prep;
     if (j && j->owner && j->ok) {
-        if (j->kind == 3) return 3;
+        if (j->kind >= 3) return j->kind;
         if (j->kind == 1) { InterlockedAdd64(&g_pack_miss_rgba, (LONG64)j->bytes); return 1; }
-        return 0;
+        return g_live_bc7 ? 3 : 0;
     }
     const uint8_t *src = t->b.packaged ? P(t->b.packaged) : t->mem;
-    if (!src || !t->data_size || (!t->b.packaged && t->limit && src + t->data_size > t->limit)) return 0;
-    if (pack_find(t, src) != NULL) return 3;
+    if (!src || !t->data_size || (!t->b.packaged && t->limit && src + t->data_size > t->limit)) return g_live_bc7 ? 3 : 0;
+    const TexPackEntry *e = pack_find(t, src);
+    if (e) return pack_entry_kind(e);
     TexLayout L;
     tex_lay(&t->b, &L);
     size_t rgba = tex_rgba_bytes(t, &L, nvn_front_tex_levels(t));
     if (g_pack_miss_rgba + (LONG64)rgba <= PACK_MISS_RGBA_MAX) { InterlockedAdd64(&g_pack_miss_rgba, (LONG64)rgba); return 1; }
-    return 0;
+    return g_live_bc7 ? 3 : 0;
+}
+/* A GPU with ASTC: 4/5/6 = the pack holds this texture as BC1/BC3/RGBA8 (another release's texels); 0 = its own ASTC. */
+int nvn_front_tex_pack_override(Tex *t) {
+    if (!pack_on()) return 0;
+    TexPrep *j = t->prep;
+    if (j && j->owner) return (j->ok && j->kind >= 4) ? j->kind : 0;
+    const uint8_t *src = t->b.packaged ? P(t->b.packaged) : t->mem;
+    if (!src || !t->data_size || (!t->b.packaged && t->limit && src + t->data_size > t->limit)) return 0;
+    const TexPackEntry *e = pack_find(t, src);
+    int k = pack_entry_kind(e);
+    return k >= 4 ? k : 0;
 }
 void nvn_front_tex_prep_drop(Tex *t) {
     TexPrep *j = t->prep;
@@ -6152,7 +6325,7 @@ static TexPrep *tp_take(Tex *t, const uint8_t *src) {
     return NULL;
 }
 void nvn_front_tex_prep_report(void) {
-    if (pack_on()) printf("nvn_vk_tex: bc7_textures: %lld textures from the pack, %lld not in it, %lld read again after the game changed them\n", (long long)g_pack_hit, (long long)g_pack_miss, (long long)g_pack_redo);
+    if (pack_on()) printf("nvn_vk_tex: texture pack: %lld textures from the pack, %lld not in it, %lld read again after the game changed them\n", (long long)g_pack_hit, (long long)g_pack_miss, (long long)g_pack_redo);
     if (getenv("AG_TEXPACK_CHECK")) printf("nvn_vk_tex: TEST: pack against decode: worst level %.1f dB, %lld levels under 30 dB\n", g_pack_worst, (long long)g_pack_lowq);
     if (g_tp_n > 0) { LARGE_INTEGER q; QueryPerformanceFrequency(&q); printf("nvn_vk_tex: workers %.1f ms in all\n", (double)g_pack_ns * 1000.0 / (double)q.QuadPart); }
     if (g_tp_n > 0) printf("nvn_vk_tex: decoded ahead by %d threads: %lld used, %lld stale (the memory changed), %lld not finished at their use\n", g_tp_n, (long long)g_tp_hit, (long long)g_tp_stale, (long long)g_tp_late);
@@ -6186,30 +6359,32 @@ int nvn_front_tex_read(Tex *t, int decode, nvn_front_put_fn *put) {
         if (redo < 0) redo = getenv("AG_TEXPACK_REDO") != NULL;
         if (redo && decode == 3 && (tex_pack_hash(src, t->data_size) >> 7 & 1)) { if (pj) { tp_free(pj); pj = NULL; } pb = NULL; g_pack_redo++; goto encode; }
     }
-    if (decode == 3 && !pb && !patch_prompt) {        /* stored as BC7 and not read ahead: from the pack, if it has these bytes */
+    if (decode >= 3 && !pb && !patch_prompt && pack_on()) {      /* stored as the pack has it and not read ahead: from the pack, if it has these bytes */
         const TexPackEntry *e = t->data_size ? pack_find(t, src) : NULL;
-        if (e && (pack = malloc(e->raw)) && tex_pack_read(e, pack)) { pb = pack; InterlockedIncrement64(&g_pack_hit); }
+        if (e && pack_entry_kind(e) == decode && (pack = malloc(e->raw)) && tex_pack_read(e, pack)) { pb = pack; InterlockedIncrement64(&g_pack_hit); }
         else { free(pack); pack = NULL; g_pack_redo++; }
     }
 encode:
     for (int layer = 0; layer < L.layers; layer++) {
         for (int l = 0; l < levels && l < L.levels; l++) {
             const uint8_t *p = tex_level_ptr(&L, src, l, layer);
-            size_t lin = L.lvl_linear_size[l], rgba = (size_t)L.lvl_w[l] * L.lvl_h[l] * 4, bc3 = (size_t)((L.lvl_w[l] + 3) / 4) * ((L.lvl_h[l] + 3) / 4) * 16,
+            size_t lin = L.lvl_linear_size[l], rgba = (size_t)L.lvl_w[l] * L.lvl_h[l] * 4,
+                   blks = (size_t)((L.lvl_w[l] + 3) / 4) * ((L.lvl_h[l] + 3) / 4),
+                   bc3 = blks * 16, bc1 = blks * 8,
                    need = lin + (decode ? rgba : 0) + (decode >= 2 ? bc3 : 0) + (decode == 3 ? rgba : 0);
             if (pb) {
                 static int chk = -1, pchk = -1;
                 if (chk < 0) { chk = getenv("AG_TEXPREP_CHECK") != NULL; pchk = getenv("AG_TEXPACK_CHECK") != NULL; }
-                if (chk && (decode == 1 || decode == 2)) {      /* TEST ONLY */
+                if (chk && (decode == 1 || decode == 2 || decode == 3)) {      /* TEST ONLY */
                     if (need > tmp_cap) { tmp_cap = need * 2; tmp = realloc(tmp, tmp_cap); }
                     tex_deswizzle_level(&L, l, p, tmp);
-                    decode_par(b->format, tmp, L.lvl_w[l], L.lvl_h[l], tmp + lin, decode == 2 ? tmp + lin + rgba : NULL);
+                    decode_par(b->format, tmp, L.lvl_w[l], L.lvl_h[l], tmp + lin, decode >= 2 ? tmp + lin + rgba : NULL, decode);
                     if (memcmp(decode == 1 ? tmp + lin : tmp + lin + rgba, pb, decode == 1 ? rgba : bc3)) g_tp_diff++;
                 }
                 if (pchk && decode == 3) {     /* TEST ONLY: the pack's level against the ASTC decode, RGBA */
                     if (need > tmp_cap) { tmp_cap = need * 2; tmp = realloc(tmp, tmp_cap); }
                     tex_deswizzle_level(&L, l, p, tmp);
-                    decode_par(b->format, tmp, L.lvl_w[l], L.lvl_h[l], tmp + lin, NULL);
+                    decode_par(b->format, tmp, L.lvl_w[l], L.lvl_h[l], tmp + lin, NULL, 0);
                     tex_decode_rgba8(0x4D, pb, L.lvl_w[l], L.lvl_h[l], tmp + lin + rgba);
                     double se = 0;
                     for (size_t i = 0; i < rgba; i++) { double d = (double)tmp[lin + i] - tmp[lin + rgba + i]; se += d * d; }
@@ -6217,8 +6392,8 @@ encode:
                     if (db < g_pack_worst) g_pack_worst = db;
                     if (db < 30) { g_pack_lowq++; printf("nvn_vk_tex: TEST: format 0x%x %dx%d level %d: %.1f dB against the decode\n", b->format, L.lvl_w[l], L.lvl_h[l], l, db); }
                 }
-                size_t out_n = decode == 1 ? rgba : bc3;
-                put(t, l, layer, L.lvl_w[l], L.lvl_h[l], 1, pb, out_n, decode == 1, 0);
+                size_t out_n = (decode == 1 || decode == 6) ? rgba : decode == 4 ? bc1 : bc3;
+                put(t, l, layer, L.lvl_w[l], L.lvl_h[l], 1, pb, out_n, (decode == 1 || decode == 6), 0);
                 pb += out_n;
                 g_st.tex_bytes += (LONG64)lin;
                 continue;
@@ -6240,17 +6415,19 @@ encode:
             tex_deswizzle_level(&L, l, p, tmp);
             if (decode) {
                 unsigned bad0 = tex_astc_bad_blocks;
-                int do_patch = patch_prompt && l == 0 && layer == 0;
-                decode_par(b->format, tmp, L.lvl_w[l], L.lvl_h[l], tmp + lin, (decode == 2 && !do_patch) ? tmp + lin + rgba : NULL);      /* 3: tex_encode_bc7 below */
-                if (do_patch) prompts_patch(t->prompt_atlas, tmp + lin, L.lvl_w[0], L.lvl_h[0], b->format);
+                int do_patch = patch_prompt && l == 0 && layer == 0, enc = decode == 3 ? 3 : decode == 2 || decode == 4 || decode == 5 ? 2 : 0;
+                uint8_t *bo = tmp + lin + rgba;
+                decode_par(b->format, tmp, L.lvl_w[l], L.lvl_h[l], tmp + lin, enc && !do_patch ? bo : NULL, enc);
+                if (do_patch) {
+                    prompts_patch(t->prompt_atlas, tmp + lin, L.lvl_w[0], L.lvl_h[0], b->format);
+                    if (enc == 3) tex_encode_bc7(tmp + lin, L.lvl_w[l], L.lvl_h[l], bo); else if (enc) tex_encode_bc3(tmp + lin, L.lvl_w[l], L.lvl_h[l], bo);
+                }
                 if (tex_astc_bad_blocks != bad0 && getenv("AG_ASTC_LOG"))      /* TEST ONLY: which texture and level the rejected blocks came from */
                     printf("tex_decode: TEST: %u rejected in format 0x%x %dx%d level %d of %d layer %d, layout %02x %02x %02x %02x %02x %02x %02x %02x, flags 0x%x\n", tex_astc_bad_blocks - bad0, b->format, b->width, b->height, l, L.levels, layer,
                            b->layout[0], b->layout[1], b->layout[2], b->layout[3], b->layout[4], b->layout[5], b->layout[6], b->layout[7], (unsigned)b->flags);
-                if (decode == 3) { tex_encode_bc7(tmp + lin, L.lvl_w[l], L.lvl_h[l], tmp + lin + rgba); put(t, l, layer, L.lvl_w[l], L.lvl_h[l], 1, tmp + lin + rgba, bc3, 0, 0); }      /* #54 */
-                else if (decode == 2) {
-                    if (do_patch) tex_encode_bc3(tmp + lin, L.lvl_w[l], L.lvl_h[l], tmp + lin + rgba);
-                    put(t, l, layer, L.lvl_w[l], L.lvl_h[l], 1, tmp + lin + rgba, bc3, 0, 0);      /* [issue 22] BC3 blocks */
-                } else put(t, l, layer, L.lvl_w[l], L.lvl_h[l], 1, tmp + lin, rgba, 1, 0);
+                if (decode == 4) for (size_t k = 0; k < blks; k++) memmove(bo + k * 8, bo + k * 16 + 8, 8);      /* BC1: the colour half of the BC3 blocks */
+                if (enc) put(t, l, layer, L.lvl_w[l], L.lvl_h[l], 1, bo, decode == 4 ? bc1 : bc3, 0, 0);      /* BC7 / BC3 blocks */
+                else put(t, l, layer, L.lvl_w[l], L.lvl_h[l], 1, tmp + lin, rgba, 1, 0);
             } else {
                 if (patch_prompt && l == 0 && layer == 0) prompts_patch(t->prompt_atlas, tmp, L.lvl_w[0], L.lvl_h[0], b->format);
                 put(t, l, layer, L.lvl_w[l], L.lvl_h[l], L.lvl_d[l], tmp, lin, 0, 0);
@@ -6328,21 +6505,24 @@ void nvn_front_ccmp_landed(void) {
 }
 long long nvn_front_frame_end(long long draws, long long skipped, long long clears) {
     LONG64 frame = g_st.frames + 1;
+    int printed = 0;
     pf_frame_mark(frame);
     g_joblog_cur = frame;
     g_st.frames = frame;
-    if (frame <= 3 || frame % 600 == 0 || draws != 0 && g_logn < 40 && (g_logn++, 1))
+    if (frame <= 3 || frame % 600 == 0 || draws != 0 && g_logn < 40 && (g_logn++, 1)) {
         printf("nvn_vk: frame %lld: %lld draws (%lld skipped), %lld clears | totals: %lld lists, %lld textures, %lld uploads (%lld MB)\n", (long long)frame, draws, skipped, clears,
                (long long)g_st.lists, (long long)g_st.tex_created, (long long)g_st.tex_uploads, (long long)(g_st.tex_bytes >> 20));
+        printed = 1;
+    }
     {   static ULONGLONG t0;
         static LONG64 d0;
         if (frame % 300 == 0) {
             ULONGLONG now = GetTickCount64();
-            if (t0 && now > t0) printf("nvn_vk: frames %lld..%lld: %.1f fps, %lld draws per frame\n", (long long)frame - 300, (long long)frame, 300000.0 / (double)(now - t0), (long long)(g_st.draws - d0) / 300);
+            if (t0 && now > t0) { printf("nvn_vk: frames %lld..%lld: %.1f fps, %lld draws per frame\n", (long long)frame - 300, (long long)frame, 300000.0 / (double)(now - t0), (long long)(g_st.draws - d0) / 300); printed = 1; }
             t0 = now; d0 = g_st.draws;
         }
     }
-    fflush(stdout);
+    if (printed) fflush(stdout);
     g_prev_frame_draws = draws;
     input_frame_draws((int)draws);
     list_collect();
@@ -6435,6 +6615,17 @@ void nvn_gl_memory_written(uint64_t addr, uint64_t size) {
         if (want != marked && InterlockedIncrement64(&g_check_bad) <= 10)
             printf("nvn_gl: TEXSPAN CHECK: flush %llx+%llx marked %d textures, the walk finds %d\n", (unsigned long long)addr, (unsigned long long)size, marked, want);
     }
+}
+int nvn_vk_cb_invalidate_needed(uint64_t addr, uint64_t size);      /* nvn_vk_draw.c */
+void nvn_vk_cb_rb_drop(uint64_t addr, uint64_t size);               /* nvn_vk_draw.c */
+void nvn_gl_memory_invalidate(uint64_t addr, uint64_t size) {
+    if (!size || !g_rb || strcmp(g_rb->name, "vk") != 0 || !g_rb->invalidate_range) return;
+    if (!nvn_vk_cb_invalidate_needed(addr, size)) return;
+    InvalJob j = { addr, size };
+    gl_run(g_rb->invalidate_range, &j);
+}
+void nvn_gl_memory_drop(uint64_t addr, uint64_t size) {
+    if (size && g_rb && !strcmp(g_rb->name, "vk")) nvn_vk_cb_rb_drop(addr, size);
 }
 
 /* [witchtime] NVN 55 entry points that B2's NVN 3.6.0 did not have. Each one logs its first calls (nvn55: ...).
@@ -6611,8 +6802,7 @@ static const struct { const char *name; ImportFn fn; } k_nvn[] = {
     {"nvnCommandBufferSetShaderScratchMemory", n_nop}, {"nvnSetExternalDebuggerEnabledNVX", n_nop}, {"nvnDeviceSetIntermediateShaderCache", n_nop}, {"nvnDeviceWalkDebugDatabase", n_nop},
     {"nvnCommandBufferSetTiledCacheAction", n_nop}, {"nvnCommandBufferSetTiledCacheTileSize", n_nop}, {"nvnCommandBufferSaveZCullData", n_nop},
     {"nvnCommandBufferRestoreZCullData", n_nop}, {"nvnCommandBufferSetStencilCullCriteria", n_nop}, {"nvnCommandBufferResolveDepthBuffer", n_nop},
-    {"nvnCommandBufferSetColorReductionEnable", n_nop}, {"nvnCommandBufferSetColorReductionThresholds", n_nop}, {"nvnBufferInvalidateMappedRange", n_nop},
-    {"nvnMemoryPoolInvalidateMappedRange", n_nop}, {"nvnDeviceRegisterFastClearColor", n_true}, {"nvnDeviceRegisterFastClearColori", n_true},
+    {"nvnCommandBufferSetColorReductionEnable", n_nop}, {"nvnCommandBufferSetColorReductionThresholds", n_nop}, {"nvnDeviceRegisterFastClearColor", n_true}, {"nvnDeviceRegisterFastClearColori", n_true},
     {"nvnDeviceRegisterFastClearColorui", n_true}, {"nvnDeviceRegisterFastClearDepth", n_true}, {"nvnTextureBuilderGetZCullStorageSize", n_zero},
     {"nvnTextureGetZCullStorageSize", n_zero},
     /* [witchtime] NVN 55 (see above) */

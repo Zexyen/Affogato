@@ -366,7 +366,9 @@ static int hud_up_init(void) {
     ci[0].stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci[0].stage.module = m_up; ci[0].stage.pName = "main"; ci[0].layout = g_hudup.pl;
     ci[1] = ci[0]; ci[1].stage.module = m_mip;
     VkPipeline pipes[2] = {NULL, NULL};
+    LONG64 t_mk = tk();
     VkResult r = vkCreateComputePipelines(V.device, g_pcache, 2, ci, NULL, pipes);
+    pc_dirty_time(t_mk);                           /* compiled, not found: the cache file is older than the cache */
     vkDestroyShaderModule(V.device, m_up, NULL);
     vkDestroyShaderModule(V.device, m_mip, NULL);
     if (r != VK_SUCCESS) return 0;
@@ -452,6 +454,7 @@ static int hud_up_dispatch(VkPipeline pipe, VkImageView src_view, VkImageView ds
         vkCmdBindDescriptorSets(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_hudup.pl, 0, 1, &ds, 0, NULL);
     }
     vkCmdPushConstants(R.cmd, g_hudup.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof *pc, pc);
+    g_dsh_pc_ok = 0;                               /* [Witch Time #450] the draws' push constants share these bytes: the next draw sends its own again */
     vkCmdDispatch(R.cmd, (pc->dst_w + 7u) / 8u, (pc->dst_h + 7u) / 8u, 1u);
     return 1;
 }

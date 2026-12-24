@@ -4,13 +4,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <vector>
 #ifndef _WIN32
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+extern char** environ;   // macOS declares it in no header
 #endif
 
 namespace {
@@ -19,6 +22,19 @@ namespace {
 std::string program_dir(int program) { return program ? "/program" + std::to_string(program) : ""; }
 std::string main_elf(const Paths& paths, int program = 0) { return paths.repo + "/targets" + program_dir(program) + "/exefs/main.elf"; }
 std::string program_build(const Paths& paths, int program) { return paths.build + program_dir(program); }
+std::string game_log(const Paths& paths) { return paths.logs + "/affogato-game.log"; }
+
+// the last runs' logs stay beside the new one: affogato-game.1.log is the run before, up to .4
+void keep_old_logs(const std::string& log)
+{
+	namespace fs = std::filesystem;
+	const std::string stem = log.substr(0, log.size() - 4);
+	std::error_code ec;
+	fs::remove(stem + ".4.log", ec);
+	for (int i = 3; i >= 1; i--)
+		fs::rename(stem + "." + std::to_string(i) + ".log", stem + "." + std::to_string(i + 1) + ".log", ec);
+	fs::rename(log, stem + ".1.log", ec);
+}
 
 // the save folder, where the runtime leaves the switch file (runtime/b3_imports.c switch_path; ..\userdata from build/run)
 std::string switch_file(const Paths& paths)
@@ -27,7 +43,7 @@ std::string switch_file(const Paths& paths)
 	if (e && e[0])
 		return e;
 	const char* u = std::getenv("AG_USERDATA");
-	return (u && u[0] ? std::string(u) : paths.build + "/userdata") + "/program_switch.bin";
+	return (u && u[0] ? std::string(u) : paths.userdata) + "/program_switch.bin";
 }
 
 #ifndef _WIN32
@@ -35,12 +51,18 @@ std::string g_self;
 volatile int32_t* g_display_close = nullptr;  // runtime/display.c (a LONG): the player closed the window
 bool g_relaunch = true;                       // the launcher starts again when the game ends (not with --play)
 int g_out = -1, g_err = -1;                   // the launcher's own stdout / stderr while the game writes to its log
+// The environment as it was before the game ran. The game hands its options on in variables of its own (RECOMPS_ASPECT,
+// RECOMPS_HUD_CENTRE, RECOMPS_UNCAP, AG_CUTSCENE_FPS ...: runtime/gfx_options.c), where a set variable wins over
+// graphics.ini: left in the launcher that starts again, the first run's settings would stick whatever the player changed.
+std::vector<std::string> g_env;
+std::vector<char*> g_envp;
 
-// The game's output goes to build/run/affogato-game.log, as on Windows: a launcher started from a desktop entry has no
-// terminal, and the log is what a bug report needs
+// The game's output goes to build/run/affogato-game.log (or the data folder's logs/), as on Windows: a launcher started
+// from a desktop entry has no terminal, and the log is what a bug report needs
 void log_to_file(const Paths& paths)
 {
-	std::string log = paths.run + "/affogato-game.log";
+	std::string log = game_log(paths);
+	keep_old_logs(log);
 	std::fprintf(stderr, "launcher: the game's output goes to %s\n", log.c_str());
 	std::fflush(nullptr);
 	int fd = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
@@ -66,8 +88,8 @@ void on_game_exit(int code)
 		dup2(g_err, 2);
 	std::string c = std::to_string(code);
 	if (to_program && !g_relaunch)             // started with --play: it plays the next program the same way
-		execl(g_self.c_str(), g_self.c_str(), "--play", "--returned", c.c_str(), (char*)nullptr);
-	execl(g_self.c_str(), g_self.c_str(), "--returned", c.c_str(), (char*)nullptr);
+		execle(g_self.c_str(), g_self.c_str(), "--play", "--returned", c.c_str(), (char*)nullptr, g_envp.data());
+	execle(g_self.c_str(), g_self.c_str(), "--returned", c.c_str(), (char*)nullptr, g_envp.data());
 }
 #endif
 
@@ -107,11 +129,16 @@ GameStart prepare_game(const Paths& paths, int program, bool after_switch)
 	const bool other = after_switch || (last && std::strcmp(last, std::to_string(program).c_str()) != 0);
 	set_env("AG_ROMFS", paths.repo + "/targets" + program_dir(program) + "/romfs", other);
 	set_env("AG_PROGRAM", std::to_string(program), true);
-	if (program || other)
+	if (program || other || !paths.data.empty())
 	{                                            // each program its own shaders: the container store is tied to its root_000.pkz
 		const std::string own = program ? "-program" + std::to_string(program) : "";
-		set_env("AG_VK_CACHE", paths.build + "/cache/vk" + own, true);
-		set_env("AG_VK_CONTAINERS", paths.build + "/cache/vk_containers2" + own, true);
+		set_env("AG_VK_CACHE", paths.cache + "/vk" + own, true);
+		set_env("AG_VK_CONTAINERS", paths.cache + "/vk_containers2" + own, true);
+	}
+	if (!paths.data.empty())
+	{                                            // the data folder (Paths::find): the saves and the OpenGL renderer's shaders there too
+		set_env("AG_USERDATA", paths.userdata, false);
+		set_env("AG_SHADER_CACHE", paths.cache + "/shaders", false);
 	}
 	// program N's exe is in build/programN, where the runtime's <exe>/../config would be build/config
 	const std::string config = paths.config + "/controllers.ini";
@@ -122,7 +149,8 @@ GameStart prepare_game(const Paths& paths, int program, bool after_switch)
 		unset_env("AG_CONFIG");                  // ours, from program N: program 0 finds config/ itself, and refreshes graphics.ini
 	set_env("AG_TITLE", APP_NAME, false);
 	set_env("AG_VK_MISSING", "warn", false);
-	// Linux runs the game in this process, under the launcher's name, which nnaudio.c's test-copy rule would leave silent
+	// Linux runs the game in this process, under the launcher's name, which nnaudio.c's test-copy rule would leave
+	// silent. This is the device's level; the player's volume (graphics.ini) scales the samples on top of it
 	set_env("AG_VOLUME", "100", false);
 	if (!change_dir(paths.run))
 	{
@@ -152,10 +180,11 @@ void run_in_process(GameStart&, const Paths&, SDL_Window*, bool) { std::abort();
 int run_child(const Paths& paths, SDL_Window* window, int program)
 {
 	SDL_HideWindow(window);
-	// its output goes to build/run/affogato-game.log: this program has no console to show it in
+	// its output goes to a file (game_log): this program has no console to show it in
 	ChildProcess game;
 	int code = -1;
-	if (game.start({program_build(paths, program) + "/" + GAME_EXE, main_elf(paths, program)}, paths.run, paths.run + "/affogato-game.log"))
+	keep_old_logs(game_log(paths));
+	if (game.start({program_build(paths, program) + "/" + GAME_EXE, main_elf(paths, program)}, paths.run, game_log(paths)))
 		while (!game.wait(&code, 50))
 			SDL_PumpEvents();
 	SDL_ShowWindow(window);
@@ -171,6 +200,13 @@ void run_in_process(GameStart& start, const Paths& paths, SDL_Window* window, bo
 	auto exit_hook = static_cast<void (**)(int)>(dlsym(start.host, "plat_exit_hook"));
 	g_display_close = static_cast<volatile int32_t*>(dlsym(start.host, "g_display_close"));
 	g_self = paths.self;
+	g_env.clear();
+	g_envp.clear();
+	for (char** e = environ; e && *e; e++)
+		g_env.emplace_back(*e);
+	for (std::string& e : g_env)
+		g_envp.push_back(e.data());
+	g_envp.push_back(nullptr);
 	*exit_hook = on_game_exit;
 	SDL_SetPointerProperty(SDL_GetGlobalProperties(), "affogato.window", window);
 	std::string exe = program_build(paths, start.program) + "/affogato-game", elf = main_elf(paths, start.program);

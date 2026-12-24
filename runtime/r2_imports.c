@@ -39,12 +39,13 @@ static SRWLOCK g_heap_lock = SRWLOCK_INIT;
 
 static uint64_t used_memory(void) { return IMAGE_SIZE + 0x100000ull; }   /* program image + main thread stack */
 
-/* [witchtime] RECOMPS_ASPECT wider than 16:9 (game_shim_eh.c h_gfx_setup): the render-target heap, 0x10400000, grows with the
- * width; the game is told it has as much more memory (it sizes its heap from this; the blocks it takes are fixed) */
+/* [witchtime] RECOMPS_ASPECT away from 16:9 (game_shim_eh.c): larger window and scene targets need a larger render-target heap. A
+ * game's hook grows it by aspect_mem (aspect_shape.h), and the game is told it has as much more memory (it sizes its other heap
+ * from this; the blocks it takes are fixed). 0x10400000 is Bayonetta 3's heap: a port puts its own game's size here. */
 static uint64_t aspect_extra(void) {
     const char *e = getenv("RECOMPS_ASPECT");
-    double a = e ? atof(e) : 0.0;
-    return a > 16.0 / 9.0 && a <= 8.0 ? ((uint64_t)(0x10400000 * (a * 9.0 / 16.0 - 1.0)) + 0x1fffff) & ~0x1fffffull : 0;
+    double a = e ? atof(e) : 0.0, k = !(a >= 0.25 && a <= 8.0) ? 1.0 : a > 16.0 / 9.0 ? a * 9.0 / 16.0 : 16.0 / 9.0 / a;
+    return k > 1.005 ? ((uint64_t)(0x10400000 * (k - 1.0)) + 0x1fffff) & ~0x1fffffull : 0;
 }
 
 static void os_QueryMemoryInfo(Ctx *c) {

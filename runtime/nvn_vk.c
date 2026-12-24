@@ -40,8 +40,12 @@
 #endif
 #include "nvn_front.h"
 #include "gfx_options.h"
+#include "nvn_reflex.h"                                   /* Reflex (AG_REFLEX=1): the sleep, the markers, the report */
+/* Reflex: set by vkd_device_info (nvn_vk_draw.c) when the device was created with VK_NV_low_latency2 */
+static int g_reflex_ext;
 #define P(a) ((void *)(uintptr_t)(a))                     /* guest addresses are host addresses (as in nvn_gl.c) */
 static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties *dext, uint32_t ndext);     /* nvn_vk_draw.c (included at the end) */
+static void nvn_fg_pair_report(FILE *out);               /* nvn_vk_draw.c: the generated -> real frame gap of frame generation (AG_L1) */
 static void vkd_init(void);
 static void vkd_shutdown(void);
 
@@ -125,6 +129,7 @@ static struct {
     VkSurfaceFormatKHR format;
     VkPresentModeKHR mode;
     VkExtent2D extent;
+    uint32_t win_w, win_h;                /* the client size the swapchain was made for; 0 = the surface fixes the extent */
     VkImage images[16];
     uint32_t image_count;
     VkCommandPool pool;
@@ -229,8 +234,17 @@ static void swapchain_destroy(void) {
     wait_last_submit();                                  /* also resets the fence for the next submit */
     vkDeviceWaitIdle(V.device);
     hdr_views(0);
+    nvn_reflex_swapchain_destroyed();
     vkDestroySwapchainKHR(V.device, V.swapchain, NULL);
     V.swapchain = NULL; V.image_count = 0;
+}
+/* [Hotel Luigi #181] Wayland leaves the extent to the program (currentExtent 0xffffffff) and never answers OUT_OF_DATE or
+ * SUBOPTIMAL when the window changes size, so the client size is compared here. Only for such surfaces: X11 and Windows say
+ * so themselves. */
+static int swapchain_resized(void) {
+    RECT rc;
+    if (!V.swapchain || !V.win_w || !GetClientRect(V.hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0) return 0;
+    return (uint32_t)rc.right != V.win_w || (uint32_t)rc.bottom != V.win_h;
 }
 /* Returns 0 when there is nothing to present to (a minimised window has a zero-sized surface). */
 static int g_sc_src;                                  /* [witchtime] the swapchain images can be read (TRANSFER_SRC): AG_PCMENU_SHOT */
@@ -239,7 +253,9 @@ static int swapchain_create(void) {
     VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.gpu, V.surface, &caps);
     if (r != VK_SUCCESS) vk_fatal("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", r);
     VkExtent2D ext = caps.currentExtent;
-    if (ext.width == 0xffffffffu) { RECT rc; GetClientRect(V.hwnd, &rc); ext.width = (uint32_t)rc.right; ext.height = (uint32_t)rc.bottom; }
+    RECT rc = {0, 0, 0, 0};
+    int free_ext = ext.width == 0xffffffffu, have_rc = free_ext && GetClientRect(V.hwnd, &rc) && rc.right > 0 && rc.bottom > 0;
+    if (free_ext) { ext.width = have_rc ? (uint32_t)rc.right : 0; ext.height = have_rc ? (uint32_t)rc.bottom : 0; }
     if (ext.width < caps.minImageExtent.width) ext.width = caps.minImageExtent.width;
     if (ext.height < caps.minImageExtent.height) ext.height = caps.minImageExtent.height;
     if (caps.maxImageExtent.width && ext.width > caps.maxImageExtent.width) ext.width = caps.maxImageExtent.width;
@@ -264,12 +280,17 @@ static int swapchain_create(void) {
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     ci.presentMode = V.mode;
     ci.clipped = VK_TRUE;
+    ci.pNext = nvn_reflex_swapchain_chain();             /* Reflex: latencyModeEnable, only with AG_REFLEX=1 */
     r = vkCreateSwapchainKHR(V.device, &ci, NULL, &V.swapchain);
     if (r != VK_SUCCESS) vk_fatal("vkCreateSwapchainKHR", r);
+    nvn_reflex_swapchain_created(V.swapchain, ext.width, ext.height);
     V.image_count = 16;
     r = vkGetSwapchainImagesKHR(V.device, V.swapchain, &V.image_count, V.images);
     if (r != VK_SUCCESS && r != VK_INCOMPLETE) vk_fatal("vkGetSwapchainImagesKHR", r);
+    if (V.extent.width && (V.extent.width != ext.width || V.extent.height != ext.height))
+        printf("nvn_vk: swapchain resized %ux%u -> %ux%u\n", (unsigned)V.extent.width, (unsigned)V.extent.height, (unsigned)ext.width, (unsigned)ext.height);
     V.extent = ext;
+    V.win_w = have_rc ? (uint32_t)rc.right : 0; V.win_h = have_rc ? (uint32_t)rc.bottom : 0;
     V.hdr = hdr;
     if (hdr) hdr_views(1);
     return 1;
@@ -493,6 +514,10 @@ int nvn_vk_init(void *hwnd) {
     r = vkCreateDevice(V.gpu, &di, NULL, &V.device);
     if (r != VK_SUCCESS) vk_fatal("vkCreateDevice", r);
     vkGetDeviceQueue(V.device, V.family, 0, &V.queue);
+    if (g_reflex_ext) {                                  /* Reflex: VK_NV_low_latency2's entry points and sleep semaphore */
+        void *(*gdpa)(void *, const char *) = (void *(*)(void *, const char *))(void *)GetProcAddress(V.loader, "vkGetDeviceProcAddr");
+        if (gdpa) nvn_reflex_device_created(V.device, gdpa);
+    }
 
     /* surface format: 8-bit BGRA / RGBA UNORM, sRGB colour space (the window texture's values are shown as they are, as the OpenGL blit does) */
     VkSurfaceFormatKHR fmts[256];                         /* [witchtime] Mesa on Wayland lists 81 (9 formats in 9 colour spaces): 64 cut the HDR ones off */
@@ -552,6 +577,7 @@ static void wait_last_submit(void) {
 static void present_colour(const float rgba[4]) {
     if (!V.alive) return;
     wait_last_submit();
+    if (swapchain_resized()) { swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }
     if (!V.swapchain && !swapchain_create()) { InterlockedIncrement64(&g_vk_skipped); return; }
     uint32_t index = 0;
     VkResult r = vkAcquireNextImageKHR(V.device, V.swapchain, 1000000000ull, V.acquired, NULL, &index);
@@ -620,12 +646,15 @@ void nvn_vk_shutdown(void) {
     if (!V.alive) return;
     V.alive = 0;
     vk_ok("vkDeviceWaitIdle", vkDeviceWaitIdle(V.device));
+    nvn_reflex_report(stdout);                           /* Reflex: the driver's timings, while the swapchain is alive */
     vkd_shutdown();
+    nvn_reflex_swapchain_destroyed();
     if (V.swapchain) vkDestroySwapchainKHR(V.device, V.swapchain, NULL);
     vkDestroyFence(V.device, V.fence, NULL);
     vkDestroySemaphore(V.device, V.acquired, NULL);
     vkDestroySemaphore(V.device, V.rendered, NULL);
     vkDestroyCommandPool(V.device, V.pool, NULL);
+    nvn_reflex_device_destroyed();
     vkDestroyDevice(V.device, NULL);
     vkDestroySurfaceKHR(V.instance, V.surface, NULL);
     if (V.messenger && vkDestroyDebugUtilsMessengerEXT) vkDestroyDebugUtilsMessengerEXT(V.instance, V.messenger, NULL);
@@ -639,6 +668,8 @@ void nvn_vk_shutdown(void) {
 void nvn_vk_report(FILE *out) {
     fprintf(out, "nvn_vk: %lld frames presented, %lld not presented (no surface area or a failed call), swapchain made again %lld times, %lld Vulkan call failures, %lld validation messages (%s), %lld calls of operations that are not implemented\n",
             (long long)g_vk_frames, (long long)g_vk_skipped, (long long)g_vk_recreated, (long long)g_vk_errors, (long long)g_vk_messages, V.validate ? "layer on" : "layer off", (long long)g_vk_missing_calls);
+    nvn_fg_pair_report(out);
+    nvn_reflex_report(out);
 }
 
 /* ---------------------------------------------------------------- M1 self-test (AG_VK_SELFTEST=<frames>)
@@ -683,8 +714,10 @@ int nvn_vk_hdr_on(void) { return V.hdr != 0; }             /* [witchtime] pcmenu
 #include "nvn_vk_draw.c"                                   /* everything that draws (session 2): not a build unit of its own */
 #include "nvn_vk_pcmenu.c"                                 /* [witchtime] the PC settings menu on the screen */
 #include "nvn_vk_fsr.c"                                    /* [witchtime] issue 118: FSR 3.1 as anti-aliasing */
+#include "nvn_vk_ao.c"                                     /* from Moon River #91: ambient occlusion, a compute pass on the opaque scene */
 #include "nvn_vk_rt.c"                                     /* [affogato] AG_RAY_TRACING=1: hardware ray tracing and path tracing (experimental) */
 #include "nvn_vk_dlss.c"                                   /* [witchtime] issue 190: DLSS / DLAA with the player's nvngx_dlss.dll */
 #include "nvn_vk_fsr4.c"                                   /* [witchtime] FSR 4 with the player's amd_fidelityfx_*_vk.dll */
+#include "nvn_vk_xess.c"                                   /* [witchtime] Intel XeSS Super Resolution with the player's libxess.dll */
 #include "nvn_vk_fg.c"                                     /* [witchtime] issue 119: frame generation with the player's DLLs */
 #include "nvn_vk_hudup.c"                                  /* [affogato] GPU neural/EASU HUD texture upscaler */

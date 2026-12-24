@@ -8,7 +8,11 @@ struct Paths {
 	std::string repo;          // the checkout: the launcher lives in <repo>/build
 	std::string build, ui, config, mods, run;
 	std::string self;          // this program
-	static Paths find(const char* argv0);
+	// --data <folder>, else AG_DATA, else RecompLauncher's RECOMPLAUNCHER_DATA: the player's settings (config), saves
+	// (userdata), logs and shader caches go there, and the built game stays in build/ and targets/. Without one:
+	// config/, build/userdata, build/run, build/cache
+	std::string data, userdata, logs, cache;
+	static Paths find(int argc, char** argv);
 };
 
 // One key of an ini file; set() keeps every other line, comments included, as the runtime's own writer does.
@@ -17,7 +21,8 @@ bool ini_set(const std::string& file, const std::string& section, const std::str
 
 // build/setup_state.json, as the build (agbuild setup) leaves it
 struct SetupState {
-	std::string dump;                  // the dump folder an earlier run used
+	std::string dump;                  // the dump an earlier run used: a folder, or a package (.nup, .xci, .nsp)
+	std::string update, keys;          // a package's update and prod.keys
 	std::string mods_dir;              // a mods folder given with --mods (else <repo>/mods)
 	std::vector<std::string> done;     // finished steps
 	bool has(const std::string& step) const;
@@ -29,6 +34,7 @@ struct ModEntry {
 	bool on = true;
 	bool code = true;                   // patches code (a change rebuilds); false: data files only, read at start
 	bool data = false;                  // also holds data files (romfs)
+	bool live = false;                  // its code is all switches the last build compiled in: on or off at the next start
 };
 // agbuild mods-tree: the mods the build would use. error: what went wrong, or empty.
 std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir, std::string& error);

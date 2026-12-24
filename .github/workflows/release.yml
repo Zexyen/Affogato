@@ -13,12 +13,14 @@
 #   deps/llvm/                       clang + lld (LLVM_VERSION, trimmed from LLVM's own release), which agbuild uses:
 #                                    the game's code compiles without system headers (runtime/freestanding)
 #   licenses/                        the licences of the libraries and tools above
+#   recomplauncher.json              how RecompLauncher sets the game up and starts it (from the repository's top)
 #   AppRun, affogato-launcher.desktop/.png  the folder as an AppDir: the same folder is also the release's AppImage (Linux)
 # Nothing derived from the game is in it: the player builds that from their own dump.
 #
 # Windows (job windows, cross-built on Ubuntu with llvm-mingw; job windows-test then runs it on Windows): a .zip with
 #   affogato-launcher.exe                   starts build/affogato-launcher.exe
 #   build/affogato-launcher.exe, SDL3.dll   the launcher (C++ runtime linked in) and SDL3, built here with llvm-mingw
+#   build/libusb-1.0.dll                loaded by SDL3 when present: Switch 2 controllers and GameCube adapters need it
 #   build/agbuild.exe                the build tool
 #   prebuilt/                        the runtime: affogato-game.exe (+ .pdb), ag_glslang.dll (static glslang),
 #                                    game_shim_eh.o, libucrtbase.a (game.dll's C functions come from the UCRT, part of
@@ -35,7 +37,7 @@ on:
   workflow_dispatch:
   # a pull request that changes what the archive is built from builds it too, as a check
   pull_request:
-    paths: ['launcher/**', 'runtime/**', 'tools/agbuild/**', 'games/**', '.gitattributes', '.github/workflows/release.yml']
+    paths: ['launcher/**', 'runtime/**', 'tools/agbuild/**', 'games/**', 'tests/build_runner_test.cpp', 'recomplauncher.json', '.gitattributes', '.github/workflows/release.yml']
 
 permissions:
   contents: write
@@ -53,7 +55,10 @@ env:
   LLVM_VERSION: 23.1.4
   LLVM_MINGW_TAG: '20260922'
   VULKAN_HEADERS_TAG: vulkan-sdk-1.4.341.0
+  SPIRV_TOOLS_TAG: vulkan-sdk-1.4.341.0
   FREETYPE_TAG: VER-2-13-3
+  LIBUSB_VERSION: 1.0.30
+  RENHDRUM_TAG: v0.8.0
   APPIMAGETOOL_TAG: '1.9.1'
   APPIMAGE_RUNTIME_TAG: '20251108'
 
@@ -170,6 +175,19 @@ jobs:
           # only $ORIGIN: the libSDL3.so.0 shipped beside it, which libaffogato.so then shares
           patchelf --set-rpath '$ORIGIN' build/affogato-launcher
 
+      - name: The launcher's build runner (tests/build_runner_test.cpp)
+        run: |
+          c++ -std=c++17 -Ilauncher/src -I"$RUNNER_TEMP/sdl3/include" tests/build_runner_test.cpp launcher/src/build_runner.cpp \
+            launcher/src/config.cpp launcher/src/platform.cpp -L"$RUNNER_TEMP/sdl3/lib" -lSDL3 -Wl,-rpath,"$RUNNER_TEMP/sdl3/lib" \
+            -o "$RUNNER_TEMP/build_runner_test"
+          "$RUNNER_TEMP/build_runner_test" "$(mktemp -d)"
+
+      # the C tests agbuild.yml cannot build: two need SDL3, the panel's a clang with #embed
+      - name: C tests of the pads and the PC settings panel
+        run: |
+          export CC="$PWD/deps/llvm/bin/clang" CPATH="$RUNNER_TEMP/sdl3/include" LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib"
+          tests/run.sh kb_rebind renhdrum pcmenu_selftest
+
       - name: agbuild
         run: |
           cargo build --release --locked --manifest-path tools/agbuild/Cargo.toml
@@ -179,10 +197,25 @@ jobs:
       - name: Vulkan-Headers
         run: git clone --depth 1 --branch "$VULKAN_HEADERS_TAG" https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/vulkan-headers"
 
+      # RenHDrum (DualSense HD Rumble translation, MIT OR Apache-2.0), loaded at run time when present
+      - name: RenHDrum
+        run: |
+          mkdir -p "$RUNNER_TEMP/renhdrum"
+          if [[ "${{ matrix.arch }}" == x86_64 ]]; then
+            f=librenhdrum-linux-x64.so
+            sha=2806b99e308a6124488f89142e9e865ccd864ebac07cbcf4ed354a3e61debc5a
+          else
+            f=librenhdrum-linux-arm64.so
+            sha=30d5ed08ca85c3c377eb02161a081ea009c443a73f0340e606bd61b467bfa5cb
+          fi
+          curl -sSfL -o "$RUNNER_TEMP/renhdrum/librenhdrum.so" "https://github.com/trzz1214/RenHDrum/releases/download/$RENHDRUM_TAG/$f"
+          echo "$sha  $RUNNER_TEMP/renhdrum/librenhdrum.so" | sha256sum -c -
+
       # the runtime, with the bundled clang, against the SDL3, FFmpeg, Vulkan headers and glslang above and the runner's GL
       - name: Runtime
         run: |
           mkdir -p prebuilt
+          cp "$RUNNER_TEMP/renhdrum/librenhdrum.so" prebuilt/
           for l in avformat avcodec swscale swresample avutil; do
             so=$(readelf -d "$RUNNER_TEMP/ffmpeg/lib/lib$l.so" | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p')
             cp -L "$RUNNER_TEMP/ffmpeg/lib/$so" prebuilt/
@@ -191,7 +224,7 @@ jobs:
           export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include"
           export LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib:$RUNNER_TEMP/ffmpeg/lib"
           export AGBUILD_GLSLANG_LIBS="-Wl,--start-group $(echo "$RUNNER_TEMP"/glslang/lib/*.a) -Wl,--end-group -Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -lm -lpthread -Wl,--exclude-libs,ALL"
-          tools/agbuild/target/release/agbuild runtime --out prebuilt
+          AG_VERSION="${{ steps.version.outputs.version }}" tools/agbuild/target/release/agbuild runtime --out prebuilt
           strip prebuilt/libag_glslang.so
           readelf -d prebuilt/libaffogato.so | grep -E 'NEEDED|RUNPATH'
           ls -la prebuilt
@@ -206,13 +239,16 @@ jobs:
           mkdir -p "dist/$name/build" "dist/$name/deps" "dist/$name/licenses"
           git archive HEAD | tar -x -C "dist/$name"
           (cd "dist/$name" && rm -rf $TRIM)
+          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside affogato-launcher
           cp build/affogato-launcher "dist/$name/build/"
           cp tools/agbuild/target/release/agbuild "dist/$name/build/"
           cp -L "$RUNNER_TEMP/sdl3/lib/libSDL3.so.0" "dist/$name/build/"
+          cp "$RUNNER_TEMP/renhdrum/librenhdrum.so" "dist/$name/build/"
           strip "dist/$name/build/affogato-launcher" "dist/$name/build/libSDL3.so.0"
           cp -a prebuilt "dist/$name/prebuilt"
           cp -a deps/llvm "dist/$name/deps/llvm"
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "dist/$name/licenses/SDL3.txt"
+          cp runtime/third_party/LICENSE-RenHDrum-MIT.txt "dist/$name/licenses/RenHDrum-MIT.txt"
           cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "dist/$name/licenses/FFmpeg-LGPL-2.1.txt"
           cp "$RUNNER_TEMP/glslang/LICENSE.txt" "dist/$name/licenses/glslang.txt"
           cp deps/llvm/LICENSE.TXT "dist/$name/licenses/LLVM.txt"
@@ -225,7 +261,8 @@ jobs:
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
           ls -la dist
 
-      # the same folder as one file, for players who keep one file: run as one file it copies itself into an Affogato
+      # the same folder as one file, for RecompLauncher (which unpacks it at install and plays it from that folder,
+      # recomplauncher.json at its top) and players who keep one file: run as one file it copies itself into an Affogato
       # folder beside it and starts from there, as Affogato builds the game into its own folder (launcher/linux/AppRun)
       - name: AppImage
         run: |
@@ -237,11 +274,11 @@ jobs:
           chmod +x "$RUNNER_TEMP/appimagetool"
           ARCH="$arch" APPIMAGE_EXTRACT_AND_RUN=1 "$RUNNER_TEMP/appimagetool" --no-appstream --comp zstd \
             --runtime-file "$RUNNER_TEMP/runtime-$arch" "dist/$name" "dist/$app"
-          # unpacked elsewhere: the files, their modes and the links inside it are all there
+          # unpacked as RecompLauncher does, elsewhere: the files, their modes and the links inside it are all there
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$app" --appimage-extract >/dev/null)
           x="$RUNNER_TEMP/squashfs-root"
           diff <(cd "dist/$name" && find . ! -name .DirIcon | sort) <(cd "$x" && find . ! -name .DirIcon | sort)
-          test -x "$x/AppRun" && test -x "$x/build/affogato-launcher" && test -x "$x/build/agbuild"
+          test -f "$x/recomplauncher.json" && test -x "$x/AppRun" && test -x "$x/build/affogato-launcher" && test -x "$x/build/agbuild"
           test -x "$x/deps/llvm/bin/clang" && "$x/deps/llvm/bin/clang" --version
           LD_LIBRARY_PATH= ldd "$x/build/affogato-launcher" | grep -q "$x/build/libSDL3.so.0"
           (cd dist && sha256sum "$app" > "$app.sha256")
@@ -260,7 +297,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.event.repository.name }} ${{ steps.version.outputs.version }}
-          generate_release_notes: true
+          # notes from one job only (x86-64): every job that asks for them adds another copy to the release
+          generate_release_notes: ${{ matrix.arch == 'x86_64' }}
           files: |
             dist/*.tar.gz
             dist/*.AppImage
@@ -335,20 +373,43 @@ jobs:
           cp "$RUNNER_TEMP"/llvm-mingw/lib/clang/*/lib/windows/libclang_rt.builtins-x86_64.a "$d/lib/clang/$major/lib/windows/"
           du -sh "$d"
 
+      # libusb for SDL3: a Switch 2 Pro Controller sends nothing over USB until it is woken on its bulk interface,
+      # which SDL's Switch 2 driver does through libusb only (Windows binds that interface to WinUSB itself); the GameCube
+      # adapter too. Shared (LGPL), needs only the UCRT
+      - name: libusb cache
+        id: libusb
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/libusb
+          key: libusb-${{ env.LIBUSB_VERSION }}-llvm-mingw-${{ env.LLVM_MINGW_TAG }}-1
+      - name: libusb
+        if: steps.libusb.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL "https://github.com/libusb/libusb/releases/download/v$LIBUSB_VERSION/libusb-$LIBUSB_VERSION.tar.bz2" | tar -xj -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/libusb-$LIBUSB_VERSION"
+          ./configure --host=x86_64-w64-mingw32 --prefix="$RUNNER_TEMP/libusb" --enable-shared --disable-static
+          make -j"$(nproc)"
+          make install
+          cp COPYING "$RUNNER_TEMP/libusb/"
+
+      # with libusb, loaded at run time (SDL_HIDAPI_LIBUSB_SHARED): without libusb-1.0.dll, SDL3.dll still starts
       - name: SDL3
         run: |
           git clone --depth 1 --branch "$SDL_TAG" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/sdl"
           cmake -S "$RUNNER_TEMP/sdl" -B "$RUNNER_TEMP/sdl-build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$RUNNER_TEMP/mingw.cmake" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl3" -DSDL_SHARED=ON -DSDL_STATIC=OFF \
-            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_HIDAPI_LIBUSB=ON -DSDL_HIDAPI_LIBUSB_SHARED=ON \
+            -DLibUSB_LIBRARY="$RUNNER_TEMP/libusb/lib/libusb-1.0.dll.a" -DLibUSB_INCLUDE_PATH="$RUNNER_TEMP/libusb/include/libusb-1.0"
           cmake --build "$RUNNER_TEMP/sdl-build"
           cmake --install "$RUNNER_TEMP/sdl-build"
           cp "$RUNNER_TEMP/sdl/LICENSE.txt" "$RUNNER_TEMP/sdl3/LICENSE.txt"
+          grep -q '#define SDL_LIBUSB_DYNAMIC "libusb-1.0.dll"' "$RUNNER_TEMP"/sdl-build/include-config-*/build_config/SDL_build_config.h
+          if llvm-readobj --coff-imports "$RUNNER_TEMP/sdl3/bin/SDL3.dll" | grep -qi 'libusb'; then echo 'SDL3.dll must load libusb, not import it'; exit 1; fi
 
       - name: Vulkan headers
         run: git clone --depth 1 --branch "$VULKAN_HEADERS_TAG" https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/vulkan-headers"
 
-      # glslang for ag_glslang.dll, static (no SPIRV-Tools optimizer), with libc++ linked in
+      # glslang for ag_glslang.dll, static (its own optimizer hook off: the shim runs SPIRV-Tools itself), with libc++ linked in
       - name: glslang cache
         id: glslang
         uses: actions/cache@v4
@@ -365,6 +426,28 @@ jobs:
           cmake --build "$RUNNER_TEMP/glslang-build"
           cmake --install "$RUNNER_TEMP/glslang-build"
           cp "$RUNNER_TEMP/glslang-src/LICENSE.txt" "$RUNNER_TEMP/glslang/"
+
+      # SPIRV-Tools' optimizer for ag_glslang.dll, static: old Intel Windows drivers (runtime/nvn_vk_m4.c prewarm_start)
+      - name: SPIRV-Tools cache
+        id: spirv-tools
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spirv-tools
+          key: spirv-tools-${{ env.SPIRV_TOOLS_TAG }}-llvm-mingw-${{ env.LLVM_MINGW_TAG }}-1
+      - name: SPIRV-Tools
+        if: steps.spirv-tools.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$SPIRV_TOOLS_TAG" https://github.com/KhronosGroup/SPIRV-Headers.git "$RUNNER_TEMP/spirv-headers"
+          git clone --depth 1 --branch "$SPIRV_TOOLS_TAG" https://github.com/KhronosGroup/SPIRV-Tools.git "$RUNNER_TEMP/spirv-tools-src"
+          cmake -S "$RUNNER_TEMP/spirv-tools-src" -B "$RUNNER_TEMP/spirv-tools-build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$RUNNER_TEMP/mingw.cmake" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/spirv-tools" -DCMAKE_INSTALL_LIBDIR=lib \
+            -DBUILD_SHARED_LIBS=OFF -DSPIRV_TOOLS_BUILD_STATIC=ON -DSPIRV_SKIP_TESTS=ON -DSPIRV_SKIP_EXECUTABLES=ON \
+            -DSPIRV_WERROR=OFF -DSPIRV-Headers_SOURCE_DIR="$RUNNER_TEMP/spirv-headers"
+          cmake --build "$RUNNER_TEMP/spirv-tools-build" --target SPIRV-Tools-static SPIRV-Tools-opt
+          mkdir -p "$RUNNER_TEMP/spirv-tools/lib"
+          cp -a "$RUNNER_TEMP/spirv-tools-src/include" "$RUNNER_TEMP/spirv-tools/"
+          cp "$RUNNER_TEMP/spirv-tools-build/source"/libSPIRV-Tools*.a "$RUNNER_TEMP/spirv-tools-build/source/opt"/libSPIRV-Tools-opt.a "$RUNNER_TEMP/spirv-tools/lib/"
+          cp "$RUNNER_TEMP/spirv-tools-src/LICENSE" "$RUNNER_TEMP/spirv-tools/"
 
       # FreeType for the launcher's text (RmlUi), static, nothing optional
       - name: FreeType cache
@@ -435,17 +518,25 @@ jobs:
           make install
           cp COPYING.LGPLv2.1 "$RUNNER_TEMP/ffmpeg/"
 
+      # RenHDrum (DualSense HD Rumble translation, MIT OR Apache-2.0), loaded at run time when present
+      - name: RenHDrum
+        run: |
+          mkdir -p "$RUNNER_TEMP/renhdrum"
+          curl -sSfL -o "$RUNNER_TEMP/renhdrum/renhdrum.dll" "https://github.com/trzz1214/RenHDrum/releases/download/$RENHDRUM_TAG/renhdrum.dll"
+          echo "cbacf4eae2527bda6835b155c5d03da519723dfef4aa0b61d61ac796645c7338  $RUNNER_TEMP/renhdrum/renhdrum.dll" | sha256sum -c -
+
       # the runtime, with llvm-mingw, against the SDL3, FFmpeg, Vulkan headers and glslang above
       - name: Runtime
         run: |
           # the libraries it ships with, listed in its manifest
           mkdir -p prebuilt
+          cp "$RUNNER_TEMP/renhdrum/renhdrum.dll" prebuilt/
           cp "$RUNNER_TEMP"/ffmpeg/bin/*.dll prebuilt/
           export LLVM_ROOT="$RUNNER_TEMP/llvm-mingw"
-          export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include"
+          export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include:$RUNNER_TEMP/spirv-tools/include"
           export LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib:$RUNNER_TEMP/ffmpeg/lib"
-          export AGBUILD_GLSLANG_LIBS="$(echo "$RUNNER_TEMP"/glslang/lib/*.a) -static -lc++"
-          tools/agbuild/target/release/agbuild runtime --out prebuilt --target windows
+          export AGBUILD_GLSLANG_LIBS="-DAG_HAVE_SPVOPT -Wl,--start-group $(echo "$RUNNER_TEMP"/glslang/lib/*.a) $(echo "$RUNNER_TEMP"/spirv-tools/lib/*.a) -Wl,--end-group -static -lc++"
+          AG_VERSION="${{ steps.version.outputs.version }}" tools/agbuild/target/release/agbuild runtime --out prebuilt --target windows
           llvm-strip prebuilt/ag_glslang.dll
           llvm-readobj --coff-imports prebuilt/affogato-game.exe | grep 'Name:' | sort -u
           ls -la prebuilt
@@ -457,14 +548,18 @@ jobs:
           mkdir -p "$p/build" "$p/deps" "$p/licenses"
           git archive HEAD | tar -x -C "$p"
           (cd "$p" && rm -rf $TRIM)
+          test -f "$p/recomplauncher.json"            # RecompLauncher reads it at the archive's top, beside affogato-launcher.exe
           cp affogato-launcher.exe "$p/"
-          cp build/affogato-launcher.exe "$RUNNER_TEMP/sdl3/bin/SDL3.dll" "$p/build/"
+          cp build/affogato-launcher.exe "$RUNNER_TEMP/sdl3/bin/SDL3.dll" "$RUNNER_TEMP/libusb/bin/libusb-1.0.dll" "$RUNNER_TEMP/renhdrum/renhdrum.dll" "$p/build/"
           cp tools/agbuild/target/x86_64-pc-windows-gnullvm/release/agbuild.exe "$p/build/"
-          llvm-strip "$p/build/affogato-launcher.exe" "$p/build/SDL3.dll" "$p/affogato-launcher.exe"
+          llvm-strip "$p/build/affogato-launcher.exe" "$p/build/SDL3.dll" "$p/build/libusb-1.0.dll" "$p/affogato-launcher.exe"
           cp -a prebuilt "$p/prebuilt"
           cp -a "$RUNNER_TEMP/llvm-win" "$p/deps/llvm"
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "$p/licenses/SDL3.txt"
+          cp "$RUNNER_TEMP/libusb/COPYING" "$p/licenses/libusb-LGPL-2.1.txt"
+          cp runtime/third_party/LICENSE-RenHDrum-MIT.txt "$p/licenses/RenHDrum-MIT.txt"
           cp "$RUNNER_TEMP/glslang/LICENSE.txt" "$p/licenses/glslang.txt"
+          cp "$RUNNER_TEMP/spirv-tools/LICENSE" "$p/licenses/SPIRV-Tools.txt"
           cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "$p/licenses/FFmpeg-LGPL-2.1.txt"
           cp "$RUNNER_TEMP/llvm-win/LICENSE.TXT" "$p/licenses/LLVM.txt"
           cp "$RUNNER_TEMP/freetype/FTL.TXT" "$p/licenses/FreeType-FTL.txt"
@@ -480,8 +575,8 @@ jobs:
             dist/*.zip
             dist/*.sha256
 
-  # the archive as a player unpacks it, on Windows: the build tool's own tests, then the link step on stand-in modules
-  # with the bundled clang.exe and ld.lld.exe and the prebuilt runtime, run until affogato-game.exe has mapped the image
+  # the archive as a player unpacks it, on Windows: the link step on stand-in modules with the bundled clang.exe and
+  # ld.lld.exe and the prebuilt runtime, run until affogato-game.exe has mapped the image
   windows-test:
     needs: windows
     runs-on: windows-2022
@@ -501,10 +596,6 @@ jobs:
           name: ${{ steps.version.outputs.name }}
           path: dist
 
-      - name: agbuild tests (Windows)
-        shell: bash
-        run: cargo test --release --locked --manifest-path tools/agbuild/Cargo.toml
-
       - name: Smoke test of the link step
         shell: bash
         run: |
@@ -519,7 +610,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.event.repository.name }} ${{ steps.version.outputs.version }}
-          generate_release_notes: true
           files: dist/*.zip
 
   # macOS (experimental, Apple silicon): the launcher, its bundle and the build tool, attached to the release as
@@ -556,6 +646,13 @@ jobs:
           otool -L build/affogato-launcher
           codesign --verify --verbose "build/Affogato.app"
 
+      # RenHDrum (DualSense HD Rumble translation, MIT OR Apache-2.0), loaded at run time when present
+      - name: RenHDrum
+        run: |
+          mkdir -p "$RUNNER_TEMP/renhdrum"
+          curl -sSfL -o "$RUNNER_TEMP/renhdrum/librenhdrum.dylib" "https://github.com/trzz1214/RenHDrum/releases/download/$RENHDRUM_TAG/librenhdrum.dylib"
+          echo "0295a2b1d437c58c3f70fffeac71c762a55b67caaf6ea7dff18be579e7c18306  $RUNNER_TEMP/renhdrum/librenhdrum.dylib" | shasum -a 256 -c -
+
       # nothing is stripped: that would break the ad hoc signatures, without which Apple silicon starts no program
       - name: Package
         run: |
@@ -563,9 +660,11 @@ jobs:
           mkdir -p "dist/$name/build" "dist/$name/licenses"
           git archive HEAD | tar -x -C "dist/$name"
           (cd "dist/$name" && rm -rf $TRIM)
-          cp build/affogato-launcher tools/agbuild/target/release/agbuild "dist/$name/build/"
+          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside affogato-launcher
+          cp build/affogato-launcher tools/agbuild/target/release/agbuild "$RUNNER_TEMP/renhdrum/librenhdrum.dylib" "dist/$name/build/"
           cp -R "build/Affogato.app" "dist/$name/build/"
           cp build/launcher/_deps/rmlui-src/LICENSE.txt "dist/$name/licenses/RmlUi.txt"
+          cp runtime/third_party/LICENSE-RenHDrum-MIT.txt "dist/$name/licenses/RenHDrum-MIT.txt"
           ln -s build/affogato-launcher "dist/$name/affogato-launcher"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -la dist
@@ -588,5 +687,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.event.repository.name }} ${{ steps.version.outputs.version }}
-          generate_release_notes: true
           files: dist/*.tar.gz

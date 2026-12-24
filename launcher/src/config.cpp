@@ -96,8 +96,9 @@ std::vector<std::string> build_command(const std::string& repo, const std::strin
 	return {};
 }
 
-Paths Paths::find(const char* argv0)
+Paths Paths::find(int argc, char** argv)
 {
+	const char* argv0 = argv[0];
 	Paths p;
 #ifdef _WIN32
 	std::wstring buf(32768, L'\0');
@@ -126,6 +127,29 @@ Paths Paths::find(const char* argv0)
 	p.config = p.repo + "/config";
 	p.mods = p.repo + "/mods";
 	p.run = p.build + "/run";
+	p.userdata = p.build + "/userdata";
+	p.logs = p.run;
+	p.cache = p.build + "/cache";
+	for (int i = 1; i < argc; i++)
+		if (!std::strcmp(argv[i], "--data") && i + 1 < argc)
+			p.data = argv[++i];
+		else if (!std::strncmp(argv[i], "--data=", 7))
+			p.data = argv[i] + 7;
+	for (const char* v : {"AG_DATA", "RECOMPLAUNCHER_DATA"})    // AG_DATA: the launcher started again after the game keeps it
+		if (const char* e = std::getenv(v); p.data.empty() && e && e[0])
+			p.data = e;
+	if (p.data.empty())
+		return p;
+	std::error_code ec;
+	p.data = std::filesystem::absolute(p.data, ec).string();    // the game runs in build/run
+	std::replace(p.data.begin(), p.data.end(), '\\', '/');
+	p.config = p.data + "/config";
+	p.logs = p.data + "/logs";
+	p.cache = p.data + "/cache";
+	p.userdata = p.data + "/userdata";
+	for (const std::string& d : {p.config, p.logs, p.cache})    // nothing is copied in from build/ or config/ (RecompLauncher's rule): its save backups carry saves over
+		std::filesystem::create_directories(d, ec);
+	set_env("AG_DATA", p.data, true);           // the game's settings files (runtime) and the mods step's mods.ini (agbuild)
 	return p;
 }
 
@@ -200,6 +224,8 @@ SetupState SetupState::read(const std::string& build_dir)
 	ss << f.rdbuf();
 	const std::string text = ss.str();
 	st.dump = json_string(text, "dump");
+	st.update = json_string(text, "update");
+	st.keys = json_string(text, "keys");
 	st.mods_dir = json_string(text, "mods_dir");
 	size_t d = text.find("\"done\"");
 	size_t open = d == std::string::npos ? d : text.find('{', d), close = open == std::string::npos ? open : text.find('}', open);
@@ -278,6 +304,8 @@ std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir,
 		return mods;
 	}
 	argv.push_back(mods_dir);
+	if (const std::string nso = paths.repo + "/targets/exefs/main"; file_exists(nso))
+		argv.push_back(nso);   // without it no mod is known to switch without a rebuild (pchtxt.rs tree)
 	std::string out = run_capture(argv, paths.repo, &code);
 	if (code)
 	{
@@ -296,7 +324,7 @@ std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir,
 				break;
 			i = t + 1;
 		}
-		// mod <key> <on> <label> <note> <romfs>
+		// mod <key> <on> <label> <note> <romfs> [switch]
 		if (f.size() >= 6 && f[0] == "mod")
 		{
 			ModEntry m;
@@ -306,6 +334,7 @@ std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir,
 			m.note = f[4];
 			m.code = f[5] != "romfs-only";
 			m.data = !f[5].empty();
+			m.live = f.size() >= 7 && f[6] == "switch";
 			mods.push_back(m);
 		}
 		else if (f.size() >= 3 && f[0] == "state" && f[1] == "error")

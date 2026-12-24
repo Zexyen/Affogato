@@ -13,6 +13,7 @@
 #include "runtime.h"
 #include "hostrt.h"
 #include "gfx_options.h"           /* [Recomps#1] graphics.ini read before the game starts (frame_rate) */
+#include "mp_net.h"
 
 #include "image_layout.h"          /* [Recomps#1] entry points of our main, by exported name */
 #define NNINIT_STARTUP (GUEST_BASE + NNINIT_STARTUP_OFF)
@@ -65,6 +66,9 @@ M1D(m_sin, sin) M1D(m_cos, cos) M1D(m_tan, tan)
 M1D(m_exp, exp) M1D(m_log, log) M1D(m_log2, log2) M1D(m_log10, log10)
 M2D(m_pow, pow) M2D(m_fmod, fmod)
 M1F(m_sinhf, sinhf) M1F(m_coshf, coshf) M1F(m_asinhf, asinhf) M1F(m_acoshf, acoshf) M1D(m_sqrt, sqrt)    /* [witchtime] program 1 */
+/* x in v0, the exponent in w0. Without these the game's ldexpf(1.0f, n) / ldexp(1.0, n) answered 1.0 for every n. */
+static void m_ldexpf(Ctx *c) { float r = ldexpf(c->v[0].f[0], (int)c->x[0]); vzero(&c->v[0]); c->v[0].f[0] = r; }
+static void m_ldexp(Ctx *c) { double r = ldexp(c->v[0].df[0], (int)c->x[0]); vzero(&c->v[0]); c->v[0].df[0] = r; }
 
 static const ImportDef base_imports[] = {
     {"memalign", i_aligned_alloc},
@@ -81,6 +85,7 @@ static const ImportDef base_imports[] = {
     {"exp", m_exp}, {"log", m_log}, {"log2", m_log2}, {"log10", m_log10},
     {"pow", m_pow}, {"fmod", m_fmod},
     {"sinhf", m_sinhf}, {"coshf", m_coshf}, {"asinhf", m_asinhf}, {"acoshf", m_acoshf}, {"sqrt", m_sqrt},
+    {"ldexpf", m_ldexpf}, {"ldexp", m_ldexp},
 };
 
 void register_sdk_imports(void);         /* nnsdk.c */
@@ -249,6 +254,8 @@ static DWORD WINAPI guest_main(LPVOID arg) {
     g_main_stack_base = (uint64_t)stack;
     g_main_stack_size = stack_size;
 
+    { void mod_switches_init(void); mod_switches_init(); }    /* nnfs.c: the code mods' switches, before any of main runs */
+
     /* [witchtime] main's DT_INIT first, as the loader runs it: its __nnmusl_init_dso registers main's TLS (b3_imports.c) */
     printf("\n[phase 0] DT_INIT\n");
     call_guest(&c, GUEST_BASE + DT_INIT_OFF);
@@ -301,12 +308,16 @@ static int b3_main(int argc, char **argv) {
         int nnhid_pad_selftest(void), nnpad_tool(int, char **);
         int tool;
         if (getenv("AG_PAD_SELFTEST")) return nnhid_pad_selftest() != 0;
+        int os_tls_selftest(void), nnnet_ldn_selftest(void);
+        if (getenv("AG_IMPORT_SELFTEST")) return os_tls_selftest() + nnnet_ldn_selftest() != 0;   /* reused TLS slots, nn::ldn */
         if ((tool = nnpad_tool(argc, argv)) >= 0) return tool;
     }
     /* track V: `--prepare-shaders [folder]` translates every stage of the shader containers in the folder (default
      * ..\cache\vk_containers, filled by tools_vk/bnsh_extract.py) into ..\cache\vk; no game, no window, no GPU (nvn_vk_m4.c) */
     if (argc > 1 && !strcmp(argv[1], "--prepare-shaders")) { int nvn_vk_prepare_shaders(const char *); return nvn_vk_prepare_shaders(argc > 2 ? argv[2] : NULL); }
     gfx_options();      /* [Recomps#1] read graphics.ini before the game starts: frame_rate sets the lifted code's switches (gfx_options.c) */
+    mp_boot_args(argc, argv);
+    mp_boot_init();     /* Steam attaches only when nn::ldn starts or an invite waits: Steam Input takes the controllers over once it does */
     /* data symbols the game imports from the SDK module get their real values (see gen_sdkdata.py) */
     for (int i = 0; i < sdk_data_count; i++) {
         void *copy = _aligned_malloc(sdk_data[i].size, 16);
@@ -425,8 +436,10 @@ static int b3_main(int argc, char **argv) {
                 }
             }
         }
+        mp_shutdown();
         report_and_exit(0);
     }
+    mp_shutdown();
     return 0;
 #undef WaitForSingleObject
 }

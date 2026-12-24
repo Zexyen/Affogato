@@ -42,6 +42,7 @@ const HOST_SOURCES: &[&str] = &[
     "nvn_stub.c",
     "nvn_gl.c",
     "nvn_vk.c",
+    "nvn_reflex.c",
     "mx_translate.c",
     "tex_decode.c",
     "tex_pack.c",
@@ -50,6 +51,7 @@ const HOST_SOURCES: &[&str] = &[
     "nntime.c",
     "nnhid.c",
     "nnpad_sdl.c",
+    "nnpad_renhdrum.c",
     "display.c",
     "nnpl.c",
     "nnfontll.c",
@@ -65,6 +67,7 @@ const HOST_SOURCES: &[&str] = &[
     "sdklift_rt.c",
     "nnsdk2.c",
     "nnnet.c",
+    "mp_net.c",
     "nnfsdir.c",
     "nnunwind.c",
     "nvn_sdk.c",
@@ -138,6 +141,12 @@ const GLSLANG_LIBS: &str = "-lglslang -lglslang-default-resource-limits";
 const GAME_EXPORTS: (&[&str], &[&str]) = (
     &["game_bind", "game_eh_bind"],
     &[
+        "game_mod_count",
+        "game_mod_keys",
+        "game_mod_default",
+        "game_mod_on",
+        "game_mod_names",
+        "game_mod_patched",
         "sdk_data",
         "sdk_data_count",
         "sdk_fns",
@@ -355,6 +364,12 @@ pub fn build_runtime(
         "-Ddyn_syms=(*game_dyn_syms_p)",
         "-Ddyn_sym_count=(*game_dyn_sym_count_p)",
     ]));
+    // the release's name for the "version:" line of the game's log (gfx_options.c); the environment, so not in the sources' hash
+    if let Ok(v) = std::env::var("AG_VERSION") {
+        if !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
+            flags.push(format!("-DAG_VERSION=\"{v}\""));
+        }
+    }
     if t.windows() {
         // mingw-w64 defaults to Windows 7; every thread-local must stay one (finding 100)
         flags.extend(strs(&["-D_WIN32_WINNT=0x0A00", "-Werror=unknown-attributes"]));
@@ -693,6 +708,8 @@ fn link_game(
     };
     if t == Target::Linux {
         a.extend(strs(&["-Xlinker", "-soname=game.so"]));
+        // a guest bl binds to the lifted function directly instead of through the PLT (nothing interposes f_ / u_)
+        a.extend(strs(&["-Xlinker", "-Bsymbolic-functions"]));
     }
     a.push(s(shim));
     a.extend(jobs.iter().map(|j| s(&j.1)));
@@ -856,6 +873,19 @@ pub fn has_prebuilt(repo: &Path) -> bool {
     prebuilt(repo, Target::host(), &mut |_| {}).is_some()
 }
 
+/// why a release's prebuilt/ (it has a manifest.json) is not used: None when it is, or when there is none (a checkout)
+pub fn prebuilt_rejected(repo: &Path) -> Option<String> {
+    let manifest = repo.join(PREBUILT).join("manifest.json");
+    if !manifest.is_file() {
+        return None;
+    }
+    let mut why = None;
+    if prebuilt(repo, Target::host(), &mut |l| why = Some(l)).is_some() {
+        return None;
+    }
+    Some(why.unwrap_or_else(|| format!("{}/manifest.json cannot be read", PREBUILT)))
+}
+
 /// libraries the prebuilt runtime needs that this system does not have (game.so is made later). Linux: the sonames ldd
 /// does not find. Windows: the DLLs affogato-game.exe imports that are neither beside it (build/, prebuilt/) nor in
 /// System32 (the Media Foundation DLLs are missing from Windows N editions without the Media Feature Pack).
@@ -944,6 +974,31 @@ mod tests {
         assert_eq!(files_hash(&d, &list), h);
         fs::write(d.join("runtime/a.c"), "edited").unwrap();
         assert_ne!(files_hash(&d, &list), h);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// a release whose prebuilt/ lost a file (an antivirus removed affogato-runtime.exe) says which one
+    #[test]
+    fn prebuilt_rejected_says_why() {
+        let d = std::env::temp_dir().join(format!("ag_prebuilt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("runtime")).unwrap();
+        fs::write(d.join("runtime/a.c"), "a").unwrap();
+        assert_eq!(prebuilt_rejected(&d), None); // a checkout: no prebuilt/
+        fs::create_dir_all(d.join(PREBUILT)).unwrap();
+        fs::write(d.join(PREBUILT).join("manifest.json"), "{").unwrap();
+        assert_eq!(prebuilt_rejected(&d).unwrap(), "prebuilt/manifest.json cannot be read");
+        let files = runtime_files(Target::host());
+        let m = json!({"files": files, "sources": sources_hash(&d)});
+        fs::write(d.join(PREBUILT).join("manifest.json"), m.to_string()).unwrap();
+        for f in &files[1..] {
+            fs::write(d.join(PREBUILT).join(f), "").unwrap();
+        }
+        assert_eq!(prebuilt_rejected(&d).unwrap(), format!("prebuilt/ is incomplete (no {}): the runtime is built here", files[0]));
+        fs::write(d.join(PREBUILT).join(files[0]), "").unwrap();
+        assert_eq!(prebuilt_rejected(&d), None);
+        fs::write(d.join("runtime/a.c"), "edited").unwrap();
+        assert!(prebuilt_rejected(&d).unwrap().contains("other runtime sources"));
         fs::remove_dir_all(&d).unwrap();
     }
 
