@@ -146,6 +146,13 @@ void display_perf_thread(void) {
     if (g_pc_on && g_pc_n > 0) SetThreadSelectedCpuSets(GetCurrentThread(), g_pc_ids, (ULONG)g_pc_n);
 }
 static void precise_wait_until(LONGLONG target, HANDLE timer) {
+#ifdef __linux__
+    /* QueryPerformanceCounter is CLOCK_MONOTONIC in nanoseconds here (plat.h). Sleeping to an absolute time wakes within
+     * 20-50 us, without the half millisecond of spinning below that keeps a Steam Deck's clocks up and its fan on. */
+    (void)timer;
+    struct timespec ts = {(time_t)(target / 1000000000), (long)(target % 1000000000)};
+    if (target > 0) while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
+#else
     LARGE_INTEGER now, due;
     QueryPerformanceCounter(&now);
     LONGLONG left = target - now.QuadPart;
@@ -153,6 +160,7 @@ static void precise_wait_until(LONGLONG target, HANDLE timer) {
     due.QuadPart = -((left - g_freq.QuadPart / 2000) * 10000000 / g_freq.QuadPart);
     if (due.QuadPart < 0) { if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, 100); else Sleep((DWORD)(left * 1000 / g_freq.QuadPart)); }
     for (QueryPerformanceCounter(&now); now.QuadPart < target; QueryPerformanceCounter(&now)) YieldProcessor();
+#endif
 }
 static DWORD WINAPI vblank_thread(LPVOID arg) {
     (void)arg;
@@ -433,6 +441,11 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     if (visible) {                                   /* [Recomps#1] raw mouse movement for the mouse camera (WM_INPUT, foreground only) */
         RAWINPUTDEVICE rid = {1, 2, 0, g_hwnd};       /* generic desktop, mouse */
         RegisterRawInputDevices(&rid, 1, sizeof rid);
+        {   /* no input method on the game's window: an East Asian one takes Shift and letters for itself, or the focus */
+            HMODULE imm = LoadLibraryA("imm32.dll");
+            void *(WINAPI *assoc)(HWND, void *) = imm ? (void *)GetProcAddress(imm, "ImmAssociateContext") : NULL;
+            if (assoc) assoc(g_hwnd, NULL);
+        }
         atexit(mouse_release);
     }
     gfx_aspect_window(cw, ch);                       /* [witchtime] aspect_ratio = auto: the client size (borderless / fullscreen: the monitor) */
@@ -490,8 +503,9 @@ static SDL_Scancode vk_scancode(int vk) {
     case 0x21: return SDL_SCANCODE_PAGEUP;        case 0x22: return SDL_SCANCODE_PAGEDOWN;    case 0x23: return SDL_SCANCODE_END;
     case 0x24: return SDL_SCANCODE_HOME;          case VK_LEFT: return SDL_SCANCODE_LEFT;     case VK_UP: return SDL_SCANCODE_UP;
     case VK_RIGHT: return SDL_SCANCODE_RIGHT;     case VK_DOWN: return SDL_SCANCODE_DOWN;     case 0x2D: return SDL_SCANCODE_INSERT;
-    case 0x2E: return SDL_SCANCODE_DELETE;        case VK_LSHIFT: return SDL_SCANCODE_LSHIFT; case VK_RSHIFT: return SDL_SCANCODE_RSHIFT;
-    case VK_LCONTROL: return SDL_SCANCODE_LCTRL;  case VK_RCONTROL: return SDL_SCANCODE_RCTRL; case VK_LMENU: return SDL_SCANCODE_LALT;
+    case 0x2E: return SDL_SCANCODE_DELETE;        case VK_SHIFT: case VK_LSHIFT: return SDL_SCANCODE_LSHIFT; case VK_RSHIFT: return SDL_SCANCODE_RSHIFT;
+    case VK_CONTROL: case VK_LCONTROL: return SDL_SCANCODE_LCTRL; case VK_RCONTROL: return SDL_SCANCODE_RCTRL; case VK_MENU: case VK_LMENU: return SDL_SCANCODE_LALT;
+    case 0x14: return SDL_SCANCODE_CAPSLOCK;
     case VK_RMENU: return SDL_SCANCODE_RALT;      case 0xBA: return SDL_SCANCODE_SEMICOLON;   case 0xBB: return SDL_SCANCODE_EQUALS;
     case 0xBC: return SDL_SCANCODE_COMMA;         case 0xBD: return SDL_SCANCODE_MINUS;       case 0xBE: return SDL_SCANCODE_PERIOD;
     case 0xBF: return SDL_SCANCODE_SLASH;         case 0xC0: return SDL_SCANCODE_GRAVE;       case 0xDB: return SDL_SCANCODE_LEFTBRACKET;
@@ -1416,12 +1430,11 @@ void display_pace(void) {
     if (!g_interval) next = now;
     else if (left > 0) {
         static HANDLE timer;
-        LARGE_INTEGER after, due;
+        LARGE_INTEGER after;
         hitch_pacing(1);
         if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
-        due.QuadPart = -((left - g_freq.QuadPart / 2000) * 10000000 / g_freq.QuadPart);          /* relative, 100 ns units */
-        if (due.QuadPart < 0) { if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, 100); else Sleep((DWORD)(left * 1000 / g_freq.QuadPart)); }
-        for (QueryPerformanceCounter(&after); after.QuadPart < next.QuadPart; QueryPerformanceCounter(&after)) YieldProcessor();
+        precise_wait_until(next.QuadPart, timer);
+        QueryPerformanceCounter(&after);
         hitch_pacing(0);
         nvn_pf_pace(after.QuadPart - now.QuadPart);
     } else if (-left > frame_ticks) next.QuadPart = now.QuadPart - frame_ticks;

@@ -2396,12 +2396,14 @@ static uint8_t *list_lookup(uint64_t h, size_t *len) {
 }
 /* Render thread, once per frame: drop lists not submitted for a while (NVN has no call that frees a command handle). */
 static void list_collect(void) {
+    int fps = gfx_options()->frame_rate;
+    LONG64 ttl = fps > 60 ? (LONG64)fps * 2 : 120;      /* two seconds, as 120 frames are at 60 fps */
     AcquireSRWLockExclusive(&g_list_lock);
     for (int i = 0; i < g_list_count; i++) {
         List *l = &g_lists[i];
         if (!l->data) continue;
         LONG64 last = l->used >= 0 ? l->used : l->created;
-        if (l->finalized || g_st.frames - last > 120) {
+        if (l->finalized || g_st.frames - last > ttl) {
             if (l->cap >= LIST_POOL_MIN && l->cap <= LIST_POOL_MAX) {
                 int i;
                 if (g_list_pool_n < 8) i = g_list_pool_n++;
@@ -4239,6 +4241,7 @@ void nvn_gl_start(void *hwnd) {
     g_job_event = CreateEventA(NULL, FALSE, FALSE, NULL);
     g_ready_event = CreateEventA(NULL, TRUE, FALSE, NULL);
     { const char *e = getenv("AG_STACKS_AT"); void nvn_vk_stacks_at(int seconds); if (e && atoi(e) > 0) nvn_vk_stacks_at(atoi(e)); }      /* session 13, TEST: every thread's call stack once, that many seconds from here, with either renderer (nvn_vk_wd.c) */
+    { const char *e = getenv("AG_EXIT_AT"); void nvn_vk_exit_at(int seconds); if (e && atoi(e) > 0) nvn_vk_exit_at(atoi(e)); }      /* TEST: the end-of-run report and an exit after that many seconds (nvn_vk_wd.c) */
     CreateThread(NULL, 16 << 20, render_thread, NULL, 0, NULL);
 #ifdef __APPLE__
     /* [witchtime] macOS: the render thread has the window's surface made on this thread, the program's first (nvn_vk.c) */
