@@ -625,8 +625,8 @@ typedef struct {
     uint32_t u0, u1, u2;
     uint64_t h0, h1;
 } BcRec;
-static int g_bc_on = -1, g_bc_sub_slot = -1, g_bc_iso, g_bc_iso_en = -1, g_depth_split = -1;
-static int bc_iso_mode(void) {                     /* [issue 398] opt-in diagnostic: 1 = isolate post-depth passes, 2 = + fence wait */
+static int g_bc_on = -1, g_bc_sub_slot = -1, g_bc_iso, g_bc_iso_en = -1, g_depth_split = -1, g_depth_iso = -1, g_depth_pass_ended;
+static int bc_iso_mode(void) {                     /* [Witch Time #398] opt-in diagnostic: 1 = isolate post-depth passes, 2 = + fence wait */
     if (g_bc_iso_en < 0) {
         const char *e = getenv("AG_VK_BC_ISO");
         g_bc_iso_en = e && e[0] ? atoi(e) : 0;
@@ -635,7 +635,15 @@ static int bc_iso_mode(void) {                     /* [issue 398] opt-in diagnos
     }
     return g_bc_iso_en;
 }
-static int depth_split_draws(void) {               /* [issue 398] split large depth-only passes mid-pass on D.intel_old */
+static int depth_iso_on(void) {                    /* [Hotel Luigi #216] isolate depth-only passes into separate submissions on D.intel_old (back-to-back D16 shadow passes in one command buffer hang Intel Gen9.5) */
+    if (g_depth_iso < 0) {
+        const char *e = getenv("AG_VK_DEPTH_ISO");
+        g_depth_iso = e && e[0] ? atoi(e) != 0 : D.intel_old;
+        if (g_depth_iso) printf("nvn_vk: isolating depth-only passes into separate submissions (AG_VK_DEPTH_ISO=1; Hotel Luigi #216)\n");
+    }
+    return g_depth_iso;
+}
+static int depth_split_draws(void) {               /* [Witch Time #398] split large depth-only passes mid-pass on D.intel_old */
     if (g_depth_split < 0) {
         const char *e = getenv("AG_VK_DEPTH_SPLIT");
         g_depth_split = e && e[0] ? atoi(e) : (D.intel_old ? 64 : 0);
@@ -757,7 +765,8 @@ __attribute__((noinline)) static void pass_end(void) {
         if (g_dump_on) dump_pass_end();
         if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); }
         bc_mark(BC_PASS_END, R.pass_last_vs, R.pass_last_fs, (int)pflags, 0, R.pass_draws, (uint32_t)R.pass_first_vs, (uint32_t)R.pass_first_fs, R.pass_last_vs_hb, R.pass_last_fs_hb);
-        if (!R.ncol && had_depth && R.pass_draws >= 20 && pw < 1600 && !depth_split_draws() && bc_iso_mode() > 0) g_bc_iso = 8;      /* [issue 398] isolate passes after the depth pre-pass */
+        if (!R.ncol && had_depth && R.pass_draws > 0 && depth_iso_on()) g_depth_pass_ended = 1;      /* [Hotel Luigi #216] submit before the next pass or depth->sample resolve on old Intel Windows */
+        if (!R.ncol && had_depth && R.pass_draws >= 20 && pw < 1600 && !depth_split_draws() && bc_iso_mode() > 0) g_bc_iso = 8;      /* [Witch Time #398] isolate passes after the depth pre-pass */
     }
 }
 static LONG64 g_tm[12];                          /* ticks: 0 wait for a submission, 1 copy-back, 2 dispatch, 3 batch replay, 4 present, 5 pipelines, 6 modules, 7 copy-back wait at batch start, 8 draw preparation */
@@ -829,7 +838,7 @@ static void slot_wait(Slot *s) {
     LONG64 t0 = tk();
     VkResult r = ck_wait(s, 20000000000ull);
     g_tm[0] += tk() - t0;
-    if (r != VK_SUCCESS) { if (r == VK_ERROR_DEVICE_LOST) fault_dump(); if (r == VK_ERROR_DEVICE_LOST || r == VK_TIMEOUT) bc_dump(); ckpt_dump(); vkd_fail(r == VK_TIMEOUT ? "a submitted command buffer did not finish within 20 s (%s): the GPU is stuck" : "the wait for a submitted command buffer ended with %s (no 20 s passed): the GPU hung or faulted and the driver or the system reset it", vk_result_name(r)); }      /* [Hotel Luigi #163] a lost device ends the wait at once: "within 20 s" was read as a 20 s wait; [Hotel Luigi #216] dump GPU breadcrumbs on VK_TIMEOUT too */
+    if (r != VK_SUCCESS) { if (r == VK_ERROR_DEVICE_LOST) fault_dump(); if (r == VK_ERROR_DEVICE_LOST || r == VK_TIMEOUT) bc_dump(); ckpt_dump(); vkd_fail(r == VK_TIMEOUT ? "a submitted command buffer did not finish within 20 s (%s): the GPU is stuck" : "the wait for a submitted command buffer ended with %s (no 20 s passed): the GPU hung or faulted and the driver or the system reset it", vk_result_name(r)); }      /* [issue 163] a lost device ends the wait at once: "within 20 s" was read as a 20 s wait; [Hotel Luigi #216] dump GPU breadcrumbs on VK_TIMEOUT too */
     VKC(vkResetFences(V.device, 1, &s->fence));
     if (g_bc_on > 0 && s->bc1 > s->bc0 && g_bc_seq - s->bc1 < BC_RING && g_bc_mem.map) {      /* [issue 398] catch silent WDDM reset where fence signals without executing the command buffer */
         const volatile uint32_t *m = (const volatile uint32_t *)g_bc_mem.map;
@@ -908,7 +917,7 @@ static void cmd_begin(void) {
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VKC(vkResetCommandBuffer(s->cmd, 0));
     VKC(vkBeginCommandBuffer(s->cmd, &bi));
-    R.cmd = s->cmd; R.recording = 1; R.in_pass = 0; R.pipe_bound = NULL; R.dyn_dirty = R.vi_dirty = 1;
+    R.cmd = s->cmd; R.recording = 1; R.in_pass = 0; R.pipe_bound = NULL; R.dyn_dirty = R.vi_dirty = 1; g_depth_pass_ended = 0;
     s->bc0 = g_bc_seq; s->bc1 = g_bc_seq;
     bc_mark(BC_CMD_BEGIN, R.cur, 0, 0, 0, 0, 0, 0, 0, 0);
     if (g_cb_lazy_bar) {                           /* [witchtime] issues 132, 133: the last batch may still run on the GPU (cb_defer_pending): its reads and writes come before this batch's */
@@ -987,7 +996,7 @@ static uint64_t cmd_submit(VkSemaphore wait, VkSemaphore signal) {
     g_bc_sub_slot = -1;
     s->pending = 1; s->serial = ++R.serial;
     { static uint32_t sub; s->ck0 = sub; s->ck1 = sub = g_ckn; }      /* AG_VK_CHECKPOINTS: this submission's records */
-    R.recording = 0; R.cmd = NULL; R.flushes++;
+    R.recording = 0; R.cmd = NULL; R.flushes++; g_depth_pass_ended = 0;
     return R.serial;
 }
 static void gcp_settle_done(void);
@@ -1409,11 +1418,14 @@ static void vt_layout(VTex *vt, VkImageLayout to) {
     if (vt->layout == to) return;
     pass_end();
     if (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT && vt->layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
-        to == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && R.recording && g_cmd_draws > 0 && bc_iso_mode() > 0) {      /* [issue 398] finish the depth pre-pass before its depth->sample HiZ resolve */
+        to == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && R.recording && g_cmd_draws > 0 && (bc_iso_mode() > 0 || g_depth_pass_ended)) {      /* [Witch Time #398, Hotel Luigi #216] finish the depth pass before its depth->sample HiZ resolve */
         int slot = R.cur;
+        int was_iso = bc_iso_mode() > 0;
         cmd_submit(NULL, NULL); g_splits++;
-        if (bc_iso_mode() >= 2 && R.slot[slot].pending) slot_wait(&R.slot[slot]);
-        g_bc_iso = 4;
+        if (was_iso) {
+            if (bc_iso_mode() >= 2 && R.slot[slot].pending) slot_wait(&R.slot[slot]);
+            g_bc_iso = 4;
+        }
     }
     cmd_begin();
     image_barrier(vt->img, vt->aspect, vt->layout, to);
@@ -2578,10 +2590,14 @@ static int pass_begin(void) {
         int slot = R.cur;
         cmd_submit(NULL, NULL); g_splits++;
         if (g_bc_iso > 0 && bc_iso_mode() >= 2 && R.slot[slot].pending) slot_wait(&R.slot[slot]);
-    } else if (g_bc_iso > 0 && R.recording && g_cmd_draws > 0) {      /* [issue 398] isolate each pass right after the depth pre-pass */
+    } else if ((g_bc_iso > 0 || g_depth_pass_ended || (!R.ncol && R.depth.tex && !R.depth.tex->dead && depth_iso_on())) && R.recording && g_cmd_draws > 0) {      /* [Witch Time #398, Hotel Luigi #216] isolate depth-only passes (and passes right after them) */
         int slot = R.cur;
-        cmd_submit(NULL, NULL); g_splits++; g_bc_iso--;
-        if (bc_iso_mode() >= 2 && R.slot[slot].pending) slot_wait(&R.slot[slot]);
+        int was_bc = g_bc_iso > 0;
+        cmd_submit(NULL, NULL); g_splits++;
+        if (was_bc) {
+            g_bc_iso--;
+            if (bc_iso_mode() >= 2 && R.slot[slot].pending) slot_wait(&R.slot[slot]);
+        }
     }
     cmd_begin();
     if (RS_ON && g_rs_nkeep) {                     /* [Witch Time #402] a storage-image target kept at game size paired with a scaled attachment: demote the pass's scaled peers so they match at every scale */
