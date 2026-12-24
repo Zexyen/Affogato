@@ -9,6 +9,7 @@
 #define GAME_HAS_MOUSE_SPIN 1
 #define GAME_HAS_MASH_ASSIST 1
 #define GAME_HAS_XBOX_COLOURED 1
+#define GAME_HAS_SURROUND 1
 #include "../runtime/pcmenu.c"
 #include <assert.h>
 #include <sys/stat.h>
@@ -129,7 +130,7 @@ int nnpad_pad_bind(int b, int phys, int swap) {
 }
 int nnpad_pad_reset(void) { for (int i = 0; i < 16; i++) g_pad_stub[i] = (uint16_t)(1u << i); return 1; }
 
-static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[16384]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
+static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[65536]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
 static void spit(const char *path, const char *s) { FILE *f = fopen(path, "wb"); fputs(s, f); fclose(f); }
 static void save_bmp(const char *path, const uint8_t *px, int w, int h) {
     FILE *f = fopen(path, "wb");
@@ -444,6 +445,17 @@ int main(int argc, char **argv) {
         change(ef, 1, 0); assert(gfx_options()->effects_reduced && game_effects == 2 && !row_restart(ef) && !strcmp(getenv("AG_EFFECTS"), "reduced"));
         assert(gfx_ini_get("effects", ev, sizeof ev) && !strcmp(ev, "reduced"));
         change(ef, -1, 0); assert(!gfx_options()->effects_reduced && game_effects == 1);
+    }
+    {   /* audio_output (next start) and volume (live, 0 .. 200 %) */
+        int ao = row_of("audio_output"), vo = row_of("volume");
+        assert(!gfx_options()->surround && gfx_options()->volume == 1.0f);
+        assert(gfx_option_set("volume", "150") && gfx_options()->volume == 1.5f && gfx_option_set("volume", "999") && gfx_options()->volume == 2.0f);
+        assert(gfx_option_set("volume", "100") && gfx_options()->volume == 1.0f);
+        assert(ao >= 0 && row_count(ao) == 2 && k_rows[ao].apply == A_RESTART && vo >= 0 && row_count(vo) == 9 && k_rows[vo].apply == A_LIVE);
+        change(ao, 1, 0); assert(row_restart(ao) && !gfx_options()->surround);
+        change(ao, -1, 0); assert(!row_restart(ao));
+        change(vo, 1, 0); assert(gfx_options()->volume == 1.25f && !row_restart(vo));
+        change(vo, -1, 0); assert(gfx_options()->volume == 1.0f);
     }
     {   /* language: the game's own list, saved for the next start */
         int lr = row_of("language"); char lv[32];

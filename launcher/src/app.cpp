@@ -143,6 +143,9 @@ const std::vector<SettingDef>& setting_defs()
 		{"language", "Language", "The game's language; Auto follows the system's; next start", {{"auto", "Auto"}, GAME_LANGUAGES(LANG_OPTION)}, 4},
 #undef LANG_OPTION
 		{"frame_time_overlay", "Performance overlay", "Frame rate and frame time at the top right of the picture", {{"off", "Off"}, {"on", "On"}}, 4},
+		{"audio_output", "Audio output", "Surround sends the game's own 5.1 mix to your sound device; next start", {{"stereo", "Stereo"}, {"surround", "Surround (5.1)"}}, 4, "stereo"},
+		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
+			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
 		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 	};

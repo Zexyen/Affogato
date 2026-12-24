@@ -44,6 +44,8 @@ typedef struct {
     int ray_tracing;        /* [affogato] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env AG_RAY_TRACING wins */
     int hud_upscale;        /* [affogato] hud_upscale = off (0, default) | 2x (2) | 4x (4); nvn_vk_hudup.c (env AG_HUD_UPSCALE wins) */
     char language[16];      /* [affogato] language = auto ("") | a code: nn::oe::GetDesiredLanguage (nnmisc.c desired_language); env AG_LANGUAGE wins */
+    int surround;           /* [affogato] audio_output = stereo (0) | surround (1: the game's own 5.1 mix goes to the device, nnaudio.c); at the next start; env AG_AUDIO_CHANNELS wins */
+    float volume;           /* [affogato] volume = 0 .. 200 in the file, 0 .. 2 here (1 = the game's own level; above it loud passages can clip); live (nnaudio.c convert) */
     int effects_reduced;    /* [affogato] effects = game (0) | reduced (1); game_shim_eh.c game_effects, through AG_EFFECTS at the start */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */

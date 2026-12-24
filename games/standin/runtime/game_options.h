@@ -42,6 +42,14 @@
 #define GAME_HAS_XBOX_COLOURED 0
 #endif
 
+/* 1 = the game opens a 6-channel output (nn::audio::OpenDefaultAudioOut with 6 channels, "game asks ... 6 channels" in the
+ * log) and mixes 5.1 itself: the Audio output row is there. A game that asks the sound settings first gets the channel count
+ * from GetActiveAudioDeviceChannelCountForOutput (runtime/b3_imports.c); one that asks through another import needs its own
+ * handler, which answers by audio_surround_wanted() (runtime/nnaudio.c). */
+#ifndef GAME_HAS_SURROUND
+#define GAME_HAS_SURROUND 0
+#endif
+
 /* 1 = the row is there. The option itself is read and written either way (runtime/gfx_options.c). */
 static inline int game_row(const char *key) {
     if (!strcmp(key, "console_mode")) return GAME_NATIVE_H_DOCKED != GAME_NATIVE_H_HANDHELD;
@@ -49,6 +57,7 @@ static inline int game_row(const char *key) {
     if (!strcmp(key, "effects")) return GAME_HAS_EFFECTS;
     if (!strcmp(key, "mouse_spin")) return GAME_HAS_MOUSE_SPIN;
     if (!strcmp(key, "mash_assist")) return GAME_HAS_MASH_ASSIST;
+    if (!strcmp(key, "audio_output")) return GAME_HAS_SURROUND;
     if (!strcmp(key, "xbox_buttons")) return GAME_HAS_XBOX_COLOURED;
     return 1;
 }

@@ -170,6 +170,10 @@ static const Row k_rows[] = {
      {"auto", GAME_LANGUAGES(LANG_CODE)}, {"Auto", GAME_LANGUAGES(LANG_NAME)}, PG_GENERAL},
     {"frame_time_overlay", "Performance overlay", "The frame rate and the frame time of the last second, at the top right of the picture.", NULL, "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}, PG_GENERAL},
+    {"audio_output", "Audio output", "Stereo: the game mixes down to two channels, as a console set to stereo. Surround: the game's own 5.1 mix goes to your sound device (fewer speakers get it mixed down). Applies at the next start.", "AG_AUDIO_CHANNELS", "stereo", A_RESTART, 0,
+     {"stereo", "surround"}, {"Stereo", "Surround (5.1)"}, PG_GENERAL},
+    {"volume", "Volume", "The game's loudness. 100 % is the game's own level; above it the loudest passages can distort.", NULL, "100", A_LIVE, 0,
+     {"0", "25", "50", "75", "100", "125", "150", "175", "200"}, {"Muted", "25 %", "50 %", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %"}, PG_GENERAL},
     /* ---- On every tab ---- */
     {"quit", "Quit to desktop", "Ends the game, as closing its window does. Progress since the last save is lost. A asks once more first.", NULL, "quit", A_QUIT, 0,
      {"quit"}, {"Quit"}, PG_ALL},      /* issues 212, 277: a pad-only player in fullscreen had no way out */
