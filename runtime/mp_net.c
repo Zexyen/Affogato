@@ -403,6 +403,7 @@ static int      g_join_result;
 static uint8_t  g_join_out_info[MP_LDN_INFO_SIZE];
 static uint8_t  g_join_out_cfg[MP_LDN_CONFIG_SIZE];
 static uint8_t  g_join_assigned_id;
+static MpPeer   g_join_target;      /* the host asked: only its JOIN_ACK counts */
 
 /* Virtual UDP sockets */
 static VudpSock g_vudp[MP_MAX_VUDP];
@@ -1503,6 +1504,12 @@ static void mp_remove_node_locked(int idx) {
     g_net_info[0x67] = cnt;
 }
 
+/* the packet's sender is this peer: any PC of the LAN or the lobby can send one */
+static int mp_from_peer(const MpPeer *p, SteamId64 from_steam, uint32_t from_lan_ip_be, uint16_t from_lan_port) {
+    if (!p->connected) return 0;
+    return from_steam ? p->steam_id == from_steam : from_lan_ip_be && p->lan_ip_be == from_lan_ip_be && p->lan_port == from_lan_port;
+}
+
 static void mp_handle_packet(const uint8_t *buf, size_t len, SteamId64 from_steam,
                              uint32_t from_lan_ip_be, uint16_t from_lan_port) {
     if (!mp_check_hdr(buf, len)) return;
@@ -1540,12 +1547,11 @@ static void mp_handle_packet(const uint8_t *buf, size_t len, SteamId64 from_stea
     uint64_t now = mp_now_ms();
 
     /* Touch last_seen for sender */
+    int in_room = 0;
     for (int i = 0; i < MP_LDN_MAX_NODES; i++) {
-        if (!g_peers[i].connected) continue;
-        if ((from_steam && g_peers[i].steam_id == from_steam) ||
-            (from_lan_ip_be && g_peers[i].lan_ip_be == from_lan_ip_be && g_peers[i].lan_port == from_lan_port)) {
-            g_peers[i].last_seen_ms = now;
-        }
+        if (!mp_from_peer(&g_peers[i], from_steam, from_lan_ip_be, from_lan_port)) continue;
+        g_peers[i].last_seen_ms = now;
+        in_room = 1;
     }
 
     switch (type) {
@@ -1678,9 +1684,10 @@ static void mp_handle_packet(const uint8_t *buf, size_t len, SteamId64 from_stea
         break;
 
     case MP_PKT_JOIN_ACK:
-        if (g_join_pending && len >= 16 + MP_LDN_INFO_SIZE + MP_LDN_CONFIG_SIZE + MP_PEER_DIR_LEN) {
+        if (g_join_pending && mp_from_peer(&g_join_target, from_steam, from_lan_ip_be, from_lan_port) && len >= 16 + MP_LDN_INFO_SIZE + MP_LDN_CONFIG_SIZE + MP_PEER_DIR_LEN) {
             g_join_result = (int)rd_be32(buf + 8);
             g_join_assigned_id = buf[12];
+            if (g_join_result == 0 && (g_join_assigned_id < 1 || g_join_assigned_id >= MP_LDN_MAX_NODES)) g_join_result = 0x3ecb;      /* 0 is the host's own */
             mp_copy_netinfo(g_join_out_info, buf + 16);
             memcpy(g_join_out_cfg, buf + 16 + MP_LDN_INFO_SIZE, MP_LDN_CONFIG_SIZE);
             if (g_join_result == 0) {
@@ -1697,7 +1704,7 @@ static void mp_handle_packet(const uint8_t *buf, size_t len, SteamId64 from_stea
         break;
 
     case MP_PKT_NETINFO:
-        if (g_role == 2 && len >= MP_HDR_LEN + MP_LDN_INFO_SIZE + MP_PEER_DIR_LEN) {
+        if (g_role == 2 && mp_from_peer(&g_peers[0], from_steam, from_lan_ip_be, from_lan_port) && len >= MP_HDR_LEN + MP_LDN_INFO_SIZE + MP_PEER_DIR_LEN) {
             mp_copy_netinfo(g_net_info, buf + MP_HDR_LEN);
             mp_unpack_peer_dir(buf + MP_HDR_LEN + MP_LDN_INFO_SIZE, from_lan_ip_be, from_lan_port);
             do_notify = 1;
@@ -1712,7 +1719,7 @@ static void mp_handle_packet(const uint8_t *buf, size_t len, SteamId64 from_stea
         if (len >= MP_HDR_LEN + 8) {
             int reason = (int)rd_be32(buf + 8);
             uint8_t nid = buf[12];
-            if (g_role == 1 && nid >= 1 && nid < MP_LDN_MAX_NODES && g_peers[nid].connected) {
+            if (g_role == 1 && nid >= 1 && nid < MP_LDN_MAX_NODES && mp_from_peer(&g_peers[nid], from_steam, from_lan_ip_be, from_lan_port)) {
                 mp_remove_node_locked(nid);
                 mp_steam_publish_lobby_data_locked();
                 mp_broadcast_netinfo_locked(bcast_peers, &bcast_n, bcast_pkt);
@@ -1721,7 +1728,7 @@ static void mp_handle_packet(const uint8_t *buf, size_t len, SteamId64 from_stea
                 memcpy(notify_info, g_net_info, MP_LDN_INFO_SIZE);
                 memcpy(notify_cfg, g_net_cfg, MP_LDN_CONFIG_SIZE);
                 notify = g_notify_cb;
-            } else if (g_role == 2 && nid == 0) {
+            } else if (g_role == 2 && nid == 0 && mp_from_peer(&g_peers[0], from_steam, from_lan_ip_be, from_lan_port)) {
                 g_role = 0;
                 g_disc_reason = reason ? reason : MP_DISC_DESTROYED_BY_USER;
                 memset(g_peers, 0, sizeof g_peers);
@@ -1736,7 +1743,7 @@ static void mp_handle_packet(const uint8_t *buf, size_t len, SteamId64 from_stea
         break;
 
     case MP_PKT_PING:
-        if (len >= MP_HDR_LEN + 12) {
+        if (g_role && in_room && len >= MP_HDR_LEN + 12) {      /* a room left behind (its LEAVE lost) has to run into the other side's timeout */
             mp_write_hdr(reply_pkt, MP_PKT_PONG);
             reply_pkt[8] = g_local_node_id;
             reply_pkt[9] = reply_pkt[10] = reply_pkt[11] = 0;
@@ -2157,6 +2164,17 @@ static void mp_apply_options_locked(void) {
     mp_read_config();
     int want = g_cfg_mode;
 
+    if (want != g_active_mode && g_active_mode != MP_MODE_OFF) {      /* the room goes with its transport: left while that can still say so */
+        AcquireSRWLockExclusive(&g_mp_lock);
+        int role = g_role;
+        MpLdnNotifyFn notify = g_notify_cb;
+        ReleaseSRWLockExclusive(&g_mp_lock);
+        mp_host_stop(MP_DISC_DESTROYED_BY_USER);
+        mp_disconnect();
+        mp_pump_stop();                                    /* it reads the LAN socket closed below */
+        g_active_mode = MP_MODE_OFF;
+        if (role && notify) notify(role == 1 ? MP_LDN_AP_OPEN : MP_LDN_ST_OPEN, role == 1 ? MP_DISC_DESTROYED_BY_SYS : MP_DISC_DISCONNECTED_BY_SYS, NULL, NULL);
+    }
     if (want == MP_MODE_STEAM) {
         mp_lan_close();
         if (steam_load_and_init(g_cfg_appid)) {
@@ -2602,6 +2620,11 @@ int mp_connect(const uint8_t *target_info, const uint8_t *sec_cfg, const uint8_t
     g_join_pending = 1;
     g_join_done = 0;
     g_join_result = -1;
+    memset(&g_join_target, 0, sizeof g_join_target);
+    g_join_target.connected = 1;
+    g_join_target.steam_id = target.host_steam_id;
+    g_join_target.lan_ip_be = target.lan_ip_be;
+    g_join_target.lan_port = target.lan_port;
     g_disc_reason = MP_DISC_NONE;
     ReleaseSRWLockExclusive(&g_mp_lock);
 
