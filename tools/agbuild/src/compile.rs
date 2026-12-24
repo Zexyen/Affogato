@@ -392,7 +392,7 @@ fn big_functions(src: &Path, limit: usize) -> Vec<(usize, String, String)> {
 }
 
 fn is_data_only(name: &str) -> bool {
-    matches!(name, "table.c" | "imports.c")
+    matches!(name, "table.c" | "imports.c" | "mod_switches.c")
 }
 
 fn compile_one(c: &Cfg, name: &str, env: &dyn Fn(&mut Command)) -> (Option<i32>, String, f64, String) {

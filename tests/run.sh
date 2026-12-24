@@ -59,6 +59,9 @@ t language_pick_short -Werror -DSHORT_LIST -I games/standin/runtime tests/langua
 t mouse_spin -Wextra -Werror -lm
 t aspect_shape -D_GNU_SOURCE -Wextra -Werror -lm
 t mash_assist -Wextra -Werror
+t mods_ini
+t mp_net -Wextra -Werror "${POSIX[@]}" -DMP_NET_STANDALONE -DGAME_MULTIPLAYER=1 -I games/standin/runtime runtime/mp_net.c runtime/plat_posix.c "${LIBS[@]}"
+t mp_off -Wextra -Werror "${POSIX[@]}" -DMP_NET_STANDALONE -DGAME_MULTIPLAYER=0 -I games/standin/runtime tests/mp_net_test.c runtime/mp_net.c runtime/plat_posix.c "${LIBS[@]}"
 t nnaudio "${POSIX[@]}" -I runtime/split runtime/plat_posix.c -lm -lpthread
 if printf '#include <SDL3/SDL.h>\n' | "$CC" -fsyntax-only -x c - 2>/dev/null; then
     t kb_rebind "${POSIX[@]}" runtime/nnpad_sdl.c runtime/nnpad_renhdrum.c runtime/plat_posix.c -lSDL3 "${LIBS[@]}"

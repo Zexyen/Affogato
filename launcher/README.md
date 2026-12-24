@@ -61,8 +61,9 @@ runtime itself.
   progress. Stop sends SIGTERM (on Windows it ends the build's job object); the next build resumes.
 - **Button hints.** The footer shows the game's own prompts (`gen:glyph`, drawn by `runtime/prompt_art.h`): those of the
   device used last, or of `button_prompts` in `config/controllers.ini` when that names one (read at start).
-- **Mods.** Listed with `agbuild mods-tree`; switches are written to `config/mods.ini` (the rules: `tools/agbuild/README.md`, "Mods"). Code mods need a rebuild
-  from the mods step, data mods apply at the next start.
+- **Mods.** Listed with `agbuild mods-tree`; switches are written to `config/mods.ini` (the rules: `tools/agbuild/README.md`, "Mods"). Most code
+  mods are built in once and then switch without a rebuild, at the next start or in the game (PC Settings, Mods); the
+  others rebuild from the mods step. Data mods apply at the next start.
 - **Settings.** The rows are `setting_defs` in `src/app.cpp`, the same as the in-game panel's (`runtime/pcmenu.c`) and
   `recomplauncher.json`'s. A row that needs a hook in the game stays hidden until `game_options.h` in the game folder says
   the game has it. Graphics preset (Low, Medium, High, Ultra) sets several rows at once from `GAME_GFX_PRESETS` in the same

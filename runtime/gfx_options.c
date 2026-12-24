@@ -153,6 +153,29 @@ static const char *const k_default_ini =
 ";   Applies while the game runs.\r\n"
 "volume = 100\r\n"
 "\r\n"
+"; multiplayer = off | steam | lan      (applies while the game runs)\r\n"
+";   The game's local wireless play with other players. Only for a game that has it (docs/MULTIPLAYER.md).\r\n"
+";   steam: rooms are Steam lobbies and the packets go through Steam's relay: no port forwarding. Needs Steam running and a\r\n"
+";   64-bit Steamworks library, looked for beside the game and in your Steam libraries. lan: this network, and other copies\r\n"
+";   on this PC. off: wireless is on, nobody is nearby.\r\n"
+"multiplayer = off\r\n"
+"\r\n"
+"; steam_lobby_privacy = friends | public | private      (applies while the game runs)\r\n"
+";   Who sees and can join a room you host over Steam. private: by an invite or the lobby code only.\r\n"
+"steam_lobby_privacy = friends\r\n"
+"\r\n"
+"; steam_appid = auto | <number>      (applies at the next start)\r\n"
+";   The Steam app the lobbies belong to. auto: the game's own. The environment variable AG_STEAM_APPID wins.\r\n"
+"steam_appid = auto\r\n"
+"\r\n"
+"; lan_port = auto | 1 .. 65535      (applies at the next start)\r\n"
+";   The first UDP port of multiplayer = lan. auto: the game's own. The environment variable AG_LAN_PORT wins.\r\n"
+"lan_port = auto\r\n"
+"\r\n"
+"; lan_host = <address>[:<port>]\r\n"
+";   A host multiplayer = lan also asks directly, for a VPN that carries no broadcasts. AG_LAN_HOST wins.\r\n"
+"lan_host =\r\n"
+"\r\n"
 "; frame_rate = 60      (60 .. 960; any integer in this range)\r\n"
 ";   60: 60 fps. 61 .. 960: the game's frame clock measures real time (its 1.0 floor lowered,\r\n"
 ";   games/standin/runtime/game_shim_eh.c h_frame_clock) and the runtime paces the game at this value; cutscenes\r\n"
@@ -392,6 +415,11 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias")) { }      /* [witchtime] keys of older files: not used any more */
         else if (!_stricmp(key, "audio_output")) o->surround = !_stricmp(val, "surround");
         else if (!_stricmp(key, "volume")) { float v = (float)atof(val) / 100.0f; o->volume = v > 2.0f ? 2.0f : v > 0.0f ? v : 0.0f; }
+        else if (!_stricmp(key, "multiplayer")) o->multiplayer = !_stricmp(val, "steam") ? 1 : !_stricmp(val, "lan") ? 2 : 0;
+        else if (!_stricmp(key, "steam_lobby_privacy")) o->steam_lobby_privacy = !_stricmp(val, "public") ? 1 : !_stricmp(val, "private") ? 2 : 0;
+        else if (!_stricmp(key, "steam_appid")) { int v = atoi(val); o->steam_appid = v > 0 ? v : 0; }
+        else if (!_stricmp(key, "lan_port")) { int v = atoi(val); o->lan_port = v > 0 && v <= 65535 ? v : 0; }
+        else if (!_stricmp(key, "lan_host")) snprintf(o->lan_host, sizeof o->lan_host, "%s", val);
         else if (!_stricmp(key, "frame_time_overlay")) o->overlay = !_stricmp(val, "on") || !strcmp(val, "1");
         else if (!_stricmp(key, "profile")) old_low = !_stricmp(val, "low");      /* a key of older files: the presets replaced it (gfx_ini_refresh) */
         else if (!_stricmp(key, "shader_wait")) o->shader_skip = !_stricmp(val, "skip");
@@ -701,6 +729,7 @@ int gfx_option_set(const char *key, const char *val) {
     g_opt.ambient_occlusion = t.ambient_occlusion; g_opt.ao_strength = t.ao_strength; g_opt.ao_radius = t.ao_radius;
     g_opt.model_lod_high = t.model_lod_high; g_opt.effects_reduced = t.effects_reduced; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb;      /* [witchtime] nvn_vk_draw.c reads them at every present */
+    g_opt.multiplayer = t.multiplayer; g_opt.steam_lobby_privacy = t.steam_lobby_privacy;
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);
     return 1;

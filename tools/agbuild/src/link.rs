@@ -67,6 +67,7 @@ const HOST_SOURCES: &[&str] = &[
     "sdklift_rt.c",
     "nnsdk2.c",
     "nnnet.c",
+    "mp_net.c",
     "nnfsdir.c",
     "nnunwind.c",
     "nvn_sdk.c",
@@ -140,6 +141,12 @@ const GLSLANG_LIBS: &str = "-lglslang -lglslang-default-resource-limits";
 const GAME_EXPORTS: (&[&str], &[&str]) = (
     &["game_bind", "game_eh_bind"],
     &[
+        "game_mod_count",
+        "game_mod_keys",
+        "game_mod_default",
+        "game_mod_on",
+        "game_mod_names",
+        "game_mod_patched",
         "sdk_data",
         "sdk_data_count",
         "sdk_fns",

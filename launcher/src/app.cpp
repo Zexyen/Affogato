@@ -79,6 +79,7 @@ struct SettingDef {
 #define UPSCALER_NOTE "DLSS: Windows/Linux PCs; FSR 4, XeSS: Windows"
 #endif
 // The rows, names and values of the game's own PC settings panel (runtime/pcmenu.c), in its order, so the two read alike.
+// recomplauncher.json has the same rows (tools/agbuild/tests/recomplauncher.rs reads this table and compares).
 const std::vector<SettingDef>& setting_defs()
 {
 	static const std::vector<SettingDef> d = {
@@ -99,7 +100,7 @@ const std::vector<SettingDef>& setting_defs()
 			1, "1.0"},
 		{"shadow_scale", "Shadow resolution", "Shadow map multiplier. Higher values use more GPU and VRAM.", {{"1", "1 ×"}, {"2", "2 ×"}, {"4", "4 ×"}}, 1, "1"},
 		{"console_mode", "Console mode", "Handheld renders smaller, lighter on the GPU; next start", {{"docked", "Docked"}, {"handheld", "Handheld"}}, 1},
-		{"ray_tracing", "Ray tracing (Experimental)", "Experimental Vulkan hardware ray tracing (Path tracing or Hybrid); press F6 in-game to cycle live",
+		{"ray_tracing", "Ray tracing (Experimental)", "Vulkan hardware ray tracing; F6 in the game cycles it live",
 			{{"off", "Off"}, {"path_tracing", "Path tracing"}, {"hybrid", "Hybrid"}}, 1, "off"},
 		{"upscaler", "Upscaling", UPSCALER_NOTE,
 			{{"off", "Off"}, {"fsr3", "FSR 3 Native AA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"}, {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_ultra_performance", "FSR 3 Ultra Performance"},
@@ -163,6 +164,8 @@ const std::vector<SettingDef>& setting_defs()
 		{"audio_output", "Audio output", "Surround sends the game's own 5.1 mix to your sound device; next start", {{"stereo", "Stereo"}, {"surround", "Surround (5.1)"}}, 4, "stereo"},
 		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
 			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
+		{"multiplayer", "Play over", "The game's local wireless play with other players: Steam lobbies (Steam must be running) or this network", {{"off", "Off"}, {"steam", "Steam"}, {"lan", "LAN"}}, 4, "off"},
+		{"steam_lobby_privacy", "Steam lobby privacy", "Who sees and can join a room you host over Steam", {{"friends", "Friends only"}, {"public", "Public"}, {"private", "Private"}}, 4, "friends"},
 		// the launcher's own (config/launcher.ini; the game never reads it): App::sound, update::check
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 		{"check_updates", "Check for updates", "Asks GitHub for a newer release at each start", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
@@ -404,6 +407,8 @@ bool App::init(int argc, char** argv)
 			returned_code = std::atoi(argv[i + 1]);
 		else if (!std::strcmp(argv[i], "--play"))
 			want_play = play_only = true;
+		else if (!std::strcmp(argv[i], "+connect_lobby") && i + 1 < argc)      // Steam started it from an invite: mp_net.c takes it from here
+			set_env("AG_JOIN_LOBBY", argv[++i], true);
 	if (returned_code == PROGRAM_SWITCH_EXIT)
 	{                                            // the game ended with nn::oe::ExecuteProgram: the program it asked for, now
 		const int p = program_switch_target(paths);
@@ -1422,14 +1427,15 @@ void App::refresh_mods()
 	int on = 0, code_on = 0;
 	for (const ModEntry& m : mod_entries)
 	{
-		mods.push_back({m.label, m.note.empty() ? (m.code ? (m.data ? "Code patches and data files" : "Code patches") : "Data files, read at start") : m.note,
+		mods.push_back({m.label, m.note.empty() ? (m.code ? (m.live ? (m.data ? "Code patches and data files, switched in the game too" : "Code patches, switched in the game too")
+			: (m.data ? "Code patches and data files" : "Code patches")) : "Data files, read at start") : m.note,
 			m.code ? (m.data ? "CODE + DATA" : "CODE") : "DATA", m.on});
 		on += m.on;
 		code_on += m.on && m.code;
 	}
 	mods_error = error;
 	mods_summary = mods.empty() ? "No mods found." : std::to_string(on) + (on == 1 ? " mod on, " : " mods on, ") + std::to_string(code_on) +
-		" of them in code. Changing a code mod rebuilds part of the game.";
+		" of them in code. A code mod built in once also switches in the game (PC Settings, Mods); others rebuild part of the game.";
 	for (const char* v : {"mods", "mods_error", "mods_summary", "mods_rebuild"})
 		model.DirtyVariable(v);
 }
@@ -1441,7 +1447,7 @@ void App::toggle_mod(int index)
 	ModEntry& m = mod_entries[size_t(index)];
 	m.on = !m.on;
 	ini_set(paths.config + "/mods.ini", "mods", m.key, m.on ? "on" : "off");
-	if (m.code)
+	if (m.code && !m.live)
 		mods_rebuild = true;
 	refresh_mods();
 	sound(0);
@@ -1761,8 +1767,8 @@ void App::dump_changed()
 std::vector<std::string> App::dump_args() const
 {
 	std::vector<std::string> args = {"--dump", dump};
-	if (is_package && !update_file.empty())
-		args.insert(args.end(), {"--update", update_file});
+	if (is_package)                            // an emptied box is said too: left out, agbuild takes the last build's update
+		args.push_back("--update=" + update_file);
 	if (is_package && !is_nup && !keys_file.empty())
 		args.insert(args.end(), {"--keys", keys_file});
 	return args;

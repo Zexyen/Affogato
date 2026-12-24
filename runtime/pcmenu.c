@@ -25,6 +25,10 @@
  * The rows stand on tabs (PG_DISPLAY .. PG_GENERAL: L / R, Q / E, Tab or a click), and the two remapping pages open from Controls;
  * a page with more rows than fit scrolls, with the wheel or a bar to click or drag. A new row: one entry in k_rows with the page it goes on
  * (its place there is its place in the table), and gfx_options.c's reader and gfx_option_set for its key.
+ * The Mods tab is there only when a mod in the mods folder has code mod switches (nnfs.c mod_switch_mod_count): a row a mod,
+ * Off / On, On while any of its switches runs. A change switches the game's code while the panel holds the game (each thread
+ * at its next SDK call: a mod works as the game next runs its code, one that sets a value once only after a reload) and
+ * writes config/mods.ini, so the next start keeps it. The rows are read from nnfs.c when the panel opens and the tab is entered.
  * Test aids: AG_PCMENU_SHOT=<folder> (nvn_vk_pcmenu.c), AG_PCMENU_OPEN=<seconds> opens it that long after the first pad
  * read (for scripted runs without keys), AG_PCMENU_LOG=1 logs each input step. */
 #include <windows.h>
@@ -64,16 +68,30 @@ int display_window_apply(void);
 void display_quit(void);                                   /* the window's close, asked from here */
 void display_mouse_want(int on);
 int display_mouse_wheel_take(void);
+int mod_switch_mod_count(void);                            /* nnfs.c: the mods with code mod switches (0: no Mods tab) */
+const char *mod_switch_mod_name(int i);                    /* the mod's folder name */
+int mod_switch_mod_get(int i);                             /* 1 when any of its switches runs now */
+int mod_switch_mod_set(int i, int on);                     /* writes mods.ini and switches the game's code; 0: mods.ini not written; 2: written, but its blocks are off */
 
-/* A_PROMPTS..A_LAYOUT, A_MCAM..A_PAD_RESET: keys of controllers.ini (A_PADKEY: one of k_pad_keys). A_PAGE_*: subpages for Keyboard & Mouse and Controller remapping. A_GFX_PRESET: sets the rows of k_presets. A_QUIT: ends the game. */
+int display_clipboard_set(const char *text);
+int display_clipboard_get(char *out, size_t cap);
+void mp_apply_options(void);                               /* mp_net.c */
+void mp_status_text(char *buf, size_t cap);
+int  mp_lobby_code(char *buf, size_t cap);
+int  mp_open_steam_invite(void);
+int  mp_join_by_code(const char *code, char *msg_out, size_t msg_cap);
+void mp_leave_lobby(void);
+
+/* A_PROMPTS..A_LAYOUT, A_MCAM..A_PAD_RESET: keys of controllers.ini (A_PADKEY: one of k_pad_keys). A_PAGE_*: subpages for Keyboard & Mouse and Controller remapping. A_GFX_PRESET: sets the rows of k_presets. A_QUIT: ends the game. A_MOD: the Mods tab's rows, slot = the mod. A_MP_*: the Multiplayer tab's; from A_MP_STATUS on they are not options. */
 enum {
     A_LIVE, A_CUT, A_MODEL, A_EFFECTS, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_GFX_PRESET,
     A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_PAGE_KB, A_PAGE_PAD, A_QUIT,
     A_MCAM, A_MSENS, A_MINV, A_KB_BIND, A_KB_RESET,
-    A_PAD_BIND, A_PAD_RESET, A_PADKEY
+    A_PAD_BIND, A_PAD_RESET, A_PADKEY, A_MOD,
+    A_MP_LIVE, A_MP_STATUS, A_MP_INVITE, A_MP_COPY, A_MP_JOIN, A_MP_LEAVE
 };
-enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLS, PG_GENERAL, PG_TABS, PG_KB = PG_TABS, PG_PAD, PG_ALL = -1 };      /* PG_TABS: how many are tabs; PG_ALL: on every tab */
-static const char *const k_tabs[PG_TABS] = {"Display", "Graphics", "Controls", "General"};
+enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLS, PG_GENERAL, PG_MP, PG_MODS, PG_TABS, PG_KB = PG_TABS, PG_PAD, PG_ALL = -1 };      /* PG_TABS: how many are tabs; PG_ALL: on every tab */
+static const char *const k_tabs[PG_TABS] = {"Display", "Graphics", "Controls", "General", "Multiplayer", "Mods"};
 #define ROW_VALUES 32                                      /* (the values end with a NULL) */
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
@@ -83,6 +101,9 @@ typedef struct {
 } Row;
 #define KB_ROW(key, label, slot) {key, label, "Enter or click to bind a key or mouse button (swaps if used). Left / Right choose the first or second key. Del or right-click unbinds it.", NULL, NULL, A_KB_BIND, 0, {0}, {0}, PG_KB, slot}
 #define PAD_ROW(key, label, slot) {key, label, "A / Enter to press a controller button (swaps if used), Left / Right to cycle, Del / X / right-click to unbind.", NULL, NULL, A_PAD_BIND, 0, {0}, {0}, PG_PAD, slot}
+/* not keys of graphics.ini; the label is the mod's folder name (row_label) */
+#define MOD_ROW(n) {"mod_" #n, "Code mod", "A code mod from the mods folder. It switches now and works as the game next runs its code (some only after a reload), and stays so at the next start (config/mods.ini).", NULL, "on", A_MOD, 0, {"off", "on"}, {"Off", "On"}, PG_MODS, n}
+#define NMOD 32                                            /* shortcut: mods past the 32nd get no row; raise NMOD (and the MOD_ROWs) if players have more */
 static const Row k_rows[] = {
     /* ---- Display ---- */
     {"window", "Display mode", "Windowed: a window of the size below. Borderless and fullscreen cover the monitor the window is on.", NULL, "windowed", A_WINDOW, 0,
@@ -196,6 +217,26 @@ static const Row k_rows[] = {
      {"stereo", "surround"}, {"Stereo", "Surround (5.1)"}, PG_GENERAL},
     {"volume", "Volume", "The game's loudness. 100 % is the game's own level; above it the loudest passages can distort.", NULL, "100", A_LIVE, 0,
      {"0", "25", "50", "75", "100", "125", "150", "175", "200"}, {"Muted", "25 %", "50 %", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %"}, PG_GENERAL},
+    /* ---- Multiplayer: there with the game's GAME_MULTIPLAYER (games/<slug>/runtime/mp_game.h) ---- */
+    {"mp_status", "Status", "What the connection does now. Rooms are made and joined in the game itself: open its " GAME_MP_WHERE ".", NULL, "", A_MP_STATUS, 0,
+     {"status"}, {""}, PG_MP},
+    {"multiplayer", "Play over", "The game's " GAME_MP_WHERE " with other players. Steam: rooms are Steam lobbies, no port forwarding; Steam must be running. LAN: this network. Off: nobody is nearby.", "AG_MULTIPLAYER", "off", A_MP_LIVE, 0,
+     {"off", "steam", "lan"}, {"Off", "Steam", "LAN"}, PG_MP},
+    {"steam_lobby_privacy", "Steam lobby privacy", "Who sees and can join a room you host over Steam. A private room is joined by an invite or its lobby code.", NULL, "friends", A_MP_LIVE, 0,
+     {"friends", "public", "private"}, {"Friends only", "Public", "Private"}, PG_MP},
+    {"mp_invite", "Invite Steam friends", "Opens Steam's invite window for the room you are in.", NULL, "invite", A_MP_INVITE, 0,
+     {"invite"}, {"Invite"}, PG_MP},
+    {"mp_copy", "Copy lobby code", "Copies the room's " GAME_MP_CODE_PREFIX "... code (LAN: its address) to the clipboard, to send to a friend.", NULL, "copy", A_MP_COPY, 0,
+     {"copy"}, {"Copy"}, PG_MP},
+    {"mp_join", "Join from clipboard", "Takes a " GAME_MP_CODE_PREFIX "... lobby code, a steam://joinlobby link or a LAN address from the clipboard. Then open the game's " GAME_MP_WHERE ".", NULL, "join", A_MP_JOIN, 0,
+     {"join"}, {"Join"}, PG_MP},
+    {"mp_leave", "Leave lobby", "Leaves the room, or forgets a lobby code that waits to be joined.", NULL, "leave", A_MP_LEAVE, 0,
+     {"leave"}, {"Leave"}, PG_MP},
+    /* ---- Mods: a slot a mod (shown while n < mod_switch_mod_count()) ---- */
+    MOD_ROW(0), MOD_ROW(1), MOD_ROW(2), MOD_ROW(3), MOD_ROW(4), MOD_ROW(5), MOD_ROW(6), MOD_ROW(7),
+    MOD_ROW(8), MOD_ROW(9), MOD_ROW(10), MOD_ROW(11), MOD_ROW(12), MOD_ROW(13), MOD_ROW(14), MOD_ROW(15),
+    MOD_ROW(16), MOD_ROW(17), MOD_ROW(18), MOD_ROW(19), MOD_ROW(20), MOD_ROW(21), MOD_ROW(22), MOD_ROW(23),
+    MOD_ROW(24), MOD_ROW(25), MOD_ROW(26), MOD_ROW(27), MOD_ROW(28), MOD_ROW(29), MOD_ROW(30), MOD_ROW(31),
     /* ---- On every tab ---- */
     {"quit", "Quit to desktop", "Ends the game, as closing its window does. Progress since the last save is lost. A asks once more first.", NULL, "quit", A_QUIT, 0,
      {"quit"}, {"Quit"}, PG_ALL},      /* issues 212, 277: a pad-only player in fullscreen had no way out */
@@ -293,6 +334,7 @@ static int g_page, g_scroll, g_tab_sel;                    /* PG_*; the first ro
 static int g_tab_x[PG_TABS][2], g_tab_y[2];                /* where the tabs were drawn (for clicks) */
 static int g_cap = -1, g_cap_armed;                        /* row index currently waiting for press-to-bind capture (-1 = none) */
 static ULONGLONG g_cap_t;
+static int g_mods;                                         /* the mods with switches (0: no Mods tab) */
 static int g_kb_col;                                       /* the key of a binding the keyboard page's rows act on: 0 the first, 1 the second */
 static char g_status[96];                                  /* transient confirmation note under the rows */
 static int g_fam, g_letter;                                /* the button names of the hints */
@@ -347,7 +389,15 @@ static void controls_sync(void) {                          /* refresh the PG_KB 
         }
     }
 }
+static void mods_show(void) {                              /* the Mods rows from nnfs.c as it is now */
+    g_mods = mod_switch_mod_count();
+    if (g_mods > NMOD) g_mods = NMOD;
+    for (int i = 0; i < NROW; i++)
+        if (k_rows[i].apply == A_MOD) { g_shown[i] = k_rows[i].slot < g_mods; g_cur[i] = g_start[i] = g_shown[i] && mod_switch_mod_get(k_rows[i].slot) != 0; }
+}
+static int tab_on(int t) { return t == PG_MODS ? g_mods > 0 : t != PG_MP || GAME_MULTIPLAYER; }
 static void page_switch(int page, int restore_sel) {
+    if (page == PG_MODS) mods_show();
     if (g_page < PG_TABS && page >= PG_TABS) g_tab_sel = g_sel;
     g_page = page; g_cap = -1; g_kb_col = 0; g_quit_ask = 0; g_reset_ask = 0; g_status[0] = 0; g_scroll = 0;
     if (page >= PG_TABS) controls_sync();
@@ -360,7 +410,10 @@ static void page_switch(int page, int restore_sel) {
     ensure_visible();
 }
 static void page_go(void) { page_switch(PG_DISPLAY, -1); }          /* the first row shown on the first tab */
-static void tab_go(int tab) { page_switch((tab + PG_TABS) % PG_TABS, -1); }
+static void tab_go(int tab, int dir) {                     /* the tab, or the next one shown that way */
+    do tab = (tab + PG_TABS) % PG_TABS; while (!tab_on(tab) && (tab += dir, 1));
+    page_switch(tab, -1);
+}
 static int preset_row(int m) {                             /* the row of the preset's key m, -1 when this game does not have it */
     int j = 0;
     while (j < NROW && strcmp(k_rows[j].key, k_presets[m].key)) j++;
@@ -388,9 +441,10 @@ static void menu_init(void) {                              /* the first opening:
     char v[64];
     for (int i = 0; i < NROW; i++) {
         const Row *r = &k_rows[i];
-        if (r->apply == A_KB_BIND || r->apply == A_PAD_BIND || r->apply == A_KB_RESET || r->apply == A_PAD_RESET || r->apply == A_PAGE_KB || r->apply == A_PAGE_PAD || r->apply == A_QUIT) {
+        if (r->apply == A_KB_BIND || r->apply == A_PAD_BIND || r->apply == A_KB_RESET || r->apply == A_PAD_RESET || r->apply == A_PAGE_KB || r->apply == A_PAGE_PAD || r->apply == A_QUIT || r->apply >= A_MP_STATUS) {
             g_shown[i] = 1; g_cur[i] = 0; g_start[i] = 0; g_lock_why[i] = 0; continue;
         }
+        if (r->apply == A_MOD) continue;                   /* (mods_show) */
         int have = r->apply == A_SIZE || r->apply == A_PROMPTS || r->apply == A_MENU_SWAP || r->apply == A_LAYOUT ||
                    r->apply == A_MCAM || r->apply == A_MSENS || r->apply == A_MINV || r->apply == A_PADKEY || gfx_ini_get(r->key, v, sizeof v);
         if (r->apply == A_WINDOW) { static const char *const w[3] = {"windowed", "borderless", "fullscreen"}; snprintf(v, sizeof v, "%s", w[o->window_mode]); have = 1; }      /* [affogato] what runs: Big Picture's borderless included (gfx_options.c) */
@@ -598,9 +652,14 @@ static const char *pad_name(int b) {                       /* the button on a pa
     if (b >= 6 && b <= 11) return (g_fam == 3 ? xb : ps)[b - 6];
     return sw[b];
 }
+static const char *row_label(int i) {
+    const char *n = k_rows[i].apply == A_MOD ? mod_switch_mod_name(k_rows[i].slot) : "";
+    return n && *n ? n : k_rows[i].label;
+}
 static const char *val_name(int i) {
     static char buf[64];
     const Row *r = &k_rows[i];
+    if (r->apply == A_MP_STATUS) { mp_status_text(buf, sizeof buf); return buf; }
     if (i == g_cap) return r->apply == A_KB_BIND ? "Press a key..." : "Press a button...";
     if (r->apply == A_QUIT && g_quit_ask) return "Press again to quit";
     if ((r->apply == A_KB_RESET || r->apply == A_PAD_RESET) && g_reset_ask) return "Press again to reset";
@@ -738,6 +797,8 @@ static void draw_panel_words(int W, int H, float s) {
         int tb = ty + (int)(ttl * 1.05f + 20 * s);
         g_tab_y[0] = tb - (int)(20 * s); g_tab_y[1] = tb + (int)(12 * s);
         for (int t = 0; t < PG_TABS; t++) {
+            g_tab_x[t][0] = g_tab_x[t][1] = 0;
+            if (!tab_on(t)) continue;
             float w = text_w(&g_f_uib, k_tabs[t], px, 0.3f * s);
             text(&g_f_uib, x, tb, k_tabs[t], px, t == g_page ? C_WHITE : C_MUTED, 0.3f * s);
             if (t == g_page) rrect(x, tb + 6 * s, w, 3 * s, 1.5f * s, C_ACCENT, 1);
@@ -772,7 +833,20 @@ static void draw_panel_words(int W, int H, float s) {
             rect((int)left, y + (int)rowh - 1, (int)width, 1, C_DIVIDER, 0.85f);
         }
         Rgb tc = g_lock_why[i] ? C_MUTED : sel ? C_WHITE : C_TEXT;
-        text(sel ? &g_f_uib : &g_f_ui, left + 16 * s, base, r->label, rpx, tc, 0.2f * s);
+        const stbtt_fontinfo *lf = sel ? &g_f_uib : &g_f_ui;
+        const char *lab = row_label(i);
+        char cut[64];
+        float lw = vx0 - 16 * s - (left + 16 * s);
+        if (r->apply == A_MOD && text_w(lf, lab, rpx, 0.2f * s) > lw) {      /* a long mod folder name: cut with an ellipsis before the value */
+            size_t n = strlen(lab) < sizeof cut - 4 ? strlen(lab) : sizeof cut - 4;
+            for (;; n--) {
+                while (n && ((unsigned char)lab[n] & 0xC0) == 0x80) n--;      /* (a whole UTF-8 character) */
+                memcpy(cut, lab, n); memcpy(cut + n, "\xE2\x80\xA6", 4);
+                if (!n || text_w(lf, cut, rpx, 0.2f * s) <= lw) break;
+            }
+            lab = cut;
+        }
+        text(lf, left + 16 * s, base, lab, rpx, tc, 0.2f * s);
         if (r->apply == A_KB_BIND) {                       /* the two keys side by side, the one Enter and Del act on underlined */
             int p = nnpad_kb_vk(r->slot);
             for (int c = 0; c < 2; c++) {
@@ -793,7 +867,7 @@ static void draw_panel_words(int W, int H, float s) {
         Rgb vc = g_lock_why[i] ? C_MUTED : cap ? C_WHITE : (!strcmp(v, "Unbound") ? C_MUTED : sel ? C_ACCENT_HI : C_ACCENT);
         text(&g_f_uib, (vx0 + vx1) / 2 - vw / 2, base, v, dvpx, vc, 0);
         int arrows = !g_lock_why[i] && !cap && r->apply != A_PAGE_KB && r->apply != A_PAGE_PAD &&
-                     r->apply != A_QUIT && r->apply != A_KB_RESET && r->apply != A_PAD_RESET;
+                     r->apply != A_QUIT && r->apply != A_KB_RESET && r->apply != A_PAD_RESET && r->apply < A_MP_STATUS;
         if (arrows) {
             text_a(&g_f_ui, vx0, base, "\xE2\x80\xB9", vpx * 1.2f, sel ? C_WHITE : C_MUTED, 0, sel ? 1 : 0.7f);
             text_a(&g_f_ui, vx1 - text_w(&g_f_ui, "\xE2\x80\xBA", vpx * 1.2f, 0), base, "\xE2\x80\xBA", vpx * 1.2f, sel ? C_WHITE : C_MUTED, 0, sel ? 1 : 0.7f);
@@ -854,7 +928,8 @@ static void draw_panel_words(int W, int H, float s) {
     else snprintf(fl, sizeof fl, "%s", k_rows[g_sel].apply == A_KB_BIND || k_rows[g_sel].apply == A_PAD_BIND ? "Del / Right-click: Unbind" : "F1  \xC2\xB7  Start + Select");
     text(&g_f_ui, left, fb, fl, 13 * s, C_MUTED, 0.3f * s);
     const char *act = (k_rows[g_sel].apply == A_KB_BIND || k_rows[g_sel].apply == A_PAD_BIND) ? "Bind"
-                    : (k_rows[g_sel].apply == A_PAGE_KB || k_rows[g_sel].apply == A_PAGE_PAD) ? "Open" : "Change";
+                    : (k_rows[g_sel].apply == A_PAGE_KB || k_rows[g_sel].apply == A_PAGE_PAD) ? "Open"
+                    : k_rows[g_sel].apply >= A_MP_STATUS ? "Select" : "Change";
     const char *close = g_page >= PG_TABS ? "Back" : "Close";
     float wc = hint_btn(0, fb, fpx, g_swap ? 1 : 0, act, C_TEXT, C_FOOT, C_TEXT, 0);
     float wb = hint_btn(0, fb, fpx, g_swap ? 0 : 1, close, C_TEXT, C_FOOT, C_TEXT, 0);
@@ -1080,7 +1155,7 @@ static void add_work(LONG bit) { LONG o; do o = g_work; while (InterlockedCompar
 static void set_value(int i, int k) {                    /* value k of row i: written, and applied where it can be */
     const Row *r = &k_rows[i];
     if (g_lock_why[i] || k < 0 || k >= row_count(i) || k == g_cur[i]) return;
-    if (r->apply == A_PAGE_KB || r->apply == A_PAGE_PAD || r->apply == A_QUIT || r->apply == A_KB_BIND || r->apply == A_KB_RESET || r->apply == A_PAD_RESET) return;
+    if (r->apply == A_PAGE_KB || r->apply == A_PAGE_PAD || r->apply == A_QUIT || r->apply == A_KB_BIND || r->apply == A_KB_RESET || r->apply == A_PAD_RESET || r->apply >= A_MP_STATUS) return;
     if (r->apply == A_PAD_BIND) {
         int phys = k - 1;                                  /* 0 -> -1 (Unbound), 1..16 -> Pro button 0..15 */
         if (nnpad_pad_bind(r->slot, phys, phys >= 0)) {
@@ -1096,6 +1171,15 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
         return;
     }
     int ok;
+    if (r->apply == A_MOD) {                               /* the game's code now (the panel holds the game), mods.ini for the next start */
+        ok = mod_switch_mod_set(r->slot, k);
+        g_cur[i] = mod_switch_mod_get(r->slot);            /* what runs now: also when not written, or its blocks are off */
+        if (ok != 1) snprintf(g_status, sizeof g_status, "%s", ok ? "Its blocks are off: turn them on in the launcher's Mods window" : "config/mods.ini could not be written; not changed");
+        else g_status[0] = 0;
+        g_ver++;                                           /* (the note too, when the value stays) */
+        printf("pcmenu: mod %s = %s%s\n", row_label(i), r->val[k], ok == 1 ? " (applied)" : ok ? ": its blocks are off in config/mods.ini" : ": config/mods.ini could not be written");
+        return;
+    }
     if (r->apply == A_SIZE) { char w[16], h[16]; sscanf(r->val[k], "%15[0-9]x%15[0-9]", w, h); ok = gfx_option_set("width", w) && gfx_option_set("height", h); }
     else if (r->apply == A_PROMPTS) { ok = nnpad_prompts_set(r->val[k]); g_fam = nnpad_button_prompts(); g_letter = nnpad_prompts_by_letter(); }      /* the hints and the bind names follow */
     else if (r->apply == A_MENU_SWAP) ok = nnpad_menu_swap_set(r->val[k]);
@@ -1117,6 +1201,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     case A_SIZE: if (!display_window_apply()) g_nowin = 1; break;
     case A_SCALE: if (!g_open) add_work(4); break;         /* (the panel: when it closes) */
     case A_RESTART: if (!strcmp(r->key, "aspect_ratio") && g_lock_why[i + 1] != 1) g_lock_why[i + 1] = hud_locked(i) ? 4 : 0; break;      /* the HUD area below */
+    case A_MP_LIVE: mp_apply_options(); break;
     default: break;
     }
     preset_sync();                                         /* a key of a preset changed by hand: Custom, or the preset it now is */
@@ -1198,6 +1283,28 @@ static int activate(int i, int dir) {                      /* A or a click on a 
             snprintf(g_status, sizeof g_status, "Controller defaults restored");
             printf("pcmenu: controller defaults restored\n");
         }
+        return 1;
+    }
+    if (r->apply == A_MP_STATUS) return 1;
+    if (r->apply == A_MP_INVITE) {
+        snprintf(g_status, sizeof g_status, "%s", mp_open_steam_invite() ? "Steam's invite window is open" : "Host or join a Steam room first");
+        return 1;
+    }
+    if (r->apply == A_MP_COPY) {
+        char code[64];
+        if (mp_lobby_code(code, sizeof code) && display_clipboard_set(code)) snprintf(g_status, sizeof g_status, "Copied %s", code);
+        else snprintf(g_status, sizeof g_status, "No room: nothing to copy");
+        return 1;
+    }
+    if (r->apply == A_MP_JOIN) {
+        char clip[128];
+        display_clipboard_get(clip, sizeof clip);
+        mp_join_by_code(clip, g_status, sizeof g_status);
+        return 1;
+    }
+    if (r->apply == A_MP_LEAVE) {
+        mp_leave_lobby();
+        snprintf(g_status, sizeof g_status, "Left");
         return 1;
     }
     change(i, dir, 1);
@@ -1304,7 +1411,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
         }
         if (step && (dir == 3 || dir == 4) && k_rows[g_sel].apply == A_KB_BIND) { g_kb_col = dir == 4; g_ver++; }
         else if (step && (dir == 3 || dir == 4)) change(g_sel, dir == 3 ? -1 : 1, 0);
-        if (tab && tab != prev_tab && g_page < PG_TABS) tab_go(g_page + tab);
+        if (tab && tab != prev_tab && g_page < PG_TABS) tab_go(g_page + tab, tab);
         prev_tab = tab;
         if (ok && !prev_ok) { activate(g_sel, 1); g_ver++; }
         if (unbind && !prev_unbind && unbind_row(g_sel)) g_ver++;
@@ -1325,7 +1432,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
                     }
                 }
             for (int t = 0; t < PG_TABS && click && g_page < PG_TABS; t++)
-                if (py >= g_tab_y[0] && py < g_tab_y[1] && px >= g_tab_x[t][0] && px < g_tab_x[t][1]) { tab_go(t); break; }
+                if (py >= g_tab_y[0] && py < g_tab_y[1] && px >= g_tab_x[t][0] && px < g_tab_x[t][1]) { tab_go(t, 1); break; }
             if (md && g_sb_r[2] > 0 && px >= g_sb_r[0] && px < g_sb_r[0] + g_sb_r[2] && py >= g_sb_r[1] && py < g_sb_r[1] + g_sb_r[3]) {
                 int list[NROW], total = page_list(list), want = (py - g_sb_r[1]) * total / g_sb_r[3];      /* a click or drag on the scrollbar chooses the row at that height */
                 if (total > 0) { g_sel = list[want < total ? want : total - 1]; ensure_visible(); }
@@ -1340,6 +1447,11 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
             while (!row_on(g_sel) && g_sel > 0) g_sel--;
             if (!row_on(g_sel)) page_switch(g_page, -1);
             g_ver++;
+        }
+        if (g_page == PG_MP) {                             /* players come and go while the panel is open */
+            static char shown[64]; char st[64];
+            mp_status_text(st, sizeof st);
+            if (strcmp(st, shown)) { memcpy(shown, st, sizeof shown); g_ver++; }
         }
         if (g_sel != was_sel || g_page != was_page || g_scroll != was_scroll || memcmp(was_cur, g_cur, sizeof g_cur)) g_ver++;
         ReleaseSRWLockExclusive(&g_lock);
@@ -1381,6 +1493,7 @@ static void menu_open(const char *why) {
     g_fam = nnpad_button_prompts();
     g_letter = nnpad_prompts_by_letter();
     g_open_at = GetTickCount64(); g_close_at = 0;
+    mods_show();
     page_go();
     g_ver++;
     ReleaseSRWLockExclusive(&g_lock);

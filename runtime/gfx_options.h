@@ -53,6 +53,10 @@ typedef struct {
     int surround;           /* [affogato] audio_output = stereo (0) | surround (1: the game's own 5.1 mix goes to the device, nnaudio.c); at the next start; env AG_AUDIO_CHANNELS wins */
     float volume;           /* [affogato] volume = 0 .. 200 in the file, 0 .. 2 here (1 = the game's own level; above it loud passages can clip); live (nnaudio.c convert) */
     int effects_reduced;    /* [affogato] effects = game (0) | reduced (1); game_shim_eh.c game_effects, through AG_EFFECTS at the start */
+    int multiplayer;        /* [affogato] multiplayer = off (0) | steam (1) | lan (2): nn::ldn's transport (mp_net.c); live; env AG_MULTIPLAYER wins; counts only with the game's GAME_MULTIPLAYER */
+    int steam_lobby_privacy;/* [affogato] steam_lobby_privacy = friends (0) | public (1) | private (2); live */
+    int steam_appid, lan_port;      /* [affogato] steam_appid, lan_port: 0 = auto, the game's own (games/<slug>/runtime/mp_game.h); env AG_STEAM_APPID, AG_LAN_PORT win */
+    char lan_host[128];     /* [affogato] lan_host = <address>[:<port>] asked besides the broadcast; env AG_LAN_HOST wins */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: 60, or frame_rate above 60 (AG_PACE_120=0: 60 and the lifted limiter) */

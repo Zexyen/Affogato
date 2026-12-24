@@ -16,6 +16,9 @@ typedef struct {
     void (*sdk_dispatch)(Ctx *, uint64_t);           /* [witchtime] for gen/sdklift_gen.c, which is in the game library now */
     void (*sdk_host_call)(Ctx *, int);
     void (*sdk_trap_call)(Ctx *, const char *);
+    void *(*sdk_jmp_record)(Ctx *);                  /* SdkJmpRec * (sdklift.h): the lifted sdk's setjmp and longjmp */
+    void (*sdk_jmp_restore)(Ctx *, void *);
+    void (*sdk_longjmp)(Ctx *);
     void (*os_idle_poll)(void);                      /* os_threads.c, for a game's own spin loops (game_shim_eh.c) */
 } GameHost;
 
@@ -36,10 +39,13 @@ void guest_svc(Ctx *c, uint32_t number) { host.guest_svc(c, number); }
 void stx_diag(Ctx *c, uint64_t a, uint64_t expected, uint64_t seen, uint64_t v, int bits) { host.stx_diag(c, a, expected, seen, v, bits); }
 #ifdef _WIN32
 /* [witchtime] the lifted sdk (gen/sdklift_gen.c) is linked into game.dll with the player's other tables (runtime/split);
- * on Linux game.so finds these three in the runtime when it is loaded */
+ * on Linux game.so finds these in the runtime when it is loaded */
 void sdk_dispatch(Ctx *c, uint64_t addr) { host.sdk_dispatch(c, addr); }
 void sdk_host_call(Ctx *c, int index) { host.sdk_host_call(c, index); }
 void sdk_trap_call(Ctx *c, const char *name) { host.sdk_trap_call(c, name); }
+void *sdk_jmp_record(Ctx *c) { return host.sdk_jmp_record(c); }
+void sdk_jmp_restore(Ctx *c, void *r) { host.sdk_jmp_restore(c, r); }
+void sdk_longjmp(Ctx *c) { host.sdk_longjmp(c); }
 void os_idle_poll(void) { host.os_idle_poll(); }
 #endif
 #ifdef AG_GAME_NOSTDLIB

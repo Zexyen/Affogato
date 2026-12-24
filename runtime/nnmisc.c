@@ -21,6 +21,8 @@
 #include "hostrt.h"
 #include "gfx_options.h"
 #include "image_layout.h"          /* GUEST_RO_END: the start of main's data segment */
+#include "plat_hash.h"
+#include "nn_crypto_aes.h"
 
 #pragma comment(lib, "advapi32.lib")
 
@@ -390,6 +392,50 @@ static void socket_swap32(Ctx *c) { RET(bswap32((uint32_t)A0)); }
 #define SO(n) "_ZN2nn6socket" n
 #define LDN(n) "_ZN2nn3ldn" n
 
+/* nn::crypto's SHA-1 and AES-128 objects: Pia signs and encrypts its packets with them. The state lives in the game's
+ * object: nothing to free. */
+static void crypto_Sha1_Initialize(Ctx *c) {              /* (this) -> void; PlatHash is 96 B, fits inside 108 B Sha1Impl */
+    PlatHash h;
+    ph_init(&h, 1);
+    memcpy((void *)(uintptr_t)A0, &h, sizeof h);
+}
+static void crypto_Sha1_Update(Ctx *c) {                  /* (this, const void *data, size_t size) */
+    PlatHash h;
+    memcpy(&h, (const void *)(uintptr_t)A0, sizeof h);
+    if (A1 && A2) ph_update(&h, (const uint8_t *)(uintptr_t)A1, (size_t)A2);
+    memcpy((void *)(uintptr_t)A0, &h, sizeof h);
+}
+static void crypto_Sha1_GetHash(Ctx *c) {                 /* (this, void *out, size_t outSize) */
+    PlatHash h;
+    uint8_t digest[20];
+    memcpy(&h, (const void *)(uintptr_t)A0, sizeof h);
+    ph_final(&h, digest);
+    memcpy((void *)(uintptr_t)A1, digest, A2 < sizeof digest ? (size_t)A2 : sizeof digest);
+}
+static void crypto_Aes128_Initialize(Ctx *c) {            /* (this, const void *key, size_t keySize, bool isEncryption) */
+    if (!A0 || !A1 || A2 < 16) return;
+    uint8_t key[16], rk[176];
+    memcpy(key, (const void *)(uintptr_t)A1, 16);
+    aes128_expand_key(key, rk);
+    memcpy((void *)(uintptr_t)A0, rk, sizeof rk);
+}
+static void crypto_Aes128_EncryptBlock(Ctx *c) {          /* (this, void *dst, size_t dstSize, const void *src, size_t srcSize) */
+    if (!A0 || !A1 || !A3 || A2 < 16 || A4 < 16) return;
+    uint8_t rk[176], in[16], out[16];
+    memcpy(rk, (const void *)(uintptr_t)A0, sizeof rk);
+    memcpy(in, (const void *)(uintptr_t)A3, 16);
+    aes128_encrypt_block(rk, in, out);
+    memcpy((void *)(uintptr_t)A1, out, 16);
+}
+static void crypto_Aes128_DecryptBlock(Ctx *c) {          /* (this, void *dst, size_t dstSize, const void *src, size_t srcSize) */
+    if (!A0 || !A1 || !A3 || A2 < 16 || A4 < 16) return;
+    uint8_t rk[176], in[16], out[16];
+    memcpy(rk, (const void *)(uintptr_t)A0, sizeof rk);
+    memcpy(in, (const void *)(uintptr_t)A3, 16);
+    aes128_decrypt_block(rk, in, out);
+    memcpy((void *)(uintptr_t)A1, out, 16);
+}
+
 /* Replace whatever is registered: exact SDK behaviour for one small class (see nn::err above). */
 static const ImportDef replace_imports[] = {
     {"_ZN2nn2oe25TryPopNotificationMessageEPj", oe_TryPopNotificationMessage}, {"_ZN2nn2oe20GetCurrentFocusStateEv", oe_GetCurrentFocusState},
@@ -405,6 +451,12 @@ static const ImportDef replace_imports[] = {
 
 /* Only installed where no other file provides the function. */
 static const ImportDef fill_imports[] = {
+    /* nn::crypto */
+    {"_ZN2nn6crypto6detail8Sha1Impl10InitializeEv", crypto_Sha1_Initialize}, {"_ZN2nn6crypto6detail8Sha1Impl6UpdateEPKvm", crypto_Sha1_Update},
+    {"_ZN2nn6crypto6detail8Sha1Impl7GetHashEPvm", crypto_Sha1_GetHash},
+    {"_ZN2nn6crypto6detail7AesImplILm16EE10InitializeEPKvmb", crypto_Aes128_Initialize},
+    {"_ZNK2nn6crypto6detail7AesImplILm16EE12EncryptBlockEPvmPKvm", crypto_Aes128_EncryptBlock},
+    {"_ZNK2nn6crypto6detail7AesImplILm16EE12DecryptBlockEPvmPKvm", crypto_Aes128_DecryptBlock},
     /* C wrappers */
       {"nnosGetSystemTick", nnos_GetSystemTick},
     {"nnosGetSystemTickFrequency", nnos_GetSystemTickFrequency}, {"nnosConvertTickToNanoSeconds", nnos_ConvertTickToNanoSeconds},

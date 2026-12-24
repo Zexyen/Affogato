@@ -14,6 +14,7 @@
 #define GAME_HAS_AO 1
 #define GAME_HAS_ASPECT 1
 #define GAME_HAS_HUD_AREA 1
+#define GAME_MULTIPLAYER 1
 #include "../runtime/pcmenu.c"
 #include <assert.h>
 #include <sys/stat.h>
@@ -55,6 +56,25 @@ uint32_t nnhid_menu_pad(void) { return g_pad; }
 int nnhid_menu_scan_vk(void) { return g_scan_vk; }
 int display_mouse_pixels(int *x, int *y) { *x = g_mx; *y = g_my; return g_mx >= 0; }
 SHORT GetAsyncKeyState(int vk) { return vk == VK_LBUTTON && g_mdown ? (SHORT)0x8000 : 0; }
+
+/* nnfs.c's code mod switches: three mods, the third with its blocks off in mods.ini (switched on it stays off) */
+static int g_mod_n, g_mod_on[3], g_mod_fail;
+int mod_switch_mod_count(void) { return g_mod_n; }
+const char *mod_switch_mod_name(int i) { return i == 0 ? "Infinite-Jump" : i == 1 ? "A mod folder with a name much longer than the row it is on has room for" : "Blocks-Off"; }
+int mod_switch_mod_get(int i) { return g_mod_on[i]; }
+int mod_switch_mod_set(int i, int on) { if (g_mod_fail) return 0; if (i == 2 && on) return 2; g_mod_on[i] = on; return 1; }
+
+/* mp_net.c and display.c's clipboard */
+static char g_clip[128], g_mp_code[32], g_mp_st[64] = "Steam ready (Guest)";
+static int g_mp_applied, g_mp_left;
+int display_clipboard_set(const char *t) { snprintf(g_clip, sizeof g_clip, "%s", t); return 1; }
+int display_clipboard_get(char *out, size_t cap) { snprintf(out, cap, "%s", g_clip); return g_clip[0] != 0; }
+void mp_apply_options(void) { g_mp_applied++; }
+void mp_status_text(char *buf, size_t cap) { snprintf(buf, cap, "%s", g_mp_st); }
+int mp_lobby_code(char *buf, size_t cap) { snprintf(buf, cap, "%s", g_mp_code); return g_mp_code[0] != 0; }
+int mp_open_steam_invite(void) { return g_mp_code[0] != 0; }
+int mp_join_by_code(const char *code, char *msg, size_t cap) { int ok = !strncmp(code, "AG-", 3); snprintf(msg, cap, ok ? "Lobby queued" : "Invalid lobby code"); return ok; }
+void mp_leave_lobby(void) { g_mp_left++; }
 
 /* In-memory stubs for nnpad remapping APIs so pcmenu_selftest runs standalone without SDL */
 static int g_kb_stub[KB_N] = {
@@ -338,12 +358,12 @@ int main(int argc, char **argv) {
         AcquireSRWLockExclusive(&g_lock); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
         assert(g_page == PG_DISPLAY && g_sel == 0);
         press(1 << 7); assert(g_page == PG_GRAPHICS && row_on(g_sel) && k_rows[g_sel].page == PG_GRAPHICS);
-        press(1 << 6); press(1 << 6); assert(g_page == PG_TABS - 1);
+        press(1 << 6); press(1 << 6); assert(g_page == PG_MP);      /* no mods with switches: no Mods tab */
         press(1 << 7); assert(g_page == PG_DISPLAY);
         int r[4]; unsigned gen;
         assert(pcmenu_panel_size(1280, 720, r, &gen));
         click_at((g_tab_x[PG_CONTROLS][0] + g_tab_x[PG_CONTROLS][1]) / 2, (g_tab_y[0] + g_tab_y[1]) / 2); assert(g_page == PG_CONTROLS);
-        assert(g_tab_x[PG_TABS - 1][1] < 1280);
+        assert(g_tab_x[PG_MP][1] < 1280 && !g_tab_x[PG_MODS][1]);
         AcquireSRWLockExclusive(&g_lock); page_switch(PG_KB, -1); g_ver++; ReleaseSRWLockExclusive(&g_lock);
         assert(pcmenu_panel_size(1280, 720, r, &gen) && g_sb_r[2] > 0);
         int rowh = g_row_h, top = g_sb_r[1];
@@ -352,6 +372,36 @@ int main(int argc, char **argv) {
         assert(!strcmp(k_rows[g_sel].key, "mouse_camera") && g_scroll == 0);
         AcquireSRWLockExclusive(&g_lock); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
         assert(pcmenu_panel_size(1280, 720, r, &gen) && g_row_h == rowh);      /* one row size on every page */
+    }
+    {   /* the Mods tab: there while a mod has switches; a row a mod by its folder's name; a change that did not take shows why */
+        int m0 = row_of("mod_0"), m2 = row_of("mod_2"), r[4]; unsigned gen;
+        assert(m0 >= 0 && !g_shown[m0]);
+        AcquireSRWLockExclusive(&g_lock); g_mod_n = 3; g_mod_on[1] = 1; mods_show(); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        press(1 << 6); assert(g_page == PG_MODS && g_sel == m0 && !strcmp(row_label(m0), "Infinite-Jump") && !strcmp(val_name(m0 + 1), "On") && !row_on(m0 + 3));
+        assert(pcmenu_panel_size(1280, 720, r, &gen) && g_tab_x[PG_MODS][1] < 1280);
+        panel(dir, "pcmenu_mods_1280x720", 1280, 720);
+        change(m0, 1, 0); assert(g_mod_on[0] && !strcmp(val_name(m0), "On") && !g_status[0]);
+        change(m2, 1, 0); assert(!strcmp(val_name(m2), "Off") && strstr(g_status, "blocks are off"));
+        g_mod_fail = 1; change(m0, -1, 0); assert(!strcmp(val_name(m0), "On") && strstr(g_status, "not written") == NULL && strstr(g_status, "could not be written")); g_mod_fail = 0;
+        AcquireSRWLockExclusive(&g_lock); g_mod_n = 0; mods_show(); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        assert(!row_on(m0));
+    }
+    {   /* the Multiplayer tab: the two options go to the file and to mp_net.c, the other rows act and say what came of it */
+        int mp = row_of("multiplayer"), pr = row_of("steam_lobby_privacy"), st = row_of("mp_status"), in = row_of("mp_invite"), cp = row_of("mp_copy"), jn = row_of("mp_join"), lv = row_of("mp_leave");
+        AcquireSRWLockExclusive(&g_lock); page_switch(PG_MP, -1); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        assert(g_sel == st && !strcmp(val_name(st), g_mp_st) && activate(st, 1) && !strcmp(val_name(mp), "Off") && !g_mp_applied);
+        change(mp, 1, 0); assert(g_mp_applied == 1 && gfx_options()->multiplayer == 1);
+        change(pr, 1, 0); assert(g_mp_applied == 2 && gfx_options()->steam_lobby_privacy == 1 && !row_restart(pr));
+        assert(activate(in, 1) && strstr(g_status, "first") && activate(cp, 1) && strstr(g_status, "nothing to copy") && !g_clip[0]);
+        strcpy(g_mp_code, "AG-TEST1234");
+        assert(activate(in, 1) && strstr(g_status, "open") && activate(cp, 1) && !strcmp(g_clip, "AG-TEST1234") && activate(jn, 1) && !strcmp(g_status, "Lobby queued"));
+        strcpy(g_clip, "hello"); assert(activate(jn, 1) && !strcmp(g_status, "Invalid lobby code"));
+        assert(activate(lv, 1) && g_mp_left == 1);
+        panel(dir, "pcmenu_mp_1280x720", 1280, 720);
+        unsigned v = g_ver; strcpy(g_mp_st, "Steam host (2/4)"); Sleep(60); assert(g_ver != v);      /* somebody joined while the panel is open */
+        change(mp, 1, 0); assert(gfx_options()->multiplayer == 2); set_value(mp, 0); set_value(pr, 0); assert(!gfx_options()->multiplayer && !gfx_options()->steam_lobby_privacy);
+        assert(!gfx_options()->steam_appid && !gfx_options()->lan_port && !gfx_options()->lan_host[0]);      /* auto, auto, none */
+        AcquireSRWLockExclusive(&g_lock); page_go(); g_ver++; ReleaseSRWLockExclusive(&g_lock);
     }
     /* Quit to desktop (issues 212, 277): the first press asks, a move away forgets it, the second press quits; left / right do nothing */
     int quit = row_of("quit");
