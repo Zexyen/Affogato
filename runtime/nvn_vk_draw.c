@@ -5559,6 +5559,11 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
      * which hashed the machine code each time). */
     VStage *cur = R.prog[0]->st[0].vk, *cur1 = depth_only ? NULL : R.prog[1]->st[1].vk;
     int no_early = (R.alpha_func > 0 && R.alpha_func < 8) || R.ms[1] != 0;
+    {   /* [Hotel Luigi #131] integer colour targets take the fragment stage translated with integer outputs (vstage_get) */
+        int32_t cf[8];
+        for (int i = 0; i < 8; i++) { Tex *t = i < R.ncol ? R.col[i].tex : NULL; cf[i] = t && !t->dead && t->vk ? (int32_t)((VTex *)t->vk)->fmt : 0; }
+        g_draw_iout = iout_of(cf, R.ncol);
+    }
     VStage *fs = depth_only ? NULL : vstage_get(R.prog[1], 1, key1, no_early && cur1 && cur1->fo == MX_FO_NO_EARLY ? MX_FO_NO_EARLY : 0);
     VStage *vs = vstage_get(R.prog[0], 0, key0, cur ? cur->fo : 0);
     /* mx_translate: early fragment tests with frag0 / alpha test are right only while neither the alpha function (0 off, 8 always,
@@ -7032,15 +7037,32 @@ static void vk_no_grid(void *arg) { nvn_vk_missing("nvnMultisampleStateGetSample
  * the copies are written at that frame's present to AG_VK_DUMPDIR (default "dump") as d<seq>.raw (rows top first, the
  * image's own size: scaled when the texture is) with index.tsv: one line per pass of the frame (dumped or not), so two runs
  * can be compared pass by pass (scripts/dumptex_compare.py). The frame is waited for once at its present. */
-typedef struct { VkBuffer buf; VMem mem; int seq, w, h, bpb, vkfmt, gw, gh, nfmt; } DumpRec;
+typedef struct { VkBuffer buf; VMem mem; int seq, w, h, bpb, vkfmt, gw, gh, nfmt, x0, y0; } DumpRec;
 static DumpRec g_dumps[512];
 static int g_dump_n = 1;                          /* [Recomps#1] TEST: AG_VK_DUMPN=<n>: n consecutive frames (index_<frame>.tsv each) */
 static int g_ndump, g_dump_frame = -1, g_dump_w, g_dump_h, g_dump_fmt, g_dump_max = 400, g_dump_seq, g_dump_pass;
 static FILE *g_dump_idx;
 static char g_dump_dir[MAX_PATH] = "dump";
 static struct { Tex *t[9]; int n, w, h, rs, ncol, draws0; } g_dp;
+/* [Hotel Luigi #131] AG_VK_DUMPKEY=1 (F10) or =<virtual key code>: for the player who SEES a picture fault we cannot reproduce. Each
+ * press dumps the passes of one frame as AG_VK_DUMPTEX does (every texture at least 800 wide, AG_VK_DUMPMIN, any format) into
+ * <AG_VK_DUMPDIR or "dump">_<press>, with frame.bmp (the finished picture). Small enough to attach to an issue: only the
+ * AG_VK_DUMPCROP=<w>x<h> pixels of each image (default 480x360; centred, low in the picture where the player's character
+ * stands; index.tsv has the offset) and a depth texture only once per frame, the first time a pass ends with it. */
+static int g_dump_key, g_dump_cw, g_dump_ch, g_dump_ndepth, g_dump_minw = 800;
+static char g_dump_base[MAX_PATH - 16] = "dump";
+static Tex *g_dump_depth[32];
 static void dump_init(void) {
-    const char *e = getenv("AG_VK_DUMPTEX"), *d = getenv("AG_VK_DUMPDIR");
+    const char *e = getenv("AG_VK_DUMPTEX"), *d = getenv("AG_VK_DUMPDIR"), *k = getenv("AG_VK_DUMPKEY"), *c = getenv("AG_VK_DUMPCROP"), *mw = getenv("AG_VK_DUMPMIN");
+    if (mw && atoi(mw) > 0) g_dump_minw = atoi(mw);
+    if (c && sscanf(c, "%dx%d", &g_dump_cw, &g_dump_ch) != 2) g_dump_cw = g_dump_ch = 0;
+    if (k && atoi(k) > 0) {
+        g_dump_key = atoi(k) > 1 ? atoi(k) : 0x79;
+        if (!c) { g_dump_cw = 480; g_dump_ch = 360; }
+        if (d) snprintf(g_dump_base, sizeof g_dump_base, "%s", d);
+        printf("nvn_vk_dump: key 0x%x dumps the passes of one frame (>= %d wide) into %s_<press> (AG_VK_DUMPKEY), %dx%d pixels of each image\n", g_dump_key, g_dump_minw, g_dump_base, g_dump_cw, g_dump_ch);
+        return;
+    }
     if (!e) return;
     if (sscanf(e, "%d,%dx%d,%x,%d", &g_dump_frame, &g_dump_w, &g_dump_h, &g_dump_fmt, &g_dump_max) < 4) { printf("nvn_vk_dump: AG_VK_DUMPTEX=%s not understood (<frame>,<w>x<h>,<fmt hex>[,<max>])\n", e); return; }
     if (d) snprintf(g_dump_dir, sizeof g_dump_dir, "%s", d);
@@ -7051,23 +7073,30 @@ static void dump_init(void) {
     printf("nvn_vk_dump: TEST: frame %d, textures %dx%d format 0x%x, into %s\n", g_dump_frame, g_dump_w, g_dump_h, g_dump_fmt, g_dump_dir);
 }
 static int dump_active(void) { return g_dump_on && nvn_front_frame_next() == g_dump_frame; }
-static int dump_match(Tex *t) { return t && !t->dead && t->b.width == g_dump_w && t->b.height == g_dump_h && (!g_dump_fmt || t->b.format == g_dump_fmt); }
+static int dump_match(Tex *t) { return t && !t->dead && (g_dump_w ? t->b.width == g_dump_w && t->b.height == g_dump_h : t->b.width >= g_dump_minw) &&      /* 0x0: every texture at least g_dump_minw wide (a game with dynamic resolution) */
+             (!g_dump_fmt || t->b.format == g_dump_fmt); }
 static int dump_one(Tex *t) {                      /* no pass is open; returns the dump's number, -1 when none */
     VTex *vt = t->vk;
     if (!vt || g_ndump >= g_dump_max || vt->samples > 1) return -1;
     VkFlags asp = vt->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : vt->aspect;
     int bpb = asp == VK_IMAGE_ASPECT_DEPTH_BIT ? (vt->fmt == VK_FORMAT_D16_UNORM ? 2 : 4) : vt->bpb;
     if (asp == VK_IMAGE_ASPECT_COLOR_BIT && (vt->bw != 1 || vt->bh != 1)) return -1;
+    if (g_dump_key && asp == VK_IMAGE_ASPECT_DEPTH_BIT) {      /* shortcut: a depth texture once per frame, a later pass that writes it again is not seen; AG_VK_DUMPTEX has them all */
+        for (int i = 0; i < g_dump_ndepth; i++) if (g_dump_depth[i] == t) return -1;
+        if (g_dump_ndepth < 32) g_dump_depth[g_dump_ndepth++] = t;
+    }
     DumpRec *r = &g_dumps[g_ndump];
-    uint64_t size = (uint64_t)vt->w * vt->h * bpb;
+    int cw = g_dump_cw > 0 && g_dump_cw < vt->w ? g_dump_cw : vt->w, ch = g_dump_ch > 0 && g_dump_ch < vt->h ? g_dump_ch : vt->h;
+    uint64_t size = (uint64_t)cw * ch * bpb;
     r->buf = vbuf_new(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &r->mem);
-    r->seq = g_dump_seq++; r->w = vt->w; r->h = vt->h; r->bpb = bpb; r->vkfmt = (int)vt->fmt; r->gw = t->b.width; r->gh = t->b.height; r->nfmt = t->b.format;
+    r->seq = g_dump_seq++; r->w = cw; r->h = ch; r->x0 = (vt->w - cw) / 2; r->y0 = g_dump_key ? (vt->h - ch) * 9 / 10 : (vt->h - ch) / 2; r->bpb = bpb; r->vkfmt = (int)vt->fmt; r->gw = t->b.width; r->gh = t->b.height; r->nfmt = t->b.format;
     cmd_begin();
     VkImageLayout was = vt->layout;
     vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy c;
     memset(&c, 0, sizeof c);
-    c.imageSubresource.aspectMask = asp; c.imageSubresource.layerCount = 1; c.imageExtent.width = (uint32_t)vt->w; c.imageExtent.height = (uint32_t)vt->h; c.imageExtent.depth = 1;
+    c.imageSubresource.aspectMask = asp; c.imageSubresource.layerCount = 1; c.imageExtent.width = (uint32_t)cw; c.imageExtent.height = (uint32_t)ch; c.imageExtent.depth = 1;
+    c.imageOffset.x = r->x0; c.imageOffset.y = r->y0;
     vkCmdCopyImageToBuffer(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, r->buf, 1, &c);
     if (was != VK_IMAGE_LAYOUT_UNDEFINED) vt_layout(vt, was);
     g_ndump++;
@@ -7116,7 +7145,7 @@ static void dump_tex_op(Tex *s, Tex *d, const char *what) {
     g_dump_pass++;
 }
 static void dump_flush(void) {                     /* at the dump frame's present: wait, write */
-    if (!g_ndump && !g_dump_idx) return;
+    if (!g_ndump && !g_dump_idx) { if (g_dump_key) g_dump_on = 0; return; }
     pass_end();
     cmd_wait_all();
     for (int i = 0; i < g_ndump; i++) {
@@ -7124,12 +7153,13 @@ static void dump_flush(void) {                     /* at the dump frame's presen
         char p[MAX_PATH + 16]; snprintf(p, sizeof p, "%s/d%03d.raw", g_dump_dir, r->seq);
         FILE *f = fopen(p, "wb");
         if (f) { fwrite(r->mem.map, 1, (size_t)r->w * r->h * r->bpb, f); fclose(f); }
-        if (g_dump_idx) fprintf(g_dump_idx, "#dump\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t0x%x\n", r->seq, r->w, r->h, r->bpb, r->vkfmt, r->gw, r->gh, r->nfmt);
+        if (g_dump_idx) fprintf(g_dump_idx, "#dump\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t0x%x\t%d\t%d\n", r->seq, r->w, r->h, r->bpb, r->vkfmt, r->gw, r->gh, r->nfmt, r->x0, r->y0);
         vkDestroyBuffer(V.device, r->buf, NULL); vmem_free(r->mem);
     }
     printf("nvn_vk_dump: TEST: frame %d: %d passes / copies listed, %d images written to %s\n", g_dump_frame, g_dump_pass, g_ndump, g_dump_dir);
     if (g_dump_idx) fclose(g_dump_idx);
     g_dump_idx = NULL; g_ndump = 0; g_dump_on = 0;
+    if (g_dump_key) return;
     if (--g_dump_n > 0) { g_dump_frame++; g_dump_pass = 0; g_dump_on = 1; }      /* AG_VK_DUMPN: the next frame too (shadow flicker) */
 }
 /* The window texture as a 24-bit BMP, the file save_bmp of the OpenGL path writes (row 0 of the texture is the top row). */
@@ -7785,7 +7815,21 @@ static void vk_present2(void *arg, int progress) {
     if (g_skip_fr_n) { g_skip_frames++; printf("nvn_vk_skipf: frame %lld (%s): %lld draws left out (shader_wait = skip)\n", (long long)frame, g_in_fight ? "fight" : "no fight", (long long)g_skip_fr_n); g_skip_fr_n = 0; }
     if (shot == -2) { shot = getenv("AG_SHOT") ? atoi(getenv("AG_SHOT")) : -1; every = getenv("AG_SHOT_EVERY") ? atoi(getenv("AG_SHOT_EVERY")) : 0; shot_from = getenv("AG_SHOT_FROM") ? atoi(getenv("AG_SHOT_FROM")) : 0; shot_to = getenv("AG_SHOT_TO") ? atoi(getenv("AG_SHOT_TO")) : 0x7fffffff; }
     pass_end();
-    if (g_dump_on && frame == g_dump_frame) dump_flush();      /* [Recomps#1] TEST ONLY: AG_VK_DUMPTEX */
+    if (g_dump_on && frame == g_dump_frame) {      /* [Recomps#1] TEST ONLY: AG_VK_DUMPTEX */
+        dump_flush();
+        if (g_dump_key && vt) { char path[MAX_PATH + 16]; snprintf(path, sizeof path, "%s/frame.bmp", g_dump_dir); save_bmp_vk(path, vt); }
+    }
+    if (g_dump_key && !g_dump_on) {                /* [Hotel Luigi #131] AG_VK_DUMPKEY: one GetAsyncKeyState per frame, only with the variable */
+        static int was_down, press;
+        int down = (GetAsyncKeyState(g_dump_key) & 0x8000) != 0;
+        if (down && !was_down) {
+            snprintf(g_dump_dir, sizeof g_dump_dir, "%s_%d", g_dump_base, ++press);
+            CreateDirectoryA(g_dump_dir, NULL);
+            g_dump_frame = (int)frame + 2; g_dump_pass = g_dump_seq = g_dump_ndepth = 0; g_dump_on = 1;      /* + 2: a frame no pass was replayed for yet */
+            printf("nvn_vk_dump: press %d at presented frame %lld: the passes of frame %d go to %s\n", press, (long long)frame, g_dump_frame, g_dump_dir);
+        }
+        was_down = down;
+    }
     { int step = nvn_front_take_step_shot(); if (step && vt) { char path[300]; const char *dir = getenv("AG_SHOT_DIR"); snprintf(path, sizeof path, "%s%sstep_%03d.bmp", dir ? dir : "", dir ? "/" : "", step - 1); save_bmp_vk(path, vt); } }
     nvn_front_draw_tag_clear();
     if (j->shot_fight && vt) { char path[300]; const char *dir = getenv("AG_SHOT_DIR"); snprintf(path, sizeof path, "%s%sfight_%05d.bmp", dir ? dir : "", dir ? "/" : "", j->shot_fight); save_bmp_vk(path, vt); printf("shot: fight frame %d saved at presented frame %lld (Vulkan)\n", j->shot_fight, (long long)frame); }      /* session 13, AG_SHOT_FIGHT */

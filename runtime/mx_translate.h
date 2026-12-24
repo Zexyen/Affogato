@@ -39,6 +39,7 @@ typedef struct {
     uint32_t cdata_size;
     uint32_t int_attrs, sint_attrs;  /* vertex: generic inputs with an integer format (and which of them are signed) */
     uint32_t int_tex, sint_tex;      /* texture units holding integer formats (and which are signed) */
+    uint32_t int_out, sint_out;      /* fragment: colour targets with an integer format (and which are signed): their outputs are the registers' bits */
     unsigned binding_base;           /* storage binding of constant buffer 0 */
     unsigned ssbo_base;              /* storage binding of the game's storage buffer 0 of this stage */
     int fragdebug;                   /* fragment: write magenta */

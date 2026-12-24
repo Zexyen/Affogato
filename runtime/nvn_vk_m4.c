@@ -34,7 +34,7 @@ typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; u
 typedef struct { uint32_t magic, key[4], fo, dep, tex; uint64_t vh; } VarRec;      /* ..\cache\vk\stage\<stage>_<hb>.var: the variants of one code */
 #define STAGEREC_MAGIC (0x52545356u + MX_VK_VERSION)
 static void rt_shadow_text(MxOut *out, unsigned tex_base, int kind, float k); static float rt_bake(void); static int rt_bake_gen(void);      /* nvn_vk_rt.c */
-typedef struct { int stage, code_len, serial, rs, nograin, rtsh; float rtk; uint32_t hdr; const uint8_t *code, *cdata; uint32_t cdata_size, local[3], smem, lmem, tess[4]; } SSrc;      /* tess: the evaluation stage's mode (Stage.tess); rs: a fragment stage translated for a scale other than 1.0, kept here because a worker may build it after the scale changed */
+typedef struct { int stage, code_len, serial, rs, nograin, rtsh; float rtk; uint32_t hdr, iout; const uint8_t *code, *cdata; uint32_t cdata_size, local[3], smem, lmem, tess[4]; } SSrc;      /* tess: the evaluation stage's mode (Stage.tess); rs: a fragment stage translated for a scale other than 1.0, kept here because a worker may build it after the scale changed */
 static CRITICAL_SECTION g_sh_lock;
 static CONDITION_VARIABLE g_sh_cv, g_jq_cv;        /* g_sh_cv: something was finished; g_jq_cv: a job was queued */
 /* ---- Session 12: the freeze watchdog's wait registry (nvn_vk_wd.c writes the report). Every wait of ours that has no
@@ -150,6 +150,20 @@ static int stage_fx(Stage *st) {
     return st->fx;
 }
 static uint32_t stage_hdr(Stage *st) { return g_hdr_var && stage_fx(st) == FX_GRAIN ? (uint32_t)g_hdr_var : 0; }      /* [witchtime] SSrc.hdr of a fragment stage: hdr_stage_text */
+/* [Hotel Luigi #131] Stage.iout / SSrc.iout: which colour targets of a draw have an integer format (bits 0..7) and which of those
+ * are signed (bits 8..15); the fragment stage is translated with outputs of that type (MxIn.int_out). */
+static uint32_t g_draw_iout;                       /* of the draw being prepared (draw_prepare) */
+static uint32_t iout_of(const int32_t *cfmt, int n) {
+    uint32_t io = 0;
+    for (int i = 0; i < n && i < 8; i++) switch (cfmt[i]) {
+    case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R16_SINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16B16A16_SINT:
+    case VK_FORMAT_R32_SINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32B32A32_SINT: io |= 0x101u << i; break;
+    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16B16A16_UINT:
+    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_A2B10G10R10_UINT_PACK32: case VK_FORMAT_A2R10G10B10_UINT_PACK32: io |= 1u << i; break;
+    default: break;
+    }
+    return io;
+}
 static int ssrc_of(SSrc *o, const Prog *p, int s) {
     const Stage *st = &p->st[s];
     memset(o, 0, sizeof *o);
@@ -157,6 +171,7 @@ static int ssrc_of(SSrc *o, const Prog *p, int s) {
     o->stage = s; o->code = st->code; o->code_len = st->code_len; o->serial = p->serial; o->rs = s == 1 && RS_ON;
     o->nograin = s == 1 && gfx_options()->no_film_grain && stage_fx((Stage *)st) == FX_GRAIN;
     o->hdr = s == 1 ? stage_hdr((Stage *)st) : 0;
+    o->iout = s == 1 ? st->iout : 0;
     o->rtsh = s == 1 ? st->rtsh : 0; o->rtk = o->rtsh > 1 ? rt_bake() : 0.0f;      /* [affogato] AG_RAY_TRACING=1: set by rt_draw (1 shadowed light, 2 probes, 0x40 + unit lightmap) */
     if (st->ctl[3] && st->ctl[4]) { o->cdata = st->code - (s == 5 ? 0 : 0x30) + st->ctl[4]; o->cdata_size = st->ctl[3]; }      /* a compute stage has no program header */
     memcpy(o->local, st->local, sizeof o->local); o->smem = st->smem_bytes; o->lmem = st->lmem_bytes; memcpy(o->tess, st->tess, sizeof o->tess);
@@ -210,6 +225,7 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->hdr) { h = fnv(h, "hdr4", 4); h = fnv(h, &o->hdr, 4); }      /* [witchtime] HDR: another translation per peak / white; without it the hash is the one it always was */
     if (o->stage == 1 && vk_earlyz_off()) h = fnv(h, "ez0", 3);      /* mx_translate: fragment stages without early fragment tests are another translation */
     if (o->stage == 1 && mx_quadtest()) { uint32_t qt = (uint32_t)mx_quadtest(); h = fnv(h, "qt1", 3); h = fnv(h, &qt, 4); }      /* [Hotel Luigi #131] the SHFL variant is another translation; without it the hash is the one it always was */
+    if (o->iout) { h = fnv(h, "io1", 3); h = fnv(h, &o->iout, 4); }      /* [Hotel Luigi #131] integer colour targets: another translation; without them the hash is the one it always was */
     if (o->stage == 0 && mx_invariant() != 1) { int iv = mx_invariant(); h = fnv(h, "iv", 2); h = fnv(h, &iv, 4); }      /* AG_VK_INVARIANT: another text */
     h = spvopt_hash(h);
     if (o->nograin) h = fnv(h, "ng1", 3);      /* issue 86: another translation; with the grain on the hash is the one it always was */
@@ -459,6 +475,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
         memset(&in, 0, sizeof in); memset(&out, 0, sizeof out);
         in.stage = s; in.code = src->code; in.code_len = src->code_len; in.cdata = src->cdata; in.cdata_size = src->cdata ? src->cdata_size : 0;
         in.int_attrs = v->key[0]; in.sint_attrs = v->key[1]; in.int_tex = v->key[2]; in.sint_tex = v->key[3]; in.force_out = v->fo;
+        in.int_out = src->iout & 0xff; in.sint_out = src->iout >> 8;
         in.target = 1; in.no_int64 = !D.f2.features.shaderInt64; in.no_fc = D.no_fc; in.binding_base = 40u * (unsigned)s; in.ssbo_base = 40u * (unsigned)s + 20; in.tex_base = 40u * (unsigned)s; in.image_base = 40u * (unsigned)s + 32; in.wmask_binding = 40u * (unsigned)s + 38;
         if (s == 5) {                              /* compute has a layout of its own (design, section 4): the bindings of stage 0 */
             in.binding_base = 0; in.ssbo_base = 20; in.tex_base = 0; in.image_base = 32; in.wmask_binding = 38; in.track_writes = 1;
@@ -509,6 +526,15 @@ static void vstage_build(VStage *v, const SSrc *src) {
                 e.magic = STAGEREC_MAGIC; memcpy(e.key, v->key, 16); e.fo = v->fo; e.dep = v->dep; e.tex = v->tex_units; e.vh = v->h;
                 snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), s, (unsigned long long)v->hb);
                 if ((fp = fopen(path, "ab")) != NULL) { fwrite(&e, 1, sizeof e, fp); fclose(fp); }
+                if (s == 1 && src->iout) {         /* iout changes hb: listed under the hash without it, for variants_known in later runs */
+                    SSrc b0 = *src; b0.iout = 0;
+                    uint32_t have[8];
+                    int nh = 0, seen = 0;
+                    snprintf(path, sizeof path, "%s/stage/1_%016llx.iout", vkc_dir(), (unsigned long long)ssrc_hb(&b0));
+                    if ((fp = fopen(path, "rb")) != NULL) { nh = (int)fread(have, sizeof have[0], 8, fp); fclose(fp); }
+                    for (int i = 0; i < nh; i++) seen |= have[i] == src->iout;
+                    if (!seen && nh < 8 && (fp = fopen(path, "ab")) != NULL) { fwrite(&src->iout, sizeof src->iout, 1, fp); fclose(fp); }
+                }
             }
         }
     }
@@ -564,6 +590,7 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
     if (!st->code) return NULL;
     if (s == 1 && stage_fx(st) == FX_GRAIN && st->nograin != gfx_options()->no_film_grain) { st->nograin = gfx_options()->no_film_grain; st->vk = v = NULL; }      /* issue 86: film_grain changed */
     if (s == 1 && st->hdr != stage_hdr(st)) { st->hdr = stage_hdr(st); st->vk = v = NULL; }      /* [witchtime] HDR on or off, or another peak / white */
+    if (s == 1 && st->iout != g_draw_iout) { st->iout = g_draw_iout; st->vk = v = NULL; }      /* [Hotel Luigi #131] the draw's targets changed between integer and not */
     if (s == 1 && st->rs_flips != g_rs_flips) { st->rs_flips = g_rs_flips; st->vk = v = NULL; }      /* [witchtime] the scale left or reached 1.0: the other translation (rs_apply) */
     if (s == 1 && st->rtsh > 1 && st->rt_gen != rt_bake_gen()) { st->rt_gen = rt_bake_gen(); st->vk = v = NULL; }      /* [affogato] nvn_vk_rt.c AG_RT_CMD: the bake changed while the game ran */
     if (v && v->state == 2 && v->fo == fo && key_fits(s, key, v->key, v->dep, v->tex_units)) return v->ok ? v : NULL;
@@ -2016,13 +2043,30 @@ static void variants_known(const SSrc *src, uint64_t hb) {
     int n, how;
     snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), src->stage, (unsigned long long)hb);
     FILE *fp = fopen(path, "rb");
-    if (!fp) return;
-    n = (int)fread(e, sizeof e[0], 32, fp);
+    if (fp) {
+        n = (int)fread(e, sizeof e[0], 32, fp);
+        fclose(fp);
+        for (int i = 0; i < n; i++) {
+            if (e[i].magic != STAGEREC_MAGIC || !(e[i].key[0] | e[i].key[1] | e[i].key[2] | e[i].key[3] | e[i].fo)) continue;
+            stage_ensure(src, hb, e[i].key, e[i].fo, &how);
+            if (how == 1) { InterlockedIncrement64(&g_w_stages); InterlockedIncrement64(&g_var_known); }
+        }
+    }
+    if (src->stage != 1 || src->iout) return;
+    uint32_t ios[8];                               /* [Hotel Luigi #131] the translations for integer colour targets that earlier runs drew with */
+    snprintf(path, sizeof path, "%s/stage/1_%016llx.iout", vkc_dir(), (unsigned long long)hb);
+    if ((fp = fopen(path, "rb")) == NULL) return;
+    n = (int)fread(ios, sizeof ios[0], 8, fp);
     fclose(fp);
     for (int i = 0; i < n; i++) {
-        if (e[i].magic != STAGEREC_MAGIC || !(e[i].key[0] | e[i].key[1] | e[i].key[2] | e[i].key[3] | e[i].fo)) continue;
-        stage_ensure(src, hb, e[i].key, e[i].fo, &how);
+        static const uint32_t zero[4];
+        SSrc s2 = *src;
+        if (!(s2.iout = ios[i])) continue;
+        uint64_t hb2 = ssrc_hb(&s2);
+        VStage *v = stage_ensure(&s2, hb2, zero, 0, &how);
         if (how == 1) { InterlockedIncrement64(&g_w_stages); InterlockedIncrement64(&g_var_known); }
+        if (v->ok && D.has_gpl && gpl_sep() && !g_offline && stage_fits_universal(v)) { int lh; stagelib_ensure(v, 0, 0, &lh); }
+        variants_known(&s2, hb2);
     }
 }
 static int g_pix_ready;
@@ -2579,11 +2623,12 @@ static void scan_begin(Scan *s) {
     for (int i = 0; i < 32; i++) if (R.vbuf[i].addr && R.vbuf[i].size) s->vbuf_on |= 1u << i;
     scan_sig(s);
 }
-static VStage *scan_find_stage(Prog *p, int st, const uint32_t *key, uint32_t fo) {
+static VStage *scan_find_stage(Prog *p, int st, const uint32_t *key, uint32_t fo, uint32_t io) {      /* io: SSrc.iout of a fragment stage */
     VStage *cur = p->st[st].vk;
-    if (cur && cur->state == 2 && cur->fo == fo && key_fits(st, key, cur->key, cur->dep, cur->tex_units)) return cur;
+    if (cur && cur->state == 2 && cur->fo == fo && p->st[st].iout == io && key_fits(st, key, cur->key, cur->dep, cur->tex_units)) return cur;
     SSrc src;
     if (!ssrc_of(&src, p, st)) return NULL;
+    src.iout = io;
     uint64_t hb = ssrc_hb(&src);
     VStage *busy = NULL, *v;
     EnterCriticalSection(&g_sh_lock);
@@ -2637,20 +2682,21 @@ static void scan_draw(Scan *s, unsigned prim) {
     g_scan_seen[slot] = tag;
     uint32_t key0[4] = {s->ints, s->sints, R.tex_int[0], R.tex_sint[0]}, key1[4] = {0, 0, R.tex_int[1], R.tex_sint[1]};
     VStage *vs = p0->st[0].vk, *fs = p1 ? p1->st[1].vk : NULL;
-    int fs_made = !p1 || (fs && fs->state == 2 && fs->fo == 0 && key_fits(1, key1, fs->key, fs->dep, fs->tex_units));
+    uint32_t io = iout_of(s->sig.cfmt, s->sig.ncolor);      /* [Hotel Luigi #131] the look-ahead asks for the translation the draw will take */
+    int fs_made = !p1 || (fs && fs->state == 2 && fs->fo == 0 && p1->st[1].iout == io && key_fits(1, key1, fs->key, fs->dep, fs->tex_units));
     if (tess) {                                    /* the pipeline only, and only when its stages are there: a missing one is made at the draw */
         static const uint32_t zero[4];
         uint32_t need;
-        if (!fs_made) { fs = scan_find_stage(p1, 1, key1, 0); if (!fs) return; }
+        if (!fs_made) { fs = scan_find_stage(p1, 1, key1, 0, io); if (!fs) return; }
         if (fs && !fs->ok) return;
-        VStage *tes = scan_find_stage(p4, 4, zero, 0);
-        if (tes && tes->ok && fs && (need = fs->in_attr & ~(tes->out_attr & ~tes->fo)) != 0) tes = scan_find_stage(p4, 4, zero, need);
+        VStage *tes = scan_find_stage(p4, 4, zero, 0, 0);
+        if (tes && tes->ok && fs && (need = fs->in_attr & ~(tes->out_attr & ~tes->fo)) != 0) tes = scan_find_stage(p4, 4, zero, need, 0);
         if (!tes || !tes->ok) return;
-        VStage *tcs = scan_find_stage(p3, 3, zero, 0);
-        if (tcs && tcs->ok && (need = tes->in_attr & ~(tcs->out_attr & ~tcs->fo)) != 0) tcs = scan_find_stage(p3, 3, zero, need);
+        VStage *tcs = scan_find_stage(p3, 3, zero, 0, 0);
+        if (tcs && tcs->ok && (need = tes->in_attr & ~(tcs->out_attr & ~tcs->fo)) != 0) tcs = scan_find_stage(p3, 3, zero, need, 0);
         if (!tcs || !tcs->ok) return;
-        vs = scan_find_stage(p0, 0, key0, 0);
-        if (vs && vs->ok && (need = tcs->in_attr & ~(vs->out_attr & ~vs->fo)) != 0) vs = scan_find_stage(p0, 0, key0, need);
+        vs = scan_find_stage(p0, 0, key0, 0, 0);
+        if (vs && vs->ok && (need = tcs->in_attr & ~(vs->out_attr & ~vs->fo)) != 0) vs = scan_find_stage(p0, 0, key0, need, 0);
         if (!vs || !vs->ok) return;
         PKey k = s->sig;
         k.vs = vs->id; k.fs = fs ? fs->id : 0; k.topo_class = tc; k.logic = s->logic; k.sshade = p1 ? (uint8_t)p1->sample_shading : 0;
@@ -2689,6 +2735,7 @@ static void scan_draw(Scan *s, unsigned prim) {
     SSrc a, b;
     if (!ssrc_of(&a, p0, 0)) return;
     int has_f = p1 && ssrc_of(&b, p1, 1);
+    b.iout = io;
     Job *j = calloc(1, sizeof *j + (size_t)a.code_len + a.cdata_size + 16 + (has_f ? (size_t)b.code_len + b.cdata_size + 16 : 0));
     uint8_t *d = j->data;
     j->kind = 2; j->k = k; memcpy(j->key0, key0, 16); memcpy(j->key1, key1, 16);

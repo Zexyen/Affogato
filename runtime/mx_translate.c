@@ -1948,22 +1948,25 @@ int mx_translate(const MxIn *in, MxOut *out) {
         memcpy(&omap, in->code + 0x48, 4); memcpy(&flags, in->code + 0x4c, 4);
         for (unsigned rt = 0; rt < 8; rt++) {
             if (!((omap >> (rt * 4)) & 15)) continue;
-            n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "frag%u = vec4(", rt);
+            /* [Hotel Luigi #131] an integer colour target takes the register's bits. A float output into one is undefined in
+             * Vulkan: most drivers store the bits, AMD's Windows driver for Polaris wrote garbage into packed normals. */
+            int io = in->int_out >> rt & 1, so = io && (in->sint_out >> rt & 1);
+            n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "frag%u = %s(", rt, so ? "ivec4" : io ? "uvec4" : "vec4");
             for (unsigned k = 0; k < 4; k++, reg++) {
-                if ((omap >> (rt * 4 + k)) & 1) { e->regs[reg] = 1; n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "F(r%u)%s", reg, k < 3 ? ", " : ""); }
-                else n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "0.0%s", k < 3 ? ", " : "");
+                if ((omap >> (rt * 4 + k)) & 1) { e->regs[reg] = 1; n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, so ? "int(r%u)%s" : io ? "r%u%s" : "F(r%u)%s", reg, k < 3 ? ", " : ""); }
+                else n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "%s%s", so ? "0" : io ? "0u" : "0.0", k < 3 ? ", " : "");
             }
             n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "); ");
             if (rt == 0) {
                 /* When alpha test is off / always (99.9%+ of draws), omitting the dynamic discard lets every GPU run
                  * hardware Early-Z / Hi-Z; draws with alpha_func 1..7 take the MX_FO_NO_EARLY variant (early_tests = 2). */
                 if (in->target == 1 && ez_mode >= 2 && !(in->force_out & MX_FO_NO_EARLY)) e->alpha_elided = 1;
-                else { e->uses_alpha = 1; n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "if (!mx_alpha_ok(frag0.a)) discard; "); }
+                else { e->uses_alpha = 1; n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, io ? "if (!mx_alpha_ok(uintBitsToFloat(uint(frag0.a)))) discard; " : "if (!mx_alpha_ok(frag0.a)) discard; "); }
             }
         }
         if (flags & 1) { e->writes_mask = 1; e->regs[reg] = 1; n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "gl_SampleMask[0] = int(r%u); ", reg); }
         if (flags & 2) { e->writes_depth = 1; e->regs[reg + 1] = 1; n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "gl_FragDepth = F(r%u); ", reg + 1); }
-        if (in->fragdebug && (omap & 15)) n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "frag0 = vec4(1.0, 0.0, 1.0, 1.0); ");
+        if (in->fragdebug && (omap & 15) && !(in->int_out & 1)) n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "frag0 = vec4(1.0, 0.0, 1.0, 1.0); ");
     }
 
     if (!e->fail) analyze(e);
@@ -2183,7 +2186,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
                 for (int k = 0; k < 4; k++) if ((m >> (k * 2)) & 3) eff = (m >> (k * 2)) & 3;
                 emit(&h, "layout(location = %u) %sin vec4 in_attr%u;\n", n, eff == 1 ? "flat " : eff == 3 ? "noperspective " : "", n);
             }
-            for (unsigned n = 0; n < 8; n++) if ((omap >> (n * 4)) & 15) emit(&h, "layout(location = %u) out vec4 frag%u;\n", n, n);
+            for (unsigned n = 0; n < 8; n++) if ((omap >> (n * 4)) & 15) emit(&h, "layout(location = %u) out %s frag%u;\n", n, in->int_out >> n & 1 ? (in->sint_out >> n & 1 ? "ivec4" : "uvec4") : "vec4", n);
             if (e->uses_alpha) {
                 if (!vk) emit(&h, "layout(location = 0) uniform uvec2 mx_alpha;\n");
                 emit(&h, "bool mx_alpha_ok(float a) { uint f = mx_alpha.x; float r = F(mx_alpha.y);\n"
@@ -2311,14 +2314,14 @@ int mx_translate(const MxIn *in, MxOut *out) {
         if (e->any_jump && open_loops) {          /* the last block's end, then each open for (;;), the inner one first */
             n += (size_t)sprintf(res + n, " pc = 0u; } while (false);\n");
             for (int k = open_loops - 1; k >= 0; k--) n += (size_t)sprintf(res + n, " if (pc < %uu || pc >= %uu) break; }\n", e->r_lo[e->rstk[k]], e->r_hi[e->rstk[k]]);
-            n += (size_t)sprintf(res + n, "%s %s%s\n%s}\n", e->uses_kill ? " if (mx_kill) discard; else {" : "", e->exitcode, e->uses_kill ? " }" : "", e->uses_spun ? " if (mx_spun) frag0 = vec4(1.0, 0.0, 1.0, 1.0);\n" : "");
+            n += (size_t)sprintf(res + n, "%s %s%s\n%s}\n", e->uses_kill ? " if (mx_kill) discard; else {" : "", e->exitcode, e->uses_kill ? " }" : "", e->uses_spun && !(in->int_out & 1) ? " if (mx_spun) frag0 = vec4(1.0, 0.0, 1.0, 1.0);\n" : "");
         }
         else if (e->any_jump && e->nbar && e->has_back)      /* [issues 240, 244] the word of this pass's parity says whether anyone stopped at a BAR: set
                                                                * before the barrier, read by all between two, cleared after the second (a pass before its next use) */
             n += (size_t)sprintf(res + n, " default: pc = 0u; continue;\n } }\n  if (mx_bar) mx_barw[mx_b & 1u] = 1u;\n  memoryBarrierShared(); memoryBarrierBuffer(); barrier();\n"
                                  "  bool mx_again = mx_barw[mx_b & 1u] != 0u;\n  barrier();\n  mx_barw[mx_b & 1u] = 0u;\n  if (!mx_again) break;\n }\n %s\n}\n", e->exitcode);
         else if (e->any_jump) n += (size_t)sprintf(res + n, "%s\n%s %s%s\n%s}\n", e->seq ? " pc = 0u; } while (false);" : e->nbar && !e->has_back ? " default: pc = 0u; continue;\n } } }" : " default: pc = 0u; continue;\n } }", e->uses_kill ? " if (mx_kill) discard; else {" : "",
-                                              e->exitcode, e->uses_kill ? " }" : "", e->uses_spun ? " if (mx_spun) frag0 = vec4(1.0, 0.0, 1.0, 1.0);\n" : "");
+                                              e->exitcode, e->uses_kill ? " }" : "", e->uses_spun && !(in->int_out & 1) ? " if (mx_spun) frag0 = vec4(1.0, 0.0, 1.0, 1.0);\n" : "");
         else n += (size_t)sprintf(res + n, "%s %s%s\n}\n", e->uses_kill ? " if (mx_kill) discard; else {" : "", e->exitcode, e->uses_kill ? " }" : "");
         res[n] = 0;
         if (pv) {                                 /* the copy: cN[ becomes mxpN[ for the chosen buffers; mx_body() then sets every output again */

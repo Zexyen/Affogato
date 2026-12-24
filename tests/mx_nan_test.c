@@ -102,6 +102,19 @@ int main(void) {
     }
     free(out.glsl);
 
+    /* [Hotel Luigi #131] an integer colour target (MxIn.int_out) gets the registers' bits, a float one stays as it was */
+    MxOut out_int;
+    memset(&out_int, 0, sizeof out_int);
+    in.int_out = 1;
+    mx_translate(&in, &out_int);
+    if (!out_int.glsl || !strstr(out_int.glsl, "out uvec4 frag0;") || !strstr(out_int.glsl, "frag0 = uvec4(r0, r1, r2, r3);")) {
+        puts("int_out check failed");
+        if (out_int.glsl) puts(out_int.glsl);
+        ok = 0;
+    }
+    free(out_int.glsl);
+    in.int_out = 0;
+
     /* MxIn.no_fc omits SPV_KHR_float_controls */
     MxOut out_np0;
     memset(&out_np0, 0, sizeof out_np0);
