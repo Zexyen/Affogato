@@ -4,7 +4,7 @@
  *
  * Build & run:
  *   clang -O2 -Wall -Wextra -D_GNU_SOURCE -D'__declspec(x)=' -Iruntime/posix -Iruntime \
- *         tests/kb_rebind_test.c runtime/nnpad_sdl.c runtime/nnpad_renhdrum.c runtime/plat_posix.c -lSDL3 -lm -ldl -o /tmp/kb_rebind_test && /tmp/kb_rebind_test */
+ *         tests/kb_rebind_test.c runtime/nnpad_sdl.c runtime/nnpad_renhdrum.c runtime/plat_audio_sdl.c runtime/plat_posix.c -lSDL3 -lm -ldl -o /tmp/kb_rebind_test && /tmp/kb_rebind_test */
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>

@@ -6,7 +6,7 @@
  *
  * Build & run:
  *   clang -O2 -Wall -Wextra -D_GNU_SOURCE -D'__declspec(x)=' -Iruntime/posix -Iruntime \
- *         tests/renhdrum_test.c runtime/nnpad_renhdrum.c -lSDL3 -lm -ldl -o /tmp/renhdrum_test
+ *         tests/renhdrum_test.c runtime/nnpad_renhdrum.c runtime/plat_audio_sdl.c runtime/plat_posix.c -lSDL3 -lm -ldl -o /tmp/renhdrum_test
  *   AG_TEST_RENHDRUM_SO=~/.cache/renhdrum/librenhdrum.so /tmp/renhdrum_test */
 #include <assert.h>
 #include <stdio.h>

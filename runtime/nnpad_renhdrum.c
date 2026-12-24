@@ -935,7 +935,8 @@ static void slot_try_open_usb_audio_locked(int idx) {
     s->audio_attempts++;
     s->next_audio_retry_ns = SDL_GetTicksNS() + RH_AUDIO_RETRY_NS;
 
-    if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+    bool plat_audio_init(void);                   /* plat_audio_sdl.c: on Linux PulseAudio first, as the game's sound */
+    if (!SDL_WasInit(SDL_INIT_AUDIO) && !plat_audio_init()) {
         rh_say("nn::pad: DualSense USB audio init failed: %s\n", SDL_GetError());
         return;
     }
