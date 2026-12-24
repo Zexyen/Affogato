@@ -46,6 +46,7 @@ typedef struct {
     int frame_gen;          /* [witchtime] what runs: 0 off | 1 fsr | 2 dlss | 3 warp (built-in Motion Warp extrapolation, all platforms) | 4 test (AG_FRAMEGEN only) (nvn_vk_fg.c); env AG_FRAMEGEN = off | on | fsr | dlss | warp | test wins */
     float hdr_peak;         /* [witchtime] hdr_peak: the scene's brightest parts in nits with HDR on (80 .. 10000); 0 = auto (nvn_vk_draw.c hdr_var) */
     int ray_tracing;        /* [affogato] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env AG_RAY_TRACING wins */
+    float shadow_scale;     /* shadow_scale = 1 .. 4 (default 1): the game's shadow maps made this many times larger (Vulkan: nvn_vk_draw.c rs_shadow_scale; env AG_SHADOW_SCALE wins) */
     int hud_upscale;        /* [affogato] hud_upscale = off (0, default) | 2x (2) | 4x (4); nvn_vk_hudup.c (env AG_HUD_UPSCALE wins) */
     char language[16];      /* [affogato] language = auto ("") | a code: nn::oe::GetDesiredLanguage (nnmisc.c desired_language); env AG_LANGUAGE wins */
     int surround;           /* [affogato] audio_output = stereo (0) | surround (1: the game's own 5.1 mix goes to the device, nnaudio.c); at the next start; env AG_AUDIO_CHANNELS wins */

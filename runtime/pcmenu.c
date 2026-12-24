@@ -113,6 +113,8 @@ static const Row k_rows[] = {
     {"resolution_scale", "Internal resolution", "The size the game renders at, times its own. Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "AG_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
      {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, PG_GRAPHICS},
+    {"shadow_scale", "Shadow resolution", "How large the shadow maps are, times the game's own. Higher values sharpen shadows at extra GPU and video memory cost. Applies when this panel closes.", "AG_SHADOW_SCALE", "1", A_SCALE, 0,
+     {"1", "2", "4"}, {"1 \xC3\x97", "2 \xC3\x97", "4 \xC3\x97"}, PG_GRAPHICS},
     {"console_mode", "Console mode", "Docked: the game renders as on a TV. Handheld: smaller, lighter on the GPU. Internal resolution multiplies either. Applies at the next start.", NULL, "docked", A_RESTART, 0,
      {"docked", "handheld"}, {"Docked", "Handheld"}, PG_GRAPHICS},
     {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces direct lighting with ray-traced light, bounce GI and reflections; Hybrid adds RT occlusion, shadows, GI and reflections. Press F6 to cycle live. Applies at the next start.", "AG_RAY_TRACING", "off", A_RESTART, 0,

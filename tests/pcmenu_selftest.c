@@ -10,6 +10,7 @@
 #define GAME_HAS_MASH_ASSIST 1
 #define GAME_HAS_XBOX_COLOURED 1
 #define GAME_HAS_SURROUND 1
+#define GAME_HAS_SHADOW_SCALE 1
 #include "../runtime/pcmenu.c"
 #include <assert.h>
 #include <sys/stat.h>
@@ -468,6 +469,16 @@ int main(int argc, char **argv) {
         change(ef, 1, 0); assert(gfx_options()->effects_reduced && game_effects == 2 && !row_restart(ef) && !strcmp(getenv("AG_EFFECTS"), "reduced"));
         assert(gfx_ini_get("effects", ev, sizeof ev) && !strcmp(ev, "reduced"));
         change(ef, -1, 0); assert(!gfx_options()->effects_reduced && game_effects == 1);
+    }
+    {   /* shadow_scale: 1 x / 2 x / 4 x, applies when the panel closes */
+        int shr = row_of("shadow_scale"), was = g_open;
+        g_open = 1;
+        assert(shr >= 0 && row_count(shr) == 3 && g_shown[shr] && k_rows[shr].apply == A_SCALE && gfx_options()->shadow_scale == 1.0f);
+        change(shr, 1, 0); assert(gfx_options()->shadow_scale == 2.0f && !strcmp(val_name(shr), "2 \xC3\x97"));
+        change(shr, 1, 0); assert(gfx_options()->shadow_scale == 4.0f);
+        assert(gfx_option_set("shadow_scale", "9") && gfx_options()->shadow_scale == 4.0f && gfx_option_set("shadow_scale", "nan") && gfx_options()->shadow_scale == 1.0f);
+        set_value(shr, 0); assert(gfx_options()->shadow_scale == 1.0f);
+        g_open = was;
     }
     {   /* audio_output (next start) and volume (live, 0 .. 200 %) */
         int ao = row_of("audio_output"), vo = row_of("volume");

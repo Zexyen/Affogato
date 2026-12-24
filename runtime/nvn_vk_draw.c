@@ -1108,9 +1108,14 @@ static int ring_range_on(void) {
     if (on < 0) { const char *e = getenv("AG_VK_RING_RANGE"); on = e ? atoi(e) : 1; }
     return on;
 }
+typedef struct { uint64_t addr, size, off; uint32_t gen; float sh; uint8_t wmask, patched; } ShUboCache;      /* shadow_ubo_ref's */
+static ShUboCache g_sh_ubo[16];
+static int g_sh_ubo_rr;
+static LONG64 g_rs_sh_ubo;
 static void ring_inval_range(uint64_t addr, uint64_t size) {
     if (!ring_range_on() || !addr || !size) { ring_inval_all(); return; }
     uint64_t end = addr + size;
+    for (int k = 0; k < 16; k++) if (g_sh_ubo[k].size && g_sh_ubo[k].addr < end && addr < g_sh_ubo[k].addr + g_sh_ubo[k].size) g_sh_ubo[k].size = 0;
     if (addr < R.acache_hi && end > R.acache_lo) {
         for (int k = 0; k < R.acache_n; k++) {
             unsigned idx = R.acache_used[k];
@@ -1370,6 +1375,7 @@ struct VTex {
     uint32_t touch_gen, attach_gen;                /* bumped on layout change / upload / write; matches g_attach_gen while bound as target */
     int rs; float sx, sy;                          /* track O: rs = 1 when the image is scaled from the game's texture, smaller or larger (w, h are the image's; sx, sy = image / game; PR #8) */
     int post;                                      /* [witchtime] issue 118: of the picture's scale (after FSR), not the scene's (rs_size) */
+    int shadow;                                    /* a shadow map scaled by shadow_scale (rs = 1, but no screen image) */
     VkFormat gfmt;                                 /* [witchtime] from Moon River #152: the game's 8-bit format of a target made in 16 bits (rt16_on), else 0; bpb stays the game's */
     uint32_t put_gen;                              /* [affogato] bumped on CPU upload (vt_put / write_region) */
     struct VTex *hud_up;                           /* [affogato] GPU-upscaled twin image for HUD/UI draws */
@@ -1425,7 +1431,8 @@ static LONG64 g_rs_bytes;                          /* PR #8 review: device memor
 /* [witchtime] issue 118, FSR quality modes: the scene is drawn at a scale of its own (render) and FSR brings it to the picture's
  * (rs_scale, resolution_scale). The images after FSR (the window's, the tonemap's target: VTex.post) keep the picture's scale.
  * The upscaler mode is latched here with both scales, so a change applies with rs_apply (the PC panel's A_SCALE rows). */
-#include "nvn_vk_game_fx.h"                        /* the game's folder: GAME_RS_FLOOR */
+#include "nvn_vk_game_fx.h"                        /* the game's folder: GAME_RS_FLOOR, game_shadow_map */
+#include "game_options.h"                          /* GAME_HAS_SHADOW_SCALE */
 static float g_rs_r = -1.0f;                        /* render scale: rs_scale() / FSR's ratio, never below GAME_RS_FLOOR (or rs_scale(), when that is lower) */
 static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4, 16 .. 20 XeSS, 21 .. 25 FSR 1, 26 .. 30 TAA / TAAU in the same order */
 static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
@@ -1451,6 +1458,18 @@ static float rs_scale(void) {
     return g_rs;
 }
 static float rs_render_scale(void) { rs_scale(); return g_rs_r; }
+/* shadow_scale (from Moon River #25, Hotel Luigi #107): the shadow maps game_shadow_map names, this many times larger. Latched as
+ * the scales above; 1 without the game's hook. */
+static float g_rs_sh = -1.0f;
+static float rs_shadow_scale(void) {
+    if (!GAME_HAS_SHADOW_SCALE) return 1.0f;
+    if (g_rs_sh < 0) {
+        const char *e = getenv("AG_SHADOW_SCALE");
+        float v = e && atof(e) > 0 ? (float)atof(e) : gfx_options()->shadow_scale;
+        g_rs_sh = v > 4.0f ? 4.0f : v > 1.0f ? v : 1.0f;
+    }
+    return g_rs_sh;
+}
 /* [witchtime] aspect ratios (RECOMPS_ASPECT, game_shim_eh.c; Witch Time's docs/STATUS.md "Aspect ratios"): the game's window takes the
  * screen's shape, but its scene targets keep 16:9 sizes (1600x896 ...) and are stretched into it: such a target (of the
  * 16:9 class, not of the window's) is made this much wider again (narrower than 16:9: narrower, a 6:5 screen
@@ -1461,7 +1480,8 @@ static float rs_aspect(void) {
     return a;
 }
 static float rs_xstretch(void) { float a = rs_aspect(); return a > 0.0f ? a * 9.0f / 16.0f : 1.0f; }
-#define RS_ON (rs_scale() != 1.0f || rs_render_scale() != 1.0f || rs_xstretch() != 1.0f)
+#define RS_SCREEN_ON (rs_scale() != 1.0f || rs_render_scale() != 1.0f || rs_xstretch() != 1.0f)
+#define RS_ON (RS_SCREEN_ON || rs_shadow_scale() != 1.0f)
 #include "rs_pyramid.h"
 /* [Recomps#1] the screen size the classes derive from is the game's window texture (Bayonetta 2: 1280x720, the size it
  * renders at; Smash: 1920x1080): nvn_gl.c win_initialize tells it (nvn_vk_rs_base); 1280x720 before that. With Smash's
@@ -1987,10 +2007,11 @@ static void vt_put(Tex *t, int level, int layer, int w, int h, int d, const void
 static LONG64 g_ta_n, g_ta_bytes, g_ta_tk, g_ta_max_tk, g_late_n, g_late_tk, g_late_fight_n, g_late_fight_tk, g_up_fr_tk, g_up_fr_bytes;
 static int g_up_fr_n, g_ta_inside;
 static volatile LONG g_in_fight;                   /* nvn_vk_m4.c (included further down) */
-/* track O: a texture of the game's size gw x gh is a target of the screen class; kind: its Fmt's */
+/* track O: a texture of the game's size gw x gh is a target of the screen class (1) or a shadow map (2); kind: its Fmt's */
 static int rs_wants(Tex *t, const VTex *vt, int gw, int gh, int kind) {
     const TexBuilder *b = &t->b;
-    return RS_ON && (((b->target == 1 || b->target == 5) && vt->layers == 1) || (b->target == 4 && rs_extra_class(gw, gh))) && !vt->decode && !b->packaged && rs_screen_class(gw, gh) && !(rs_ui_native() && wintex_is(t)) && !rs_keep_has(t) &&
+    if (rs_shadow_scale() > 1.0f && (vt->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && vt->samples == 1 && !b->packaged && game_shadow_map(b->format, b->target, gw, gh, vt->layers) && !rs_keep_has(t)) return 2;
+    return RS_SCREEN_ON && (((b->target == 1 || b->target == 5) && vt->layers == 1) || (b->target == 4 && rs_extra_class(gw, gh))) && !vt->decode && !b->packaged && rs_screen_class(gw, gh) && !(rs_ui_native() && wintex_is(t)) && !rs_keep_has(t) &&
            (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT || (kind != 4 && fmt_supported(vt->fmt, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)));
 }
 /* [witchtime] from Moon River #152 (rt16_on): a screen-class colour target of the game (8-bit UNORM or sRGB, COMPRESSIBLE, not
@@ -2038,13 +2059,20 @@ static VTex *vt_get2(Tex *t, int sync) {
         vt->levels = nvn_front_tex_levels(t); vt->layers = nvn_front_tex_layers(t); vt->samples = b->samples > 1 ? b->samples : 1; vt->is3d = b->target == 2;
         if (b->target == 0 || b->target == 3) { ci.imageType = VK_IMAGE_TYPE_1D; vt->h = 1; if (b->target == 3) vt->layers = b->height > 0 && b->depth <= 1 ? b->height : vt->layers; }
         else ci.imageType = vt->is3d ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-        if (rs_wants(t, vt, vt->w, vt->h, f.kind)) {      /* track O: a screen-class target */
+        int rsk = rs_wants(t, vt, vt->w, vt->h, f.kind);
+        if (rsk) {                                 /* track O: a screen-class target, or a shadow map */
             int gw = vt->w, gh = vt->h, lv = 1;
+            if (rsk == 2) {
+                float sh = rs_shadow_scale(), maxd = (float)V.props.limits.maxImageDimension2D, big = (float)(gw > gh ? gw : gh);
+                if (big * sh > maxd) sh = maxd / big;      /* both sides by the same factor: the texel's shape stays */
+                vt->w = (int)((float)gw * sh + 0.5f); vt->h = (int)((float)gh * sh + 0.5f); vt->shadow = 1;
+            } else {
             /* [witchtime] issue 118: the window's size (window textures, UI captures, a movie's Y plane) and the tonemap's targets.
              * A game may draw its scene at the window's size too: an HDR colour (fsr_hdr's formats) and a depth of that size are of
              * the scene's scale unless the image is a window texture, or an upscaler mode would draw nothing smaller (Storybook #21) */
             vt->post = !t->rs_scene && ((gw == g_rs_bw && gh == g_rs_bh && (wintex_is(t) || !(vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT || (vt->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)))) || rs_post_has(t));
             rs_size(gw, gh, vt->post, &vt->w, &vt->h);
+            }
             vt->rs = 1; vt->sx = (float)vt->w / (float)gw; vt->sy = (float)vt->h / (float)gh;
             while ((vt->w >> lv) || (vt->h >> lv)) lv++;
             if (vt->levels > lv) vt->levels = lv;
@@ -2056,7 +2084,7 @@ static VTex *vt_get2(Tex *t, int sync) {
             if (on && (b->target == 1 || b->target == 5 || b->target == 4) && !vt->decode && (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT || fmt_supported(vt->fmt, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))) {
                 uint64_t key = (uint64_t)b->width << 40 | (uint64_t)b->height << 24 | (uint64_t)b->format << 8 | (uint64_t)vt->layers ^ (uint64_t)b->flags << 56, k;
                 for (k = 0; k < (uint64_t)nseen && seen[k] != key; k++) {}
-                if (k == (uint64_t)nseen && nseen < 512) { seen[nseen++] = key; printf("nvn_vk_rt: TEST: image %dx%d format 0x%x target %d layers %d levels %d samples %d flags 0x%x -> %s (frame %lld)\n", b->width, b->height, b->format, b->target, vt->layers, vt->levels, vt->samples, (unsigned)b->flags, vt->rs ? "scaled" : "game size", nvn_front_frame_next()); }
+                if (k == (uint64_t)nseen && nseen < 512) { seen[nseen++] = key; printf("nvn_vk_rt: TEST: image %dx%d format 0x%x target %d layers %d levels %d samples %d flags 0x%x -> %s (frame %lld)\n", b->width, b->height, b->format, b->target, vt->layers, vt->levels, vt->samples, (unsigned)b->flags, vt->shadow ? "scaled shadow map" : vt->rs ? "scaled" : "game size", nvn_front_frame_next()); }
             }
         }
         if (rt16_wants(t, vt) && (t->hdr_tm || rt16_on())) {      /* [witchtime] from Moon River #152; HDR: hdr_tm_target */
@@ -2228,12 +2256,12 @@ static void rt16_alt(LONG64 frame) {
     printf("nvn_vk_rt16: TEST: frame %lld: %d screen targets now %d bits\n", (long long)frame, n, want ? 16 : 8);
 }
 static void rs_apply(void) {
-    float was = rs_scale(), was_r = rs_render_scale();
+    float was = rs_scale(), was_r = rs_render_scale(), was_sh = rs_shadow_scale();
     int n = 0, was_on = RS_ON;
     LONG64 t0 = tk();
     LARGE_INTEGER fq;
-    g_rs = -1;
-    if (rs_scale() == was && rs_render_scale() == was_r) return;      /* (the upscaler mode is latched again either way) */
+    g_rs = -1; g_rs_sh = -1;
+    if (rs_scale() == was && rs_render_scale() == was_r && rs_shadow_scale() == was_sh) return;      /* (the upscaler mode is latched again either way) */
     if (was_on != RS_ON) g_rs_flips++;
     for (VTex *vt = g_vtex_all, *next; vt; vt = next) {      /* a new image goes to the head of the list: not met here */
         Tex *t = vt->t;
@@ -2259,7 +2287,7 @@ static void rs_apply(void) {
     cmd_wait_all();
     garbage_collect();
     QueryPerformanceFrequency(&fq);
-    printf("nvn_vk_scale: internal resolution scale %.3f -> %.3f (the scene's %.3f -> %.3f) while the game runs: %d images made again in %.1f ms\n", (double)was, (double)rs_scale(), (double)was_r, (double)rs_render_scale(), n, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+    printf("nvn_vk_scale: internal resolution scale %.3f -> %.3f (the scene's %.3f -> %.3f, shadow maps %.2f -> %.2f) while the game runs: %d images made again in %.1f ms\n", (double)was, (double)rs_scale(), (double)was_r, (double)rs_render_scale(), (double)was_sh, (double)rs_shadow_scale(), n, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
     if (was_on != RS_ON) prep_rs_flip();
 }
 /* Session 8, render thread, after every present. A texture used to get its image, and its texels read out of the game's
@@ -3264,6 +3292,8 @@ static int g_fsr_jit_draw; static float g_fsr_jit[2];      /* this draw is of th
  * #423). GAME_DITHER_OWN_PIXELS 0 turns the rule off: a depth pre-pass that samples the pattern alone and an EQUAL colour pass that
  * samples a screen image as well would discard on two different pixel grids, and foliage flickers (Storybook #12). */
 static int g_fs_screen, g_fs_small;
+static uint8_t g_fs_shadow_w;                      /* the widths of the scaled shadow maps this draw's fragment stage reads (shadow_w_bit) */
+static uint8_t shadow_w_bit(int w) { return w >= 64 && w <= 8192 && !(w & (w - 1)) ? (uint8_t)(1u << (__builtin_ctz((unsigned)w) - 6)) : 0; }      /* 64 .. 8192, powers of two */
 /* #257: nvn_front_handle for the handle bound at a unit, with the pools set now. The answer is kept while the pools and
  * the handle stay as they were (nvn_front_pool_gen): a bind asks, and the draws that follow, most of which bind nothing
  * new, read it here. Asking the pools for every sampler of every draw (a ride: 17,000 a frame, each entry out of the
@@ -3276,7 +3306,7 @@ typedef struct {
     uint32_t dims[4]; uint8_t isint, c2_ok;
     VTex *res_vt; VkImageView res_view;
     uint32_t res_batch, res_attach, res_vt_touch, res_tex_gen;
-    uint8_t res_dim, res_ok, res_fs_screen, res_fs_small, res_is64;
+    uint8_t res_dim, res_ok, res_fs_screen, res_fs_small, res_fs_shadow_w, res_is64;
 } TexMemo;
 #define TEX_HC_N 4096
 static TexMemo g_tex_hc[TEX_HC_N];
@@ -3329,7 +3359,7 @@ static void resolve_sampler(int s, VStage *v, int i) {
         !(s == 1 && hud_up_active() && R.ncol == 1 && R.col[0].tex && wintex_is(R.col[0].tex)) &&
         !drawlog_on() && !shlog_on()) {
         g_dtex[g_ndtex].view = m->res_view; g_dtex[g_ndtex].smp = m->vk_smp; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        if (s == 1) { g_fs_screen |= m->res_fs_screen; if (u == GAME_DITHER_UNIT) g_fs_small |= m->res_fs_small; }
+        if (s == 1) { g_fs_screen |= m->res_fs_screen; g_fs_shadow_w |= m->res_fs_shadow_w; if (u == GAME_DITHER_UNIT) g_fs_small |= m->res_fs_small; }
         g_ndtex++; g_ptr_n++;
         return;
     }
@@ -3361,9 +3391,10 @@ static void resolve_sampler(int s, VStage *v, int i) {
         VkImageView hudup = dither ? NULL : hud_up_view(s, t, vt, &view, dim, is_movie);      /* [affogato] GPU-upscaled HUD/UI texture (may end the pass) */
         if (hudup) rs_special = 1;
         if (g_ptm_on > 0) { LONG64 x = tk(); g_ptr[1] += x - rt0; rt0 = x; }
-        int fs_scr = (vt->rs || rs_keep_has(t) || (vt->drawn && (t->b.width > 64 || t->b.height > 64))) ? 1 : 0;
+        int fs_scr = ((vt->rs && !vt->shadow) || rs_keep_has(t) || (vt->drawn && (t->b.width > 64 || t->b.height > 64))) ? 1 : 0;
         int fs_sml = (!fs_scr && t->b.target == 1 && t->b.width == 64 && t->b.height == 64) ? 1 : 0;
-        if (s == 1) { g_fs_screen |= fs_scr; if (u == GAME_DITHER_UNIT) g_fs_small |= fs_sml; }      /* [witchtime] the dither */
+        uint8_t fs_shw = vt->shadow && GAME_SHADOW_TEXEL_CBS ? shadow_w_bit(t->b.width) : 0;
+        if (s == 1) { g_fs_screen |= fs_scr; g_fs_shadow_w |= fs_shw; if (u == GAME_DITHER_UNIT) g_fs_small |= fs_sml; }      /* [witchtime] the dither */
         EView e;
         int attached = R.depth.tex == t;
         for (int k = 0; k < R.ncol; k++) attached |= R.col[k].tex == t;
@@ -3420,7 +3451,7 @@ static void resolve_sampler(int s, VStage *v, int i) {
             m->res_vt = vt; m->res_view = g_dtex[g_ndtex].view;
             m->res_batch = g_tex_batch_gen; m->res_attach = g_attach_gen;
             m->res_vt_touch = vt->touch_gen; m->res_tex_gen = R.tex_mem_gen;
-            m->res_dim = (uint8_t)dim; m->res_fs_screen = (uint8_t)fs_scr; m->res_fs_small = (uint8_t)fs_sml;
+            m->res_dim = (uint8_t)dim; m->res_fs_screen = (uint8_t)fs_scr; m->res_fs_shadow_w = fs_shw; m->res_fs_small = (uint8_t)fs_sml;
             m->res_is64 = (uint8_t)(t->b.width == 64 && t->b.height == 64);
             m->res_ok = 1;
         }
@@ -5741,6 +5772,32 @@ static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType 
  * Shibuya) waited for the whole previous frame on the GPU. The draw is in the command buffer being recorded once its
  * preparation has ended (nothing between that and the draw call submits): that one is named. */
 static CB *g_dw_cb[32]; static int g_dw_n;
+/* (from Hotel Luigi #124) A game's shadow filter may snap to floor(uv * size + 0.5) / size with the map's size from a constant
+ * buffer (GAME_SHADOW_TEXEL_CBS): with a larger map it would read the old texels only. Such a buffer goes into the ring as a
+ * copy whose (w, h, 1/w, 1/h) quads of the maps this draw reads (wmask) say the scaled size. */
+static void shadow_ubo_ref(uint64_t addr, uint64_t size, uint8_t wmask, uint64_t sal, BufRef *b) {
+    float sh = rs_shadow_scale(), maxd = (float)V.props.limits.maxImageDimension2D;
+    if (size < 16 || size > 16384) { buf_ref(addr, size, sal, b); return; }
+    ShUboCache *e = NULL;
+    for (int k = 0; k < 16 && !e; k++) if (g_sh_ubo[k].gen == R.gen && g_sh_ubo[k].size == size && g_sh_ubo[k].addr == addr && g_sh_ubo[k].wmask == wmask && g_sh_ubo[k].sh == sh) e = &g_sh_ubo[k];
+    if (!e) {
+        static float tmp[4096];
+        int hit = 0, n = (int)(size < 4096 ? size : 4096) >> 2;      /* shortcut: the first 4 KB are searched */
+        uint64_t off = 0;
+        memcpy(tmp, P(addr), (size_t)size);
+        for (int i = 0; i + 4 <= n; i++) {
+            float w = tmp[i], h = tmp[i + 1];
+            if (!(w >= 64.0f && w <= 8192.0f && h >= 64.0f && h <= 8192.0f) || w != floorf(w) || h != floorf(h) || !(shadow_w_bit((int)w) & wmask) || fabsf(w * tmp[i + 2] - 1.0f) > 1e-4f || fabsf(h * tmp[i + 3] - 1.0f) > 1e-4f) continue;
+            float big = w > h ? w : h, k = big * sh > maxd ? maxd / big : sh;      /* as vt_get2 sizes it */
+            tmp[i] = w * k; tmp[i + 1] = h * k; tmp[i + 2] = 1.0f / tmp[i]; tmp[i + 3] = 1.0f / tmp[i + 1];
+            hit = 1; i += 3;
+        }
+        if (hit) { off = ring_raw(tmp, size); g_rs_sh_ubo++; }      /* (may enter another part of the ring: R.gen after it) */
+        e = &g_sh_ubo[g_sh_ubo_rr++ & 15];
+        e->addr = addr; e->size = size; e->off = off; e->gen = R.gen; e->sh = sh; e->wmask = wmask; e->patched = (uint8_t)hit;
+    }
+    if (e->patched) { b->zero = 0; b->buf = R.ring_gpu; b->off = e->off; b->size = size; } else buf_ref(addr, size, sal, b);
+}
 /* ib_out: the index buffer (ib_addr, ib_bytes) is staged with the draw's other data, inside the retry loop; ib_vrc: from the vertex range cache when it can */
 static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, uint64_t ib_align, int ib_vrc, BufRef *ib_out, VRes **ikept_out) {
     if (R.in_pass && !R.ncol && R.pass_has_depth && R.pass_w < 1600) {      /* [issue 398] split large depth-only pre-passes mid-pass on D.intel_old */
@@ -5847,7 +5904,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
     fsr_draw(fs);                                  /* [witchtime] issue 118: FSR before the first draw that reads the finished scene (may end the pass); from a draw the GPU may cull (g_dp_potential) only the jitter */
     /* 1. textures (may upload, change layouts, end the pass) */
     g_ndtex = 0;
-    g_movie_y = 0; g_fs_screen = g_fs_small = 0;
+    g_movie_y = 0; g_fs_screen = g_fs_small = 0; g_fs_shadow_w = 0;
     for (int j = 0; j < nsv; j++) for (int i = 0; i < sv[j]->nsmp; i++) resolve_sampler(sx[j], sv[j], i);
     {   int m = g_movie_y && g_rs_bw * 9 != g_rs_bh * 16 && R.ncol > 0 && R.col[0].tex && wintex_is(R.col[0].tex);      /* [witchtime] a movie in a window texture not of 16:9 */
         if (m != g_movie_draw) { g_movie_draw = m; R.dyn_dirty = 1; } }
@@ -5889,6 +5946,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
                 b->zero = 0; b->buf = R.ring_gpu;
                 if (n == 2) { b->off = c2_ref(s); b->size = sizeof R.c2[s]; }
                 else if (n == 1 && st->ctl[3] && st->ctl[4]) { b->size = st->ctl[3]; b->off = ring_put((uint64_t)(uintptr_t)(st->code - 0x30 + st->ctl[4]), b->size); }
+                else if (n >= 3 && R.ubo[s][n - 3].addr && R.ubo[s][n - 3].size && s == 1 && g_fs_shadow_w && (GAME_SHADOW_TEXEL_CBS >> n & 1)) shadow_ubo_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, g_fs_shadow_w, D.cb_ubo ? RING_ALIGN : sal, b);
                 else if (n >= 3 && R.ubo[s][n - 3].addr && R.ubo[s][n - 3].size) buf_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, D.cb_ubo ? RING_ALIGN : sal, b);      /* (a uniform buffer's offset: RING_ALIGN is a multiple of the device's alignment) */
                 else { b->zero = 1; b->buf = R.zero; b->off = 0; b->size = 65536; }
             }
@@ -8816,7 +8874,8 @@ static void vkd_init(void) {
     wd_start();
     printf("nvn_vk: drawing part ready: %d command buffers in flight, stream ring %llu MB (%s), %u memory types; debug checks %s\n", NSLOT, (unsigned long long)(R.ring_size >> 20), g_ring_fence ? "4 fenced segments, AG_VK_RINGFENCE=0: a wrap waits for the GPU" : "a wrap waits for the GPU", (unsigned)D.mp.memoryTypeCount, D.debug ? "on" : "off (AG_VK_DEBUG=1)");
     dump_init();                                   /* [Recomps#1] TEST ONLY: AG_VK_DUMPTEX */
-    if (RS_ON) printf("nvn_vk_scale: internal resolution scale %.3f (%s): screen-class targets are made at %d x %d instead of %d x %d (until the game's window says otherwise); fragment stages are another translation\n",
+    if (rs_shadow_scale() > 1.0f) printf("nvn_vk_scale: shadow maps are made %.2f times larger (%s; at most %u wide)\n", (double)rs_shadow_scale(), getenv("AG_SHADOW_SCALE") ? "AG_SHADOW_SCALE" : "graphics.ini", (unsigned)V.props.limits.maxImageDimension2D);
+    if (RS_SCREEN_ON) printf("nvn_vk_scale: internal resolution scale %.3f (%s): screen-class targets are made at %d x %d instead of %d x %d (until the game's window says otherwise); fragment stages are another translation\n",
                       (double)rs_scale(), getenv("AG_VK_SCALE") ? "AG_VK_SCALE" : "graphics.ini", (int)((float)g_rs_bw * rs_scale() + 0.5f), (int)((float)g_rs_bh * rs_scale() + 0.5f), g_rs_bw, g_rs_bh);
     if (rs_scale() > 1.0f) {                       /* PR #8 review: above 1.0 the scaled targets take scale^2 times their memory; a failed allocation is fatal */
         VkDeviceSize heap = 0;
@@ -8896,6 +8955,7 @@ static void vkd_shutdown(void) {
     if (RS_ON && g_sf_draws) printf("nvn_vk_scale: %lld draws below 1.0 that store into kept images drawn again at the game's size (issue 147; AG_VK_STOREFULL=0 off)\n", (long long)g_sf_draws);      /* [witchtime] */
     if (RS_ON) printf("nvn_vk_scale: resolution scale %.3f: %lld images made scaled, %lld fragment stages translated in this run for it (%lld of them read the pixel position, %lld fetch texels by integer position), %lld uploads into and %lld read-backs from a scaled image, %lld copies / blits touching one\n",
                       (double)rs_scale(), (long long)g_rs_images, (long long)g_rs_stages, (long long)g_rs_fcs, (long long)g_rs_tf, (long long)g_rs_up, (long long)g_rs_down, (long long)g_rs_blits);
+    if (g_rs_sh_ubo) printf("nvn_vk_scale: %lld constant buffers given the scaled shadow maps' size\n", (long long)g_rs_sh_ubo);
     if (RS_ON) printf("nvn_vk_scale: the scaled images made took %.0f MB of device memory in all\n", (double)g_rs_bytes / 1048576.0);      /* PR #8 review */
     if (g_rt16_images) printf("nvn_vk_rt16: %lld images made in 16 bits a colour (%.0f MB), %lld of them went back to 8 bits\n", (long long)g_rt16_images, (double)g_rt16_bytes / 1048576.0, (long long)g_rt16_demoted);      /* [witchtime] from Moon River #152 */
     if (g_rs_pre_queued) printf("nvn_vk_scale: scaled translations made ahead (for another scale or aspect ratio; AG_VK_RS_PREP=0 off): %lld made, %lld in the cache already, %lld not reached (of %lld fragment stages)\n",
