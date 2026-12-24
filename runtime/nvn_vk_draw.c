@@ -387,6 +387,7 @@ static struct {
     VkBuffer zero; VMem zero_mem;
     /* pass */
     int in_pass, pass_w, pass_h, pass_has_depth;
+    uint8_t pass_blend_mask;                        /* [Hotel Luigi #114] colour attachments 0..7 whose VkFormat supports COLOR_ATTACHMENT_BLEND_BIT */
     int pass_rs; float pass_sx, pass_sy;           /* track O: the pass draws into scaled images (pass_w, pass_h are the images'; sx, sy = image / game) */
     uint32_t pass_draws, pass_flags; int pass_first_vs, pass_first_fs, pass_last_vs, pass_last_fs; uint64_t pass_last_vs_hb, pass_last_fs_hb;      /* [issue 398] breadcrumb summary for the open pass */
     /* NVN state as left by the commands executed so far */
@@ -979,6 +980,12 @@ static int ring_half_on(void) {
     if (on < 0) { const char *e = getenv("AG_VK_RING_HALF"); on = e ? atoi(e) : 1; }
     return on;
 }
+static inline void ring_mark_off(VkBuffer buf, uint64_t off) {      /* [Hotel Luigi #114] attribute a ring offset to the slot that actually binds it (e.g. after a pass_begin split) */
+    if (buf != R.ring) return;
+    uint8_t bit = (uint8_t)(1u << (ring_half_on() && off >= (R.ring_size >> 1) ? 1 : 0));
+    if (R.recording) R.slot[R.cur].ring_halves |= bit;
+    else R.ring_pending_halves |= bit;
+}
 static void ring_inval_all(void) {
     R.gen++; R.tex_mem_gen++; R.vrc_gen++;
     R.acache_n = 0; R.acache_lo = ~0ull; R.acache_hi = 0;
@@ -1074,6 +1081,12 @@ static VkFormat comp_fmt(int comps, int i) {
     return (VkFormat)((m[i].w == 8 ? b8 : m[i].w == 16 ? b16 : b32)[comps - 1] + m[i].o);
 }
 static int fmt_supported(VkFormat f, VkFlags need) { VkFormatProperties p; vkGetPhysicalDeviceFormatProperties(V.gpu, f, &p); return (p.optimalTilingFeatures & need) == need; }
+#define FMT_BLEND_MAX ((int)VK_FORMAT_ASTC_12x12_SRGB_BLOCK + 1)
+static uint8_t g_fmt_blend[FMT_BLEND_MAX];          /* [Hotel Luigi #114] pre-populated in vkd_init for lock-free worker and draw-path queries */
+static int fmt_can_blend(VkFormat f) {
+    if ((unsigned)f < (unsigned)FMT_BLEND_MAX) return g_fmt_blend[f];
+    return fmt_supported(f, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
+}
 /* NVN texture format -> Vulkan. *expand = 1 + component kind when a 3-component format is stored with 4; *decode = 1 when the texels are decoded to RGBA8 on the CPU. */
 static VkFormat tex_vkfmt(int nf, int *expand, int *decode) {
     static int d24 = -1, d24s8, astc;
@@ -1378,6 +1391,13 @@ static void vt_layout(VTex *vt, VkImageLayout to) {
     image_barrier(vt->img, vt->aspect, vt->layout, to);
     vt->layout = to;
     vt->touch_gen++;
+}
+static void vt_layout_dst(VTex *vt) {               /* [Hotel Luigi #114] transfer-write layout: also separate consecutive transfer writes (WAW) */
+    if (vt->layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+        pass_end(); cmd_begin();
+        image_barrier(vt->img, vt->aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vt->touch_gen++;
+    } else vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 }
 /* [issue 55] VkRenderPass / VkFramebuffer fallback cache (D.use_rp): Intel Windows drivers < 101.5000 crash inside
  * vkCmdBeginRendering on the first pass after a depth-only pass in the same command buffer.
@@ -1815,7 +1835,7 @@ static VTex *vt_get2(Tex *t, int sync) {
     }
     vt_check(vt);
     if (sync && nvn_front_tex_changed(t, R.tex_mem_gen)) {
-        if (!tu0) tu0 = tk();
+        if (!tu0) { if (vt->layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) vt_layout_dst(vt); tu0 = tk(); }
         g_put_vt = vt;
         cmd_begin();
         LARGE_INTEGER fru0, fru1, fruf; QueryPerformanceCounter(&fru0);
@@ -2385,7 +2405,7 @@ static Pipe *pipe_make(const PKey *k, VStage *vs, VStage *fs, double *took) {
     memset(ba, 0, sizeof ba);
     for (int i = 0; i < k->ncolor; i++) {
         const uint8_t *b = k->blend[i];
-        ba[i].blendEnable = k->blend_on >> i & 1; ba[i].colorWriteMask = (k->chanmask >> (i * 4)) & 15;
+        ba[i].blendEnable = (k->blend_on >> i & 1) && k->cfmt[i] && fmt_can_blend((VkFormat)k->cfmt[i]); ba[i].colorWriteMask = (k->chanmask >> (i * 4)) & 15;
         ba[i].srcColorBlendFactor = blend_factor(b[0]); ba[i].dstColorBlendFactor = blend_factor(b[1]); ba[i].srcAlphaBlendFactor = blend_factor(b[2]); ba[i].dstAlphaBlendFactor = blend_factor(b[3]);
         ba[i].colorBlendOp = blend_op(b[4]); ba[i].alphaBlendOp = blend_op(b[5]);
     }
@@ -2625,6 +2645,11 @@ static int pass_begin(void) {
         vkCmdBeginRenderPass(R.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     } else vkCmdBeginRendering(R.cmd, &ri);
     R.in_pass = 1; R.pass_w = w; R.pass_h = h; R.pass_has_depth = has_depth;
+    {
+        uint8_t bm = 0;
+        for (int i = 0; i < R.ncol && i < 8; i++) if (cfmt[i] && fmt_can_blend(cfmt[i])) bm |= (uint8_t)(1u << i);
+        if (bm != R.pass_blend_mask) { R.pass_blend_mask = bm; R.dyn3_dirty = 1; }
+    }
     R.pass_draws = 0; R.pass_flags = 0; R.pass_first_vs = R.pass_first_fs = R.pass_last_vs = R.pass_last_fs = -1; R.pass_last_vs_hb = R.pass_last_fs_hb = 0;
     if (g_dump_on) dump_pass_begin(w, h);
     oq_begin();                                           /* [Recomps#1] SAMPLES_PASSED counter running */
@@ -3092,9 +3117,10 @@ static void set_dynamic_state3(int samples) {
     DynSh3 n;
     memset(&n, 0, sizeof n);
     uint32_t cnt = V.props.limits.maxColorAttachments < 8 ? V.props.limits.maxColorAttachments : 8;
+    uint8_t blend_on = R.blend_on & R.pass_blend_mask;      /* [Hotel Luigi #114] integer / non-blendable attachments cannot have blendEnable=VK_TRUE (VUID-vkCmdDrawIndexed-blendEnable-04727) */
     for (int i = 0; i < 8; i++) {
         const uint8_t *b = R.blend[i];
-        n.en[i] = R.blend_on >> i & 1; n.wm[i] = (R.chanmask >> (i * 4)) & 15;
+        n.en[i] = blend_on >> i & 1; n.wm[i] = (R.chanmask >> (i * 4)) & 15;
         n.eq[i].srcColorBlendFactor = blend_factor(b[0]); n.eq[i].dstColorBlendFactor = blend_factor(b[1]); n.eq[i].colorBlendOp = blend_op(b[4]);
         n.eq[i].srcAlphaBlendFactor = blend_factor(b[2]); n.eq[i].dstAlphaBlendFactor = blend_factor(b[3]); n.eq[i].alphaBlendOp = blend_op(b[5]);
     }
@@ -5222,7 +5248,8 @@ static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType 
  * Shibuya) waited for the whole previous frame on the GPU. The draw is in the command buffer being recorded once its
  * preparation has ended (nothing between that and the draw call submits): that one is named. */
 static CB *g_dw_cb[32]; static int g_dw_n;
-static int draw_prepare(unsigned prim) {
+/* ib_out: the index buffer (ib_addr, ib_bytes) is staged with the draw's other data, inside the retry loop; ib_vrc: from the vertex range cache when it can */
+static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, uint64_t ib_align, int ib_vrc, BufRef *ib_out, VRes **ikept_out) {
     if (R.in_pass && !R.ncol && R.pass_has_depth && R.pass_w < 1600) {      /* [issue 398] split large depth-only pre-passes mid-pass on D.intel_old */
         int ds = depth_split_draws();
         if (ds > 0 && (int)R.pass_draws >= ds) {
@@ -5342,7 +5369,15 @@ static int draw_prepare(unsigned prim) {
     int img_stores = stores;
     for (int attempt = 0; ; attempt++) {           /* [issue 398] if cb_sync runs mid-draw, re-resolve CB/ring bindings cleanly (as compute_dispatch_run) */
         uint32_t epoch = g_cb_epoch;
+        uint64_t rw0 = (uint64_t)R.ring_wraps;
         nbuf = 0; g_dw_n = 0; stores = img_stores; need_war = 0; from_cb = 0; present = 0; vkept_mask = 0;
+        if (ib_out) {
+            VRes *ik = NULL;
+            if (ib_vrc && !vrc_cb_touch(ib_addr, ib_bytes)) ik = vrc_ref(ib_addr, ib_bytes, ib_out);
+            else from_cb |= buf_ref(ib_addr, ib_bytes, ib_align, ib_out);
+            if (ik) ik->busy = R.serial + 2;
+            if (ikept_out) *ikept_out = ik;
+        }
         for (int j = 0; j < nsv; j++) {
             int s = sx[j];
             VStage *v = sv[j];
@@ -5383,7 +5418,8 @@ static int draw_prepare(unsigned prim) {
             if (vk) vkept_mask |= 1u << i;
             present |= 1u << i;
         }
-        if (epoch == g_cb_epoch || attempt == 3) break;
+        uint64_t rw_lim = ring_half_on() ? 2u : 1u;
+        if ((epoch == g_cb_epoch && ((uint64_t)R.ring_wraps - rw0) < rw_lim) || attempt == 3) break;
     }
     MvPrep mvq;                                    /* [witchtime] motion vectors: the pre-pass's object constants kept; last frame's into the ring for the velocity pass */
     int mv = fsr_mv_prepare(vs, tess, &mvq);
@@ -5416,13 +5452,19 @@ static int draw_prepare(unsigned prim) {
     if (badfmt) { static char msg[64]; snprintf(msg, sizeof msg, "vertex attribute format 0x%x", badfmt); nvn_vk_missing(msg); }
     /* 3. pass and pipeline */
     if (!pass_begin()) return 0;
+    /* [Hotel Luigi #114] pass_begin may have split (cmd_submit + cmd_begin) into a fresh slot after Step 2 allocated ring slices;
+     * attribute every ring slice this draw binds to the slot that will execute it so ring_raw cannot overwrite them in flight. */
+    if (ib_out) ring_mark_off(ib_out->buf, ib_out->off);
+    for (int i = 0; i < nbuf; i++) ring_mark_off(bufs[i].buf, bufs[i].off);
+    for (uint32_t sm = present; sm; sm &= sm - 1) { int i = __builtin_ctz(sm); ring_mark_off(vbufs[i], voff[i]); }
+    if (mv) { ring_mark_off(R.ring, mvq.p14); ring_mark_off(R.ring, mvq.p3); }
     PT(4);
     PKey k;
     memset(&k, 0, sizeof k);
     k.vs = vs->id; k.fs = fs ? fs->id : 0; k.topo_class = tess ? 3 : tclass[prim]; k.logic = R.logic; k.sshade = fs ? (uint8_t)R.prog[1]->sample_shading : 0;
     if (!D.has_eds3) {                             /* without extended dynamic state 3 this state is part of the key */
         k.chanmask = R.chanmask; k.sample_mask = R.sample_mask; k.poly = R.poly[2] < 3 ? R.poly[2] : 2;
-        k.a2c = R.ms[1] != 0; k.dclamp = R.depth_clamp && D.f2.features.depthClamp; k.blend_on = R.blend_on;
+        k.a2c = R.ms[1] != 0; k.dclamp = R.depth_clamp && D.f2.features.depthClamp; k.blend_on = R.blend_on & R.pass_blend_mask;
         memcpy(k.blend, R.blend, sizeof k.blend);
     }
     if (!D.dyn_a2c) k.a2c = R.ms[1] != 0;          /* [issue 50] */
@@ -5638,6 +5680,7 @@ static int draw_prepare(unsigned prim) {
     for (int i = 0; i < g_dw_n; i++) if (g_dw_cb[i]->state == 1 && R.recording) { g_dw_cb[i]->wserial = R.serial + 1; if (cbrb_overlaps(g_dw_cb[i]->addr, g_dw_cb[i]->size)) g_dw_cb[i]->rb_dirty = 1; }
     return 1;
 }
+static int draw_prepare(unsigned prim) { return draw_prepare_ex(prim, 0, 0, 0, 0, NULL, NULL); }
 
 /* The pass formats of a target set as the pipeline key holds them (also used by the look-ahead of nvn_vk_m4.c on targets
  * that are not bound yet). Returns 0 when one of the images does not exist yet. */
@@ -5724,7 +5767,7 @@ static void write_region(Tex *t, const View *vp, const int *r, const void *data,
     uint64_t off = ring_raw(data, size);
     pass_end(); cmd_begin();
     if (vt->rs) { rs_upload(vt, level, layer, off, (uint32_t)rowlen, (uint32_t)rows, r[0], r[1], r[3], r[4]); t->gpu_written = 1; t->uploaded = 1; return; }      /* track O */
-    vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vt_layout_dst(vt);
     VkBufferImageCopy c;
     memset(&c, 0, sizeof c);
     c.bufferOffset = off; c.bufferRowLength = (uint32_t)rowlen; c.bufferImageHeight = (uint32_t)rows;
@@ -5897,7 +5940,7 @@ static void blit_tex(Tex *s, const View *sv, const int *sr, Tex *d, const View *
     d->gpu_written = 1;
     if (vs == vd) { nvn_vk_missing("CopyTextureToTexture within one texture"); return; }
     pass_end(); cmd_begin();
-    vt_layout(vs, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(vd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vt_layout(vs, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout_dst(vd);
     memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = vs->aspect; b.srcSubresource.mipLevel = sv && (sv->set & 0x81) == 0x81 ? (uint32_t)sv->lvl0 : 0; b.srcSubresource.baseArrayLayer = sv && (sv->set & 0x82) == 0x82 && !vs->is3d ? (uint32_t)sv->lay0 : 0; b.srcSubresource.layerCount = 1;
     b.dstSubresource.aspectMask = vd->aspect; b.dstSubresource.mipLevel = dv && (dv->set & 0x81) == 0x81 ? (uint32_t)dv->lvl0 : 0; b.dstSubresource.baseArrayLayer = dv && (dv->set & 0x82) == 0x82 && !vd->is3d ? (uint32_t)dv->lay0 : 0; b.dstSubresource.layerCount = 1;
@@ -6427,13 +6470,10 @@ static void exec(const Cmd *m, int depth) {
         int count = (int)a[2];
         if (count <= 0 || !a[3]) { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), 0, m, 0, NULL); R.frame_skipped++; nvn_front_count(1, 1); break; }
         if (t == 0 && !D.has_iu8) { nvn_vk_missing("8-bit indices on a GPU without VK_EXT_index_type_uint8"); break; }
-        BufRef ib;
+        BufRef ib = {0};
         VRes *ikept = NULL;
         uint64_t ib_bytes = (uint64_t)count << t;
-        if (vrc_ib && vrc_use() && !vrc_cb_touch(a[3], ib_bytes)) ikept = vrc_ref(a[3], ib_bytes, &ib);
-        else buf_ref(a[3], ib_bytes, (uint64_t)1 << t, &ib);    /* before the draw is prepared: a ring wrap submits */
-        if (ikept) ikept->busy = R.serial + 2;
-        { LONG64 t0 = tk(); int ok = draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } shlog_draw(ok, m, 1); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
+        { LONG64 t0 = tk(); int ok = draw_prepare_ex((unsigned)a[0], a[3], ib_bytes, (uint64_t)1 << t, vrc_ib && vrc_use(), &ib, &ikept); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } shlog_draw(ok, m, 1); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         if (ikept) ikept->busy = R.serial + 1;
         VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
         if (!dsh_on() || !g_dsh_ib_ok || g_dsh_ib != ib.buf || g_dsh_iboff != ib.off || g_dsh_it != it) {
@@ -6447,8 +6487,7 @@ static void exec(const Cmd *m, int depth) {
         primlog_add(1, (uint64_t)count * (a[6] ? a[6] : 1));
         R.frame_draws++; g_cmd_draws++; nvn_front_count(0, 1);
         if (rs_store_low()) {                      /* [witchtime] issue 147; the indices again: the draw's preparation may have wrapped the ring */
-            buf_ref(a[3], ib_bytes, (uint64_t)1 << t, &ib);
-            int ok = draw_prepare((unsigned)a[0]);
+            int ok = draw_prepare_ex((unsigned)a[0], a[3], ib_bytes, (uint64_t)1 << t, 0, &ib, NULL);
             if (ok) { vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it); g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; vkCmdDrawIndexed(R.cmd, (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], (uint32_t)a[5]); g_cmd_draws++; }
             rs_store_done(ok);
         }
@@ -6499,16 +6538,11 @@ static void exec(const Cmd *m, int depth) {
         if (drawlog_on()) printf("DLI f%lld draw indirect mode %u elements %u type %u ib %llx recs %llx max %u n %u stride %u count %s, records %s, idx %llu..%llu (%llu bytes)\n", nvn_front_frame_next(), (unsigned)a[0], elements, t, (unsigned long long)a[2], (unsigned long long)a[3], (unsigned)a[4], n, stride, gcount ? "ON THE GPU" : (a[6] & 2) ? "from memory" : "fixed", grecs ? "ON THE GPU" : "on the CPU", (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)((hi - lo) << t));
         if (elements && hi <= lo) break;
         if (!elements && !grecs) { int any = 0; for (unsigned k = 0; k < n && !any; k++) { uint32_t d[4]; memcpy(d, rec + (uint64_t)k * stride, 16); any = d[0] && d[1]; } if (!any && gcount) break; }
-        BufRef ib;
+        BufRef ib = {0};
         VRes *ikept = NULL;
-        if (elements) {
-            static int vrc_ib = -1;
-            if (vrc_ib < 0) { const char *e = getenv("AG_VK_VRC_IB"); vrc_ib = e ? atoi(e) : 1; }
-            uint64_t ib_addr = a[2] + (lo << t), ib_bytes = (hi - lo) << t;
-            if (vrc_ib && vrc_use() && !vrc_cb_touch(ib_addr, ib_bytes)) ikept = vrc_ref(ib_addr, ib_bytes, &ib);
-            else buf_ref(ib_addr, ib_bytes, (uint64_t)1 << t, &ib);      /* before the draw is prepared: a ring wrap submits */
-            if (ikept) ikept->busy = R.serial + 2;
-        }
+        static int vrc_ib = -1;
+        if (elements && vrc_ib < 0) { const char *e = getenv("AG_VK_VRC_IB"); vrc_ib = e ? atoi(e) : 1; }
+        uint64_t ib_addr = elements ? a[2] + (lo << t) : 0, ib_bytes = elements ? (hi - lo) << t : 0;
         uint64_t roff = 0;
         if (gcount && !grecs) {                    /* the records as Vulkan reads them, first index relative to the bound range, empty ones zeroed */
             roff = ring_raw(NULL, (uint64_t)n * sz);
@@ -6522,9 +6556,10 @@ static void exec(const Cmd *m, int depth) {
         }
         if ((gcount || grecs) && R.pass_stores) pass_end();      /* a store earlier in this pass may be what the GPU reads: storage_barrier covers INDIRECT_COMMAND_READ */
         g_dp_potential = gcount || grecs || have_count;
-        LONG64 t0 = tk(); int ok = draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0;
+        LONG64 t0 = tk(); int ok = elements ? draw_prepare_ex((unsigned)a[0], ib_addr, ib_bytes, (uint64_t)1 << t, vrc_ib && vrc_use(), &ib, &ikept) : draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0;
         g_dp_potential = 0;
         if (!ok) { R.frame_skipped += n; nvn_front_count(1, n); break; }
+        if (gcount && !grecs) ring_mark_off(R.ring, roff);
         if (ikept) ikept->busy = R.serial + 1;
         if (elements) {
             VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
@@ -6620,7 +6655,7 @@ static void exec(const Cmd *m, int depth) {
         if (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT || !nvn_front_fmt(t->b.format, &f) || f.kind == 4 || vt->decode || vt->expand) { nvn_vk_missing("nvnCommandBufferClearTexture of a depth, compressed or 3-component texture"); break; }
         if (!whole || ((unsigned)a[4] & ((1u << comps) - 1)) != (1u << comps) - 1) { nvn_vk_missing("nvnCommandBufferClearTexture of a part of a level or with a partial channel mask"); break; }
         cmd_begin();
-        vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vt_layout_dst(vt);
         VkImageSubresourceRange sr = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level, 1, (uint32_t)(vt->is3d ? 0 : layer), 1};
         VkClearColorValue cv;
         memcpy(&cv, blob + 48, 16);
@@ -7989,6 +8024,7 @@ static void vkd_init(void) {
     }
     printf("nvn_vk: descriptors: buffers (set 0) %s, textures (set 1) one set per distinct binding list per command buffer\n", D.has_push ? "pushed (VK_KHR_push_descriptor)" : "one allocated set per draw");
     vkGetPhysicalDeviceMemoryProperties(V.gpu, &D.mp);
+    for (int f = 1; f < FMT_BLEND_MAX; f++) g_fmt_blend[f] = (uint8_t)fmt_supported((VkFormat)f, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
     { const char *e = getenv("AG_VK_HOSTCOUNT"); g_hostcount = e ? atoi(e) != 0 : gfx_pace_rate() > 120; }      /* every GPU (#317, #320); =0: off */
     for (int i = 0; i < NSLOT; i++) {
         VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};

@@ -918,7 +918,7 @@ static VkPipeline gpl_olib(const PKey *k0) {
                 ba[c].colorWriteMask = 15; ba[c].srcColorBlendFactor = ba[c].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE; ba[c].dstColorBlendFactor = ba[c].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;      /* dynamic (extended dynamic state 3) */
             } else {
                 const uint8_t *b = k.blend[c];
-                ba[c].blendEnable = (k.blend_on >> c) & 1; ba[c].colorWriteMask = (k.chanmask >> (c * 4)) & 15;
+                ba[c].blendEnable = ((k.blend_on >> c) & 1) && k.cfmt[c] && fmt_can_blend((VkFormat)k.cfmt[c]); ba[c].colorWriteMask = (k.chanmask >> (c * 4)) & 15;
                 if (ba[c].blendEnable) {
                     ba[c].srcColorBlendFactor = blend_factor(b[0]); ba[c].dstColorBlendFactor = blend_factor(b[1]);
                     ba[c].srcAlphaBlendFactor = blend_factor(b[2]); ba[c].dstAlphaBlendFactor = blend_factor(b[3]);
@@ -1220,7 +1220,7 @@ whole:;
     memset(ba, 0, sizeof ba);
     for (int i = 0; i < k->ncolor; i++) {
         const uint8_t *b = k->blend[i];
-        ba[i].blendEnable = k->blend_on >> i & 1; ba[i].colorWriteMask = D.has_eds3 ? 15 : (k->chanmask >> (i * 4)) & 15;
+        ba[i].blendEnable = (k->blend_on >> i & 1) && k->cfmt[i] && fmt_can_blend((VkFormat)k->cfmt[i]); ba[i].colorWriteMask = D.has_eds3 ? 15 : (k->chanmask >> (i * 4)) & 15;
         ba[i].srcColorBlendFactor = blend_factor(b[0]); ba[i].dstColorBlendFactor = blend_factor(b[1]); ba[i].srcAlphaBlendFactor = blend_factor(b[2]); ba[i].dstAlphaBlendFactor = blend_factor(b[3]);
         ba[i].colorBlendOp = blend_op(b[4]); ba[i].alphaBlendOp = blend_op(b[5]);
     }
