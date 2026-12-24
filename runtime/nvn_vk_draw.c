@@ -5957,7 +5957,11 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
     int no_early = (R.alpha_func > 0 && R.alpha_func < 8) || R.ms[1] != 0;
     {   /* [Hotel Luigi #131] integer colour targets take the fragment stage translated with integer outputs (vstage_get) */
         int32_t cf[8];
-        for (int i = 0; i < 8; i++) { Tex *t = i < R.ncol ? R.col[i].tex : NULL; cf[i] = t && !t->dead && t->vk ? (int32_t)((VTex *)t->vk)->fmt : 0; }
+        for (int i = 0; i < 8; i++) {              /* as pass_begin takes them: the view's format, and a target without an image yet gets it now */
+            Tex *t = i < R.ncol ? R.col[i].tex : NULL;
+            VTex *vt = t && !t->dead ? (t->vk ? (VTex *)t->vk : vt_get(t)) : NULL;
+            cf[i] = vt ? (int32_t)target_vkfmt(&R.col[i], vt) : 0;
+        }
         g_draw_iout = iout_of(cf, R.ncol);
     }
     uint32_t fo_ovl = (R.adv_ovl & R.blend_on & 1) ? MX_FO_ADV_OVERLAY : 0;      /* frag0 is target 0 */
