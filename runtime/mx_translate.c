@@ -1962,6 +1962,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
                  * hardware Early-Z / Hi-Z; draws with alpha_func 1..7 take the MX_FO_NO_EARLY variant (early_tests = 2). */
                 if (in->target == 1 && ez_mode >= 2 && !(in->force_out & MX_FO_NO_EARLY)) e->alpha_elided = 1;
                 else { e->uses_alpha = 1; n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, io ? "if (!mx_alpha_ok(uintBitsToFloat(uint(frag0.a)))) discard; " : "if (!mx_alpha_ok(frag0.a)) discard; "); }
+                if (!io && (in->force_out & MX_FO_ADV_OVERLAY)) n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "frag0.rgb = vec3(0.5) + clamp(frag0.a, 0.0, 1.0) * (clamp(frag0.rgb, 0.0, 1.0) - vec3(0.5)); ");
             }
         }
         if (flags & 1) { e->writes_mask = 1; e->regs[reg] = 1; n += (size_t)snprintf(e->exitcode + n, sizeof e->exitcode - n, "gl_SampleMask[0] = int(r%u); ", reg); }

@@ -113,6 +113,9 @@ typedef struct {
 /* MxIn.force_out of a FRAGMENT stage (not used there otherwise): the variant for draws whose alpha test or alpha-to-coverage
  * can discard, translated without early fragment tests (nvn_vk_draw.c draw_prepare) */
 #define MX_FO_NO_EARLY 0x80000000u
+/* MxIn.force_out of a FRAGMENT stage: the variant for a draw with NVN's advanced blend OVERLAY on a GPU without
+ * VK_EXT_blend_operation_advanced (nvn_vk_draw.c OP_BLEND): frag0.rgb becomes 0.5 + a * (rgb - 0.5) for a 2 * src * dst blend */
+#define MX_FO_ADV_OVERLAY 0x40000000u
 int mx_quadtest(void);                /* [Hotel Luigi #131] the fragment SHFL emulation's variant (mx_translate.c) */
 void mx_quadtest_set(int bits);
 int mx_invariant(void);               /* AG_VK_INVARIANT: gl_Position is invariant (default 1; 0 = off, 2 = also precise) */
