@@ -133,6 +133,8 @@ static const char *vk_lane(Mx *e) {
 }
 static const char *X(Mx *e, unsigned r) { if (r == 255) return "0u"; e->regs[r] = 1; return S(e, "r%u", r); }
 static const char *D(Mx *e, unsigned r) { if (r == 255) return "rz"; e->regs[r] = 1; return S(e, "r%u", r); }
+/* word w of constant buffer b as the declared block reads it (MxIn.cb_ubo: uvec4 elements) */
+static const char *CW(Mx *e, unsigned b, unsigned w) { return e->in->cb_ubo ? S(e, "c%u[%uu][%u]", b, w >> 2, w & 3) : S(e, "c%u[%uu]", b, w); }
 static const char *CB(Mx *e, uint64_t i) {                /* c[bits 34..38][bits 20..33 words] */
     unsigned b = MXB(i, 34, 5), w = MXB(i, 20, 14);
     if (b == 0 && w >= e->ssbo_word0 && w < e->ssbo_word0 + 64) {     /* NVN storage buffer descriptor {address, size}: a tagged fake address */
@@ -150,7 +152,7 @@ static const char *CB(Mx *e, uint64_t i) {                /* c[bits 34..38][bits
     }
     if (b == 0 && c0_unbacked(e)) return "0u";
     e->cbufs |= 1u << b;
-    return S(e, "c%u[%uu]", b, w);
+    return CW(e, b, w);
 }
 static const char *I20(Mx *e, uint64_t i) { uint32_t v = MXB(i, 20, 19); if (MXB(i, 56, 1)) v |= 0xfff80000u; return S(e, "0x%08xu", v); }
 static const char *F20(Mx *e, uint64_t i) { return S(e, "0x%08xu", (MXB(i, 20, 19) << 12) | (MXB(i, 56, 1) << 31)); }
@@ -500,7 +502,7 @@ static const char *tf_scaled(Mx *e, int unit, const char *smp, const char *coord
     unsigned w = 96 + 4 * (unsigned)unit;
     e->uses_tf = 1; e->cbufs |= 4;
     if (off && *off) { coords = S(e, "(%s + %s)", coords, *off); *off = NULL; }
-    return S(e, "mx_tf(%s, textureSize(%s, 0), c2[%uu], c2[%uu])", coords, smp, w, w + 1);
+    return S(e, "mx_tf(%s, textureSize(%s, 0), %s, %s)", coords, smp, CW(e, 2, w), CW(e, 2, w + 1));
 }
 
 /* TLD (bound): integer coords, [lod] [offset] [sample] from Rb */
@@ -672,8 +674,9 @@ static void op_txq(Mx *e, uint64_t i) {
     if (unit < 0) return;
     if (mode != 1) { fail(e, "TXQ", "TXQ mode %u", mode); return; }
     unsigned w = 96 + 4 * (unsigned)unit;
-    emit(e, "uint lq = %s; uint lv = c2[%uu]; uvec4 tq = uvec4(c2[%uu] == 0u ? 0u : max(c2[%uu] >> lq, 1u), c2[%uu] == 0u ? 0u : max(c2[%uu] >> lq, 1u),"
-            " (lv >> 16) != 0u ? max(c2[%uu] >> lq, 1u) : c2[%uu], lv & 0xffffu);", A8, w + 3, w, w, w + 1, w + 1, w + 2, w + 2);
+    const char *c0 = CW(e, 2, w), *c1 = CW(e, 2, w + 1), *c2 = CW(e, 2, w + 2);
+    emit(e, "uint lq = %s; uint lv = %s; uvec4 tq = uvec4(%s == 0u ? 0u : max(%s >> lq, 1u), %s == 0u ? 0u : max(%s >> lq, 1u),"
+            " (lv >> 16) != 0u ? max(%s >> lq, 1u) : %s, lv & 0xffffu);", A8, CW(e, 2, w + 3), c0, c0, c1, c1, c2, c2);
     for (unsigned k = 0; k < 4; k++) {
         if (!(mask >> k & 1)) continue;
         if (r != 255) emit(e, " %s = tq[%u];", D(e, r), k);
@@ -1290,14 +1293,17 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         if (mode != 0) { fail(e, "LDC.IS", "LDC mode %u", mode); break; }
         if (cb == 0 && c0_unbacked(e) && sz <= 5) { emit(e, "%s = 0u;", DST); if (sz == 5) emit(e, " %s = 0u;", D(e, rd == 255 ? 255 : rd + 1)); break; }      /* finding 124 */
         e->cbufs |= 1u << cb;
-        emit(e, "uint ad = %s + 0x%08xu, w = c%u[ad >> 2];", A8, (uint32_t)off, cb);
+        if (e->in->cb_ubo) emit(e, "uint ad = %s + 0x%08xu, w = c%u[ad >> 4][(ad >> 2) & 3u];", A8, (uint32_t)off, cb);
+        else emit(e, "uint ad = %s + 0x%08xu, w = c%u[ad >> 2];", A8, (uint32_t)off, cb);
         switch (sz) {
         case 0: emit(e, " %s = bitfieldExtract(w, int((ad & 3u) * 8u), 8);", DST); break;
         case 1: emit(e, " %s = uint(bitfieldExtract(int(w), int((ad & 3u) * 8u), 8));", DST); break;
         case 2: emit(e, " %s = bitfieldExtract(w, int((ad & 2u) * 8u), 16);", DST); break;
         case 3: emit(e, " %s = uint(bitfieldExtract(int(w), int((ad & 2u) * 8u), 16));", DST); break;
         case 4: emit(e, " %s = w;", DST); break;
-        case 5: emit(e, " %s = w; %s = c%u[(ad >> 2) + 1u];", DST, D(e, rd == 255 ? 255 : rd + 1), cb); break;
+        case 5: if (e->in->cb_ubo) emit(e, " %s = w; %s = c%u[(ad + 4u) >> 4][((ad >> 2) + 1u) & 3u];", DST, D(e, rd == 255 ? 255 : rd + 1), cb);
+                else emit(e, " %s = w; %s = c%u[(ad >> 2) + 1u];", DST, D(e, rd == 255 ? 255 : rd + 1), cb);
+                break;
         default: fail(e, "LDC", "LDC size %u", sz); break;
         }
         break;
@@ -2147,7 +2153,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
         if (vk && e->uses_tf) emit(&h, "ivec2 mx_tf(ivec2 p, ivec2 real, uint gw, uint gh) { ivec2 g = ivec2(int(gw), int(gh)); return (g.x <= 0 || g.y <= 0 || g == real) ? p : ivec2(floor((vec2(p) + 0.5) * vec2(real) / vec2(g))); }\n");
         if (vk && in->stage == MX_VERTEX) emit(&h, "float mx_psize;\n");
         for (int k = 0; vk && k < e->nsmp; k++) emit(&h, "layout(set = 1, binding = %u) uniform %s mx_t%u_%s;\n", (unsigned)e->smp[k].binding, e->smp[k].type, (unsigned)e->smp[k].unit, e->smp[k].type);
-        for (unsigned n = 0; n < 18; n++) if (e->cbufs >> n & 1) emit(&h, "layout(std430, %sbinding = %u) readonly buffer CB%u { uint c%u[]; };\n", set0, in->binding_base + n, n, n);
+        for (unsigned n = 0; n < 18; n++) if (e->cbufs >> n & 1) emit(&h, in->cb_ubo ? "layout(std140, %sbinding = %u) uniform CB%u { uvec4 c%u[4096]; };\n" : "layout(std430, %sbinding = %u) readonly buffer CB%u { uint c%u[]; };\n", set0, in->binding_base + n, n, n);
         if (tess_stage(e)) {                    /* [witchtime] input arrays; the control stage's outputs are arrays too */
             if (in->stage == MX_TESS_CONTROL) emit(&h, "layout(vertices = %u) out;\n", in->code[0x0b] ? in->code[0x0b] : 1u);      /* program header: threads per input primitive */
             else emit(&h, "layout(%s, %s, %s%s) in;\n", in->tess_prim == 7 ? "quads" : in->tess_prim == 4 ? "triangles" : "isolines",
@@ -2235,7 +2241,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
         if (e->uses_gmem) {
             emit(&h, "uint mx_ldg(uint ad) { uint o = (ad & 0x07ffffffu) >> 2; switch (ad >> 27) {\n");
             for (unsigned k = 0; k < 16; k++) if (e->ssbos >> k & 1) emit(&h, " case %uu: return s%u[o];\n", k + 1, k);
-            for (unsigned k = 0; k < 15; k++) if (e->gubos >> k & 1) emit(&h, " case %uu: return c%u[o];\n", 17 + k, 3 + k);
+            for (unsigned k = 0; k < 15; k++) if (e->gubos >> k & 1) emit(&h, in->cb_ubo ? " case %uu: return c%u[o >> 2][o & 3u];\n" : " case %uu: return c%u[o];\n", 17 + k, 3 + k);
             emit(&h, " } return 0u; }\n");
         }
         if (e->uses_gstore) {
@@ -2264,7 +2270,8 @@ int mx_translate(const MxIn *in, MxOut *out) {
         int ploc = 0;
         while (ploc < 32 && (e->out_attr >> ploc & 1)) ploc++;
         if (ploc == 32) pv = 0;
-        for (unsigned n = 3; n < 18; n++) if (pv >> n & 1) emit(&h, "layout(std430, set = 0, binding = %u) readonly buffer PB%u { uint mxp%u[]; };\n", in->prev_base + n, n, n);
+        /* (with cb_ubo the code reads cN[w >> 2][w & 3]: uvec4 elements, std430 stride 16, give the same words) */
+        for (unsigned n = 3; n < 18; n++) if (pv >> n & 1) emit(&h, in->cb_ubo ? "layout(std430, set = 0, binding = %u) readonly buffer PB%u { uvec4 mxp%u[]; };\n" : "layout(std430, set = 0, binding = %u) readonly buffer PB%u { uint mxp%u[]; };\n", in->prev_base + n, n, n);
         if (pv) emit(&h, "layout(location = %d) out vec4 mx_prev;\n", ploc);
         size_t body_at = h.len;
         emit(&h, pv ? "void mx_body() {\n" : "void main() {\n");

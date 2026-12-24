@@ -221,6 +221,7 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->stage == 3 || o->stage == 4) h = fnv(h, "tess2", 5);    /* [witchtime] the tessellation stages' own version: change it when their text changes (not MX_VK_VERSION: that makes every stage again) */
     if (o->cdata) h = fnv(h ^ o->cdata_size, o->cdata, o->cdata_size);
     if (D.no_fc) h = fnv(h, "nfc", 3);                      /* [witchtime] MxIn.no_fc: another text */
+    if (D.cb_ubo && o->stage != 5) h = fnv(h, "ubo1", 4);    /* MxIn.cb_ubo: another text */
     if (!D.f2.features.shaderInt64) h = fnv(h, "ni64", 4);
     if (o->stage != 5 && ld) h = fnv(h, &ld, 4);              /* [issue 26] AG_VK_LOOPDEBUG is another translation */
     if (o->hdr) { h = fnv(h, "hdr4", 4); h = fnv(h, &o->hdr, 4); }      /* [witchtime] HDR: another translation per peak / white; without it the hash is the one it always was */
@@ -399,6 +400,8 @@ static void rs_pre_queue(const SSrc *src, const uint32_t *key, uint32_t fo) {   
     LeaveCriticalSection(&g_rs_lock);
     InterlockedIncrement64(&g_rs_pre_queued);
 }
+/* word w of c4 as mx_translate writes it (CW: MxIn.cb_ubo reads uvec4 elements); the tone map stages are fragment stages */
+static const char *c4w(char b[16], unsigned w) { if (D.cb_ubo) snprintf(b, 16, "c4[%uu][%u]", w >> 2, w & 3); else snprintf(b, 16, "c4[%uu]", w); return b; }
 /* [witchtime] HDR, the scene's bright parts above white. The four tone map stages (stage_fx FX_GRAIN) put each channel x of the
  * scene through the game's curve: a toe, a straight part of slope k = c4[17], and from x0 = c4[20] a shoulder
  * y = W - S * exp(-(x - x0) * k / S) that ends at W = c4[16] (S = c4[21]; 0 in Shibuya: y is cut off at W). Then grain and
@@ -411,10 +414,13 @@ static void rs_pre_queue(const SSrc *src, const uint32_t *key, uint32_t fo) {   
  * 30: sRGB, else gamma 2.2). The text is found by its shape: the three comparisons with c4[20], and three lines "y * g,
  * clamped" after the grain's line, g the same in all. A stage where it is not found stays as it is (white at most) and says so. */
 static void hdr_stage_text(char **glsl, uint32_t var) {
-    char *t = *glsl, *g = strstr(t, "(F(c4[13u]))"), *m = strstr(t, "\nvoid main() {"), *at[6], *fe[8], *o, *w;
+    char k13[16], k16[16], k17[16], k20[16], k21[16], pg[24], px[40];
+    c4w(k13, 13); c4w(k16, 16); c4w(k17, 17); c4w(k20, 20); c4w(k21, 21);
+    snprintf(pg, sizeof pg, "(F(%s))", k13); snprintf(px, sizeof px, ")) >= (F(%s)))", k20);
+    char *t = *glsl, *g = strstr(t, pg), *m = strstr(t, "\nvoid main() {"), *at[6], *fe[8], *o, *w;
     int a[3], b[3], x[3], c, n = 0, nx = 0, nfe = 0;
     for (char *l = m ? strchr(m + 1, '\n') : NULL; l; l = strchr(l + 1, '\n'))
-        if (!strncmp(l + 1, "{ uint res = (((F(r", 19) && strstr(l + 1, ")) >= (F(c4[20u])))") == strchr(l + 1, ')')) { if (nx < 3) { at[nx] = l + 1; x[nx] = atoi(l + 20); } nx++; }
+        if (!strncmp(l + 1, "{ uint res = (((F(r", 19) && strstr(l + 1, px) == strchr(l + 1, ')')) { if (nx < 3) { at[nx] = l + 1; x[nx] = atoi(l + 20); } nx++; }
     for (char *l = g ? strchr(g, '\n') : NULL; l && n < 3; l = strchr(l + 1, '\n'))
         if (sscanf(l + 1, "{ float f = (F(r%d)) * (F(r%d)); f = mx_sat(f); r%d = U(f); }", &a[n], &b[n], &c) == 3 && (at[3 + n] = strstr(l + 1, "f = mx_sat(")) != NULL) n++;
     int ys = n == 3 && b[0] == b[1] && b[1] == b[2] ? 0 : n == 3 && a[0] == a[1] && a[1] == a[2] ? 1 : -1;
@@ -423,7 +429,7 @@ static void hdr_stage_text(char **glsl, uint32_t var) {
         char *e = strstr(f, ");");
         if (e && nfe < 8) fe[nfe++] = e;
     }
-    if (ys < 0 || nx != 3 || !nfe || !strstr(t, "c4[16u]") || !strstr(t, "c4[17u]") || !strstr(t, "c4[21u]") || !(o = malloc(strlen(t) + 2000 + (size_t)nfe * 64))) {
+    if (ys < 0 || nx != 3 || !nfe || !strstr(t, k16) || !strstr(t, k17) || !strstr(t, k21) || !(o = malloc(strlen(t) + 2000 + (size_t)nfe * 64))) {
         printf("nvn_vk_hdr: a tone map stage does not have the text looked for: its picture stays at white or below\n"); fflush(stdout);
         return;
     }
@@ -432,10 +438,10 @@ static void hdr_stage_text(char **glsl, uint32_t var) {
     PUT(t, m + 1);
     w += sprintf(w, "float mx_hdr_x = 0.0, mx_hdr_y = 0.0;\n"
                     "vec3 mx_hdr_out(vec3 c) {\n"
-                    "  float W = F(c4[16u]), x0 = F(c4[20u]), k = F(c4[17u]), T = %u.%03u * W, Sh = T - (W - F(c4[21u]));\n"
+                    "  float W = F(%s), x0 = F(%s), k = F(%s), T = %u.%03u * W, Sh = T - (W - F(%s));\n"
                     "  if (!(mx_hdr_x > x0 && mx_hdr_y > 1e-4 && k > 0.0 && Sh > 0.0)) return c;\n"      /* (false for a NaN too) */
                     "  float g = max((T - Sh * exp((x0 - mx_hdr_x) * k / Sh)) / mx_hdr_y, 1.0);\n"
-                    "%s}\n", (var & 0xffff) / 8, (var & 7) * 125, var & (1u << 30)
+                    "%s}\n", k16, k20, k17, (var & 0xffff) / 8, (var & 7) * 125, k21, var & (1u << 30)
                     ? "  vec3 l = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045))) * g;\n"
                       "  return mix(l * 12.92, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, greaterThan(l, vec3(0.0031308)));\n"
                     : "  return c * pow(g, 1.0 / 2.2);\n");
@@ -477,7 +483,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
         in.stage = s; in.code = src->code; in.code_len = src->code_len; in.cdata = src->cdata; in.cdata_size = src->cdata ? src->cdata_size : 0;
         in.int_attrs = v->key[0]; in.sint_attrs = v->key[1]; in.int_tex = v->key[2]; in.sint_tex = v->key[3]; in.force_out = v->fo;
         in.int_out = src->iout & 0xff; in.sint_out = src->iout >> 8;
-        in.target = 1; in.no_int64 = !D.f2.features.shaderInt64; in.no_fc = D.no_fc; in.binding_base = 40u * (unsigned)s; in.ssbo_base = 40u * (unsigned)s + 20; in.tex_base = 40u * (unsigned)s; in.image_base = 40u * (unsigned)s + 32; in.wmask_binding = 40u * (unsigned)s + 38;
+        in.target = 1; in.no_int64 = !D.f2.features.shaderInt64; in.no_fc = D.no_fc; in.cb_ubo = D.cb_ubo && s != 5; in.binding_base = 40u * (unsigned)s; in.ssbo_base = 40u * (unsigned)s + 20; in.tex_base = 40u * (unsigned)s; in.image_base = 40u * (unsigned)s + 32; in.wmask_binding = 40u * (unsigned)s + 38;
         if (s == 5) {                              /* compute has a layout of its own (design, section 4): the bindings of stage 0 */
             in.binding_base = 0; in.ssbo_base = 20; in.tex_base = 0; in.image_base = 32; in.wmask_binding = 38; in.track_writes = 1;
             if (cs_no_wave()) in.no_wave = 1;
@@ -492,7 +498,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
         else {
             uint64_t spv_hash = 0;
             if (src->hdr) hdr_stage_text(&out.glsl, src->hdr);      /* [witchtime] before the grain's text goes */
-            if (src->nograin) { char *g = strstr(out.glsl, "(F(c4[13u]))"); if (g) memcpy(g, "(0.0       )", 12); }      /* issue 86, stage_fx */
+            if (src->nograin) { char k[16], p[24], *g; snprintf(p, sizeof p, "(F(%s))", c4w(k, 13)); if ((g = strstr(out.glsl, p)) != NULL) { size_t n = strlen(p); memset(g, ' ', n); memcpy(g, "(0.0", 4); g[n - 1] = ')'; } }      /* issue 86, stage_fx */
             if (src->rtsh) rt_shadow_text(&out, in.tex_base, src->rtsh, src->rtk);      /* [affogato] nvn_vk_rt.c: shadow lookups / baked light take unit 31 */
             if (getenv("AG_VK_GLSLDUMP")) {          /* [Recomps#1] TEST ONLY: AG_VK_GLSLDUMP (nvn_vk_draw.c), named by the variant hash v->h gets below */
                 uint32_t dep = s == 0 ? out.int_dep : 0, ck[4] = { v->key[0] & dep, v->key[1] & dep, v->key[2] & out.tex_units, v->key[3] & out.tex_units };
@@ -742,7 +748,7 @@ static VkBlendFactor blend_factor(unsigned f) {
 static VkBlendOp blend_op(unsigned e) { static const uint8_t m[6] = {VK_BLEND_OP_ADD, VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX}; return (VkBlendOp)m[e < 6 ? e : 1]; }
 static void layout_bindings(VStage *v, int s, VkDescriptorSetLayoutBinding *b0, int *n0, VkDescriptorSetLayoutBinding *b1, int *n1) {
     VkFlags sf = s == 3 ? VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT : s == 4 ? VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT : s ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
-    for (unsigned n = 1; n < 18; n++) if (v->cbufs >> n & 1) { VkDescriptorSetLayoutBinding b = {40u * (unsigned)s + n, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, sf, NULL}; b0[(*n0)++] = b; }
+    for (unsigned n = 1; n < 18; n++) if (v->cbufs >> n & 1) { VkDescriptorSetLayoutBinding b = {40u * (unsigned)s + n, CB_DT, 1, sf, NULL}; b0[(*n0)++] = b; }
     for (unsigned k = 0; k < 16; k++) if (v->ssbos >> k & 1) { VkDescriptorSetLayoutBinding b = {40u * (unsigned)s + 20 + k, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, sf, NULL}; b0[(*n0)++] = b; }
     for (int i = 0; i < v->nsmp; i++) { VkDescriptorSetLayoutBinding b = {v->smp[i].binding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, sf, NULL}; b1[(*n1)++] = b; }
     for (unsigned k = 0; k < 8; k++) if (v->images >> k & 1) { VkDescriptorSetLayoutBinding b = {40u * (unsigned)s + 32 + k, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, sf, NULL}; b1[(*n1)++] = b; }      /* [witchtime] */
@@ -1040,7 +1046,7 @@ static VkPipeline gpl_olib(const PKey *k0) {
  * fragment stage has a second library holding the (empty) fragment shader state as well. Sample shading (never met:
  * 0 of 1,380 recorded keys) takes the pair library path. */
 static VkDescriptorSetLayout g_udl[2];
-static unsigned g_ubuf_storage;                    /* descriptors required per universal buffer set */
+static unsigned g_ubuf_storage, g_ubuf_uniform;    /* descriptors required per universal buffer set */
 static VkPipelineLayout g_ulayout;
 static int gpl_sep(void) { static int m = -1; if (m < 0) m = D.has_gpl && vk_gpl_mode() >= 2; return m; }
 static void gpl_universal(void) {
@@ -1050,12 +1056,13 @@ static void gpl_universal(void) {
         int n0 = 0, n1 = 0;
         for (unsigned s = 0; s < 2; s++) {
             VkFlags sf = s ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
-            for (unsigned n = 1; n < 18; n++) { VkDescriptorSetLayoutBinding b = {40u * s + n, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, sf, NULL}; b0[n0++] = b; }
+            for (unsigned n = 1; n < 18; n++) { VkDescriptorSetLayoutBinding b = {40u * s + n, CB_DT, 1, sf, NULL}; b0[n0++] = b; }
             for (unsigned k = 0; k < 16; k++) { VkDescriptorSetLayoutBinding b = {40u * s + 20 + k, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, sf, NULL}; b0[n0++] = b; }
             for (unsigned u = 0; u < 32; u++) { VkDescriptorSetLayoutBinding b = {40u * s + u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, sf, NULL}; b1[n1++] = b; b.binding += 240; b1[n1++] = b; }
             for (unsigned k = 0; k < 8; k++) { VkDescriptorSetLayoutBinding b = {40u * s + 32 + k, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, sf, NULL}; b1[n1++] = b; }      /* [witchtime] storage images */
         }
-        g_ubuf_storage = (unsigned)n0;             /* every binding above is a storage buffer with one descriptor */
+        g_ubuf_uniform = D.cb_ubo ? 2 * 17 : 0;
+        g_ubuf_storage = (unsigned)n0 - g_ubuf_uniform;      /* every binding above has one descriptor */
         for (int i = 0; i < 2; i++) {
             VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             li.bindingCount = (uint32_t)(i ? n1 : n0); li.pBindings = i ? b1 : b0;
@@ -1373,13 +1380,16 @@ whole:;
 typedef struct { uint32_t magic, compute; uint64_t vs_h, fs_h; PKey k; } PipeRec;
 #define PIPEREC_MAGIC (0x31455049u + MX_VK_VERSION)
 typedef struct { uint32_t magic, patch; uint64_t vs_h, fs_h, tcs_h, tes_h; PKey k; } ExtPipeRec;      /* extpipes.bin: the same for tessellated pipelines */
-#define EXTPIPEREC_MAGIC (0x31505845u + MX_VK_VERSION)
+#define EXTPIPEREC_MAGIC ((0x31505845u + MX_VK_VERSION) ^ (D.cb_ubo ? 0x80000000u : 0u))
+/* MxIn.cb_ubo: a graphics record names stages whose blocks are uniform (or storage) blocks, which the other mode's layout
+ * does not take (VUID-07990 at start); without AG_VK_CBUBO=1 the magic is the one it always was */
+static uint32_t piperec_magic(uint32_t compute) { return PIPEREC_MAGIC ^ (D.cb_ubo && !compute ? 0x80000000u : 0u); }
 static FILE *g_piperec_fp, *g_extpiperec_fp;
 static int g_piperec_dirty;
 static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
     PipeRec r;
     memset(&r, 0, sizeof r);
-    r.magic = PIPEREC_MAGIC; r.compute = (uint32_t)compute; r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
+    r.magic = piperec_magic((uint32_t)compute); r.compute = (uint32_t)compute; r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
     if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
     if (!g_piperec_fp) g_piperec_fp = fopen(vkc_file("pipes.bin"), "ab");      /* kept open: this runs inside a draw, and an open + close per record held the render thread for 0.3 to 2.4 s on a PC where closing a written file is slow */
     if (g_piperec_fp) { fwrite(&r, 1, sizeof r, g_piperec_fp); g_piperec_dirty = 1; }
@@ -2567,7 +2577,7 @@ static void prewarm_start(void) {
         int kept = 0;
         qsort(g_pw_rec, (size_t)g_pw_n, sizeof(PipeRec), piperec_cmp);
         /* finding 116: a key with a vertex layout only on a GPU without dynamic vertex input (and one it knows), a key without one only with it */
-        for (int i = 0; i < g_pw_n; i++) if (g_pw_rec[i].magic == PIPEREC_MAGIC && (!kept || memcmp(&g_pw_rec[kept - 1], &g_pw_rec[i], sizeof(PipeRec)))
+        for (int i = 0; i < g_pw_n; i++) if (g_pw_rec[i].magic == piperec_magic(g_pw_rec[i].compute) && (!kept || memcmp(&g_pw_rec[kept - 1], &g_pw_rec[i], sizeof(PipeRec)))
                                             && (g_pw_rec[i].compute || (D.has_vids ? !pkey_vlay(&g_pw_rec[i].k) : vlay_of(pkey_vlay(&g_pw_rec[i].k)) != NULL))) g_pw_rec[kept++] = g_pw_rec[i];
         g_pw_n = kept;
     } else printf(ahead ? "nvn_vk: no ../cache/vk/pipes.bin: a first run on this PC; stages and pipelines are made when the game hands its programs over\n" : "nvn_vk: AG_VK_PREWARM=0: the pipeline list of earlier runs is not read\n");
@@ -3655,6 +3665,7 @@ static void prep_start(void) {
     if (D.gpl_opt) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_opt");      /* [Witch Time #444] stage libraries that keep their optimisation information are other cache entries */
     if (g_spvopt_hash) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_so%ld", g_spvopt_from);      /* [Moon River #141] other modules: prepared separately */
     if (D.no_fc) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_nfc");
+    if (D.cb_ubo) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_ubo");
     if (mx_invariant() != 1) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_iv%d", mx_invariant());
     snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u_%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2", kv, RS_ON ? 4 : 0 /* s4: issue 126, "rs3" (the dither's fetch in mx_tf); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? (!D.has_eds3 ? "lib_noeds3" : !D.dyn_a2c ? "lib_sa2c" : "lib") : "nolib" /* a pass without libraries (AG_VK_PREP=1, run s10n0) or with another dynamic-state set must not make a later run skip its own */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
     if (on && GetFileAttributesA(g_prep_marker) != INVALID_FILE_ATTRIBUTES && !(e && atoi(e) == 2)) {

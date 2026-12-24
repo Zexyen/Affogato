@@ -62,6 +62,8 @@ static struct {
     int sg_known; uint32_t sg_stages, sg_ops;      /* [witchtime] the stages and ops with subgroup operations (nvn_vk_m4.c vk_lone_lane / cs_no_wave) */
     int dyn_a2c;                                   /* [issue 50] alpha to coverage is dynamic state (else part of the pipeline key) */
     int no_fc;                                     /* [witchtime] MxIn.no_fc: the driver has no shaderSignedZeroInfNanPreserveFloat32 (AG_VK_NOFC=0/1 forces it) */
+    int cb_ubo;                                    /* [Witch Time #380] MxIn.cb_ubo: the graphics stages' constant buffers as uniform buffers (AG_VK_CBUBO=1) */
+#define CB_DT (D.cb_ubo ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
     VkPhysicalDeviceDriverProperties drv;
     int gpl_opt;                                   /* [Witch Time #444] link pipelines again with link-time optimisation: AMD's LLPC driver on Windows (AG_VK_GPL_OPT=0/1 forces it) */
     VkPhysicalDeviceMemoryProperties mp;
@@ -235,6 +237,11 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
         vkGetPhysicalDeviceProperties2(V.gpu, &p2);
         D.no_fc = !fc.shaderSignedZeroInfNanPreserveFloat32;
         if (getenv("AG_VK_NOFC")) D.no_fc = atoi(getenv("AG_VK_NOFC")) != 0;
+        /* off: no gain measured on Turnip (an Adreno 740); for a GPU that reads uniform buffers faster */
+        const VkPhysicalDeviceLimits *lim = &V.props.limits;
+        D.cb_ubo = getenv("AG_VK_CBUBO") && atoi(getenv("AG_VK_CBUBO")) && lim->maxUniformBufferRange >= 65536 && lim->maxPerStageDescriptorUniformBuffers >= 17
+                   && !(256 /* RING_ALIGN */ % (lim->minUniformBufferOffsetAlignment ? lim->minUniformBufferOffsetAlignment : 1));
+        if (getenv("AG_VK_CBUBO")) printf("nvn_vk: constant buffers of the graphics stages: %s\n", D.cb_ubo ? "uniform buffers" : "storage buffers");
         printf("nvn_vk: float controls: 32-bit SignedZeroInfNanPreserve offered %d, in the shaders %d\n", (int)fc.shaderSignedZeroInfNanPreserveFloat32, !D.no_fc);
     }
     di->enabledExtensionCount = D.next; di->ppEnabledExtensionNames = D.exts; di->pNext = &D.f2;
@@ -2936,9 +2943,9 @@ static VkDescriptorSet set_alloc(VkDescriptorSetLayout layout) {
             continue;
         }
         if (s->npool == 16) vkd_fail("more than 16 descriptor pools in one command buffer");
-        VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32768}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32768}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 16384}};
+        VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32768}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32768}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 16384}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 32768}};
         VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.maxSets = 8192; pi.poolSizeCount = 3; pi.pPoolSizes = ps;
+        pi.maxSets = 8192; pi.poolSizeCount = D.cb_ubo ? 4 : 3; pi.pPoolSizes = ps;
         VKC(vkCreateDescriptorPool(V.device, &pi, NULL, &s->pool[s->npool++]));
     }
 }
@@ -2952,10 +2959,11 @@ static VkDescriptorSet draw_buf_set(VkDescriptorSetLayout layout) {
         Slot *s = &R.slot[R.cur];
         if (s->buf_used < s->buf_count) return s->buf_set[s->buf_used++];
         if (!s->buf_full && s->buf_count < BUFSET_PAGES * BUFSET_PAGE) {
-            VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, g_ubuf_storage * BUFSET_PAGE};
+            VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, g_ubuf_storage * BUFSET_PAGE},
+                                          {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, g_ubuf_uniform * BUFSET_PAGE}};
             VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
             VkDescriptorPool pool;
-            pi.maxSets = BUFSET_PAGE; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
+            pi.maxSets = BUFSET_PAGE; pi.poolSizeCount = g_ubuf_uniform ? 2 : 1; pi.pPoolSizes = ps;
             VkResult r = vkCreateDescriptorPool(V.device, &pi, NULL, &pool);
             if (r == VK_SUCCESS) {
                 VkDescriptorSetLayout layouts[BUFSET_PAGE];
@@ -3007,7 +3015,8 @@ static VkDescriptorUpdateTemplate set0_template(VkDescriptorSetLayout dl, const 
                 unsigned bit = n < 18 ? v->cbufs >> n & 1 : v->ssbos >> (n - 18) & 1;
                 if (!bit) continue;
                 e[ne].dstBinding = 40u * (unsigned)s + (n < 18 ? n : 20 + n - 18); e[ne].dstArrayElement = 0; e[ne].descriptorCount = 1;
-                e[ne].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; e[ne].offset = ne * sizeof(BufRef); e[ne].stride = sizeof(BufRef);
+                size_t stride = D.cb_ubo ? sizeof(VkDescriptorBufferInfo) : sizeof(BufRef);      /* read from bi[] or bufs[] (draw_prepare) */
+                e[ne].descriptorType = n < 18 ? CB_DT : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; e[ne].offset = ne * stride; e[ne].stride = stride;
                 ne++;
             }
         }
@@ -5709,7 +5718,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
                 b->zero = 0; b->buf = R.ring_gpu;
                 if (n == 2) { b->off = c2_ref(s); b->size = sizeof R.c2[s]; }
                 else if (n == 1 && st->ctl[3] && st->ctl[4]) { b->size = st->ctl[3]; b->off = ring_put((uint64_t)(uintptr_t)(st->code - 0x30 + st->ctl[4]), b->size); }
-                else if (n >= 3 && R.ubo[s][n - 3].addr && R.ubo[s][n - 3].size) buf_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, sal, b);
+                else if (n >= 3 && R.ubo[s][n - 3].addr && R.ubo[s][n - 3].size) buf_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, D.cb_ubo ? RING_ALIGN : sal, b);      /* (a uniform buffer's offset: RING_ALIGN is a multiple of the device's alignment) */
                 else { b->zero = 1; b->buf = R.zero; b->off = 0; b->size = 65536; }
             }
             for (uint32_t sm = v->ssbos & 0xffffu; sm; sm &= sm - 1) {
@@ -5856,28 +5865,29 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
         PT(11);
         VkDescriptorUpdateTemplate ut = sets[0] && !tess ? set0_template(p->dl[0], vs, fs) : VK_NULL_HANDLE;      /* finding 145: then only bi[] is filled */
         /* [Recomps#1] finding 93: each write is filled whole below (no memset of all 194 entries of the universal layout, 12 KB per draw) */
-        if (!ut) for (int j = 0; j < nsv; j++) {
+        if (!ut || D.cb_ubo) for (int j = 0; j < nsv; j++) {
             int s = sx[j];
             VStage *v = sv[j];
             for (uint32_t cm = v->cbufs & 0x3fffeu; cm; cm &= cm - 1) {
                 unsigned n = (unsigned)__builtin_ctz(cm);
                 BufRef *b = &bufs[ib];
                 bi[ib].buffer = b->zero ? R.zero : b->buf; bi[ib].offset = b->zero ? 0 : b->off; bi[ib].range = b->zero ? 65536 : b->size;
-                w[nw] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sets[0], 40u * (unsigned)s + n, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[ib], NULL};
+                if (D.cb_ubo && bi[ib].range > 65536) bi[ib].range = 65536;
+                if (!ut) w[nw] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sets[0], 40u * (unsigned)s + n, 0, 1, CB_DT, NULL, &bi[ib], NULL};
                 nw++; ib++;
             }
             for (uint32_t sm = v->ssbos & 0xffffu; sm; sm &= sm - 1) {
                 unsigned k = (unsigned)__builtin_ctz(sm);
                 BufRef *b = &bufs[ib];
                 bi[ib].buffer = b->zero ? R.zero : b->buf; bi[ib].offset = b->zero ? 0 : b->off; bi[ib].range = b->zero ? 65536 : b->size;
-                w[nw] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sets[0], 40u * (unsigned)s + 20 + k, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[ib], NULL};
+                if (!ut) w[nw] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, sets[0], 40u * (unsigned)s + 20 + k, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[ib], NULL};
                 nw++; ib++;
             }
         }
         if (p->push0) { if (nw) { if (p->layout != g_dsh_tset_lay) g_dsh_tset = VK_NULL_HANDLE; vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p->layout, 0, (uint32_t)nw, w); } }
         else if (sets[0]) {
             LONG64 u0 = g_ptm_on > 0 ? tk() : 0;
-            if (ut) vkUpdateDescriptorSetWithTemplate(V.device, sets[0], ut, bufs); else vkUpdateDescriptorSets(V.device, (uint32_t)nw, w, 0, NULL);
+            if (ut) vkUpdateDescriptorSetWithTemplate(V.device, sets[0], ut, D.cb_ubo ? (const void *)bi : (const void *)bufs); else vkUpdateDescriptorSets(V.device, (uint32_t)nw, w, 0, NULL);
             if (g_ptm_on > 0) g_set0_upd += tk() - u0;
             if (p->layout != g_dsh_tset_lay) g_dsh_tset = VK_NULL_HANDLE;
         }
