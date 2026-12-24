@@ -40,6 +40,7 @@ typedef struct {
     unsigned smem_words;
     int uses_smem;
     int uses_fcs, uses_tf;                    /* MxIn.screen_scale: gl_FragCoord.xy was scaled / a texelFetch was mapped */
+    int quad_abs, fc_f2i;                     /* [Hotel Luigi #94] a fragment SHFL from a fixed lane, or SHFL + raw gl_FragCoord.xy -> F2I (TAA quad parity): works its 2 x 2 quad as one unit (mx_fcx) */
     int uses_sg;                              /* [witchtime] Vulkan: KHR subgroup functions (SHFL, VOTE, lane masks) */
     int nbar, bar_cond;                       /* [issue 163] compute: BAR sites that leave the dispatcher (see MXOP_BAR) */
     uint8_t *bar_lead;                        /* [Witch Time #251] compute: block starting right after a BAR (barrier emitted before it when seq) */
@@ -251,7 +252,7 @@ static const char *attr_in(Mx *e, unsigned a, const char *vx) {
         if (st == MX_TESS_EVAL && (a == 0x2f0 || a == 0x2f4)) return S(e, "U(gl_TessCoord[%u])", (a - 0x2f0) >> 2);
     }
     if (st == MX_FRAGMENT) {
-        if (a >= 0x70 && a < 0x80 && c < 2 && e->in->screen_scale && e->in->target == 1) { e->uses_fcs = 1; return S(e, c ? "U(gl_FragCoord[1] * mx_fcs_y)" : "U(gl_FragCoord[0] * mx_fcs)"); }      /* track O: the game's pixel position */
+        if (a >= 0x70 && a < 0x80 && c < 2 && e->in->screen_scale && e->in->target == 1) { e->uses_fcs = 1; return S(e, c ? "U(mx_fcy())" : "U(mx_fcx())"); }      /* track O: the game's pixel position */
         if (a >= 0x70 && a < 0x80) return S(e, "U(gl_FragCoord[%u])", c);
         if (a == 0x3fc) return "(gl_FrontFacing ? 0xffffffffu : 0u)";
         if ((a == 0x2e0 || a == 0x2e4) && e->in->target == 1 && c == 1) return "U(1.0 - gl_PointCoord[1])";      /* Vulkan: t runs the other way (flipped viewport) */
@@ -856,6 +857,7 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
             "mx = (tid & seg) | (cl & ~seg); src = tid ^ sa; ib = int(src) <= int(mx);"};
         if (e->in->target != 1) { fail(e, "SHFL", "warp shuffle (OpenGL target)"); break; }
         if (e->in->stage == MX_FRAGMENT) e->uses_quad = 1; else if (!e->in->lone_lane) e->uses_sg = 1;
+        if (e->in->stage == MX_FRAGMENT && MXB(i, 30, 2) == 0) e->quad_abs = 1;
         b = MXB(i, 28, 1) ? S(e, "%uu", (unsigned)MXB(i, 20, 5)) : R20;
         c = MXB(i, 29, 1) ? S(e, "%uu", (unsigned)MXB(i, 34, 13)) : R39;
         emit(e, "uint sv = %s, sa = %s, sb = %s, tid = %s & 31u, seg = (sb >> 8) & 31u, cl = sb & 31u, mx, src; bool ib; %s", A8, b, c, vk_lane(e), range[MXB(i, 30, 2)]);
@@ -1825,6 +1827,46 @@ static void analyze(Mx *e) {
             if (rd != 255) wrote[rd] = 1;
         }
     }
+    /* [Hotel Luigi #94] a temporal AA resolve may convert raw gl_FragCoord.xy via F2I -> & 1 to pick outer +/-1 texel offsets
+     * paired with SHFL.BFLY inner quad neighbors. On a scaled target gl_FragCoord.xy * mx_fcs has the wrong parity for
+     * most pixels of a 2 x 2 quad (fetching duplicate inner neighbors and creating a 4 x 4 grid/seam pattern). Detect
+     * raw IPA gl_FragCoord.xy flowing directly into F2I so SHFL stages keep exact hardware quad parity (quad_abs) while
+     * leaving float UV stages (G-buffer lookups, Bayer dither) untouched. */
+    if (e->in->stage == MX_FRAGMENT && e->in->target == 1 && e->in->screen_scale && !e->fail) {
+        uint8_t fc_reg[256];
+        memset(fc_reg, 0, sizeof fc_reg);
+        for (unsigned pc = 1; pc < e->words; pc++) {
+            if ((pc & 3) == 0 || !e->reach[pc]) continue;
+            uint64_t i = MXW(pc);
+            int op = decode(i);
+            unsigned rd = MXB(i, 0, 8), rb = MXB(i, 20, 8);
+            if (op == MXOP_IPA) {
+                unsigned a = MXB(i, 30, 8) * 4, c = (a >> 2) & 3;
+                if (rd < 255) fc_reg[rd] = (a >= 0x70 && a < 0x80 && c < 2) ? 1 : 0;
+            } else if (op == MXOP_MOV_reg) {
+                if (rd < 255) fc_reg[rd] = rb < 255 ? fc_reg[rb] : 0;
+            } else if (op == MXOP_F2I_reg) {
+                if (rb < 255 && fc_reg[rb]) e->fc_f2i = 1;
+                if (rd < 255) fc_reg[rd] = 0;
+            } else if (op == MXOP_TEX || op == MXOP_TEX_b || op == MXOP_TLD || op == MXOP_TLD_b ||
+                       op == MXOP_TLD4 || op == MXOP_TLD4_b || op == MXOP_TXD || op == MXOP_TXD_b ||
+                       op == MXOP_TXQ || op == MXOP_TXQ_b) {
+                for (unsigned k = 0; k < 4; k++) if (rd + k < 255) fc_reg[rd + k] = 0;
+            } else if (op == MXOP_TEXS || op == MXOP_TLDS || op == MXOP_TLD4S) {
+                unsigned rd1 = MXB(i, 28, 8);
+                for (unsigned k = 0; k < 2; k++) {
+                    if (rd + k < 255) fc_reg[rd + k] = 0;
+                    if (rd1 + k < 255) fc_reg[rd1 + k] = 0;
+                }
+            } else if (op != MXOP_NOP && op != MXOP_BRA && op != MXOP_BRX && op != MXOP_EXIT && op != MXOP_KIL &&
+                       op != MXOP_SSY && op != MXOP_SYNC && op != MXOP_PBK && op != MXOP_BRK && op != MXOP_PCNT &&
+                       op != MXOP_CONT && op != MXOP_SAM && op != MXOP_RAM && op != MXOP_MEMBAR && op != MXOP_DEPBAR &&
+                       op != MXOP_FSETP_reg && op != MXOP_FSETP_cbuf && op != MXOP_FSETP_imm &&
+                       op != MXOP_ISETP_reg && op != MXOP_ISETP_cbuf && op != MXOP_ISETP_imm && op != MXOP_PSETP) {
+                if (rd < 255) fc_reg[rd] = 0;
+            }
+        }
+    }
 }
 
 /* [Hotel Luigi #131] How a fragment SHFL (a read of the quad neighbours' registers) is emulated where the usual way comes out
@@ -2070,7 +2112,18 @@ int mx_translate(const MxIn *in, MxOut *out) {
                 emit(&h, " default: return 0u; } }\n");
             }
         }
-        if (vk && in->stage == MX_FRAGMENT && in->screen_scale && e->uses_fcs) emit(&h, "layout(push_constant) uniform MXPC { uvec2 mx_alpha; float mx_point_size; float mx_fcs; float mx_fcs_y; };\n");      /* track O */
+        if (vk && in->stage == MX_FRAGMENT && in->screen_scale && e->uses_fcs) {      /* track O */
+            emit(&h, "layout(push_constant) uniform MXPC { uvec2 mx_alpha; float mx_point_size; float mx_fcs; float mx_fcs_y; };\n");
+            /* [Hotel Luigi #94] The game's pixel position. A stage may shade four lights per 2 x 2 quad, one in each lane picked by the
+             * parity of its own position, at the G-buffer texel of lane 0, and add the four up with shuffles (Luigi's Mansion 3's small
+             * point lights). A quad is 2 x 2 pixels of the image, so on a scaled image the parity must follow the image's pixels (counted
+             * in the game's pixels, all four pixels of a quad had the same one: one light in four was drawn, as a grid). Such a stage (a
+             * shuffle from a fixed lane) gets the origin of its 2 x 2 block of game pixels plus its lane: the game's own values on an
+             * image that is not scaled. */
+            if (e->quad_abs || (e->uses_quad && e->fc_f2i)) emit(&h, "float mx_fcx() { return 2.0 * floor(gl_FragCoord.x * mx_fcs * 0.5) + float(uint(gl_FragCoord.x) & 1u) + 0.5; }\n"
+                                      "float mx_fcy() { return 2.0 * floor(gl_FragCoord.y * mx_fcs_y * 0.5) + float(uint(gl_FragCoord.y) & 1u) + 0.5; }\n");
+            else emit(&h, "float mx_fcx() { return (gl_FragCoord.x * mx_fcs); }\nfloat mx_fcy() { return (gl_FragCoord.y * mx_fcs_y); }\n");
+        }
         else
         if (vk && (in->stage == MX_VERTEX || (in->stage == MX_FRAGMENT && e->uses_alpha))) emit(&h, "layout(push_constant) uniform MXPC { uvec2 mx_alpha; float mx_point_size; };\n");
         /* [witchtime] issue 126: a fetch from an image of the game's own size (a pattern) at the game's pixel position masked by

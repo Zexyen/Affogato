@@ -27,6 +27,11 @@ __declspec(dllexport) volatile int game_cutscene_fps;
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
 __declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;
 
+/* The scale the scene is drawn at (runtime/nvn_vk_draw.c rs_scale: resolution_scale over the upscaler's ratio; 1 = the
+ * game's own size). A game with temporal anti-aliasing of its own divides its projection jitter by it in a host override:
+ * a jitter counted in the game's pixels is several pixels of a scaled image, and still pictures tremble. */
+__declspec(dllexport) volatile float game_rs_sx = 1.0f, game_rs_sy = 1.0f;
+
 /* Motion vectors for moving objects (runtime/nvn_vk_fsr.c fsr_mv_last): by the address of an object's constant-buffer
  * slot this frame, the slot it used last frame. A game fills it from a host override of its upload; empty, objects keep
  * the camera's vector. */

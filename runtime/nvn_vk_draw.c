@@ -1366,6 +1366,7 @@ static float g_rs_r = -1.0f;                        /* render scale: rs_scale() 
                                                        images at the game's pixels: a raster smaller than the game's leaves texels out) */
 static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4 in the same order */
 static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
+__declspec(dllimport) extern volatile float game_rs_sx, game_rs_sy;      /* game_shim_eh.c: the live render scale, for a game's jitter hook */
 static float rs_scale(void) {
     if (g_rs < 0) {
         const char *e = getenv("AG_VK_SCALE");
@@ -1378,6 +1379,7 @@ static float rs_scale(void) {
         g_rs_mode = gfx_options()->upscaler;
         float r = v / fsr_ratio(g_rs_mode);
         g_rs_r = r >= 1.0f ? r : v < 1.0f ? v : 1.0f;
+        game_rs_sx = game_rs_sy = g_rs_r;
         MemoryBarrier();                            /* the workers read RS_ON: both scales before g_rs says they are made */
         g_rs = v;
     }
@@ -2403,7 +2405,7 @@ typedef struct VStage {
 } VStage;
 /* M4 (design section 5): what a stage needs to become a module again without the translator and glslang, in
  * ..\cache\vk\stage\<stage>_<hash of machine code, constants, variant, translator version>.st */
-#define MX_VK_VERSION 6u                           /* part of the stage hash: change it when mx_translate's Vulkan text changes */
+#define MX_VK_VERSION 7u                           /* part of the stage hash: change it when mx_translate's Vulkan text changes */
 typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64]; } StageRec;
 static CRITICAL_SECTION g_sh_lock;                 /* the stage and pipeline tables while the start-up workers run */
 static VkPipelineCache g_pcache;
