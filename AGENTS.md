@@ -60,6 +60,7 @@ Before building out game-specific features, pick consistent project identifiers 
    - Update `launcher/CMakeLists.txt` (`AG_VERSION`, `AG_ORIGIN`, `Affogato.app`, executable target name) and `launcher/macos/Info.plist.in`.
    - Update `launcher/src/game_host.cpp` & `launcher/src/game_host.h` (runtime `.so` name, executable name, log file `build/run/<slug>-game.log`, SDL property name, `ag_host_main`).
    - Update `launcher/src/config.cpp`, `launcher/src/config.h`, `launcher/src/update.cpp`, `launcher/src/app.cpp`, and `launcher/ui/launcher.rml` (`data-model="ag"` -> project model name).
+   - Update the `#include` of `game_options.h` in `launcher/src/app.cpp` to the renamed game folder, and set the project's own `GAME_MP_ID`, `GAME_MP_MAGIC` and `GAME_MP_CODE_PREFIX` in `games/<slug>/runtime/mp_game.h` (`docs/MULTIPLAYER.md`): two projects with the same ones see each other's rooms.
    - Fill in `recomplauncher.json` (RecompLauncher's manifest, in every release): `name`, `repo`, the dump's and update's labels, the game's Title IDs (`check.ids`, placeholders until then), the program, AppImage and `{data}` paths, and the prepare label. RecompLauncher installs and updates the game by it.
 5. **Config files, docs, and final audit**
    - Update `config/graphics.ini`, `config/controllers.ini`, `README.md`, `launcher/README.md`, and `tools/<slug>build/README.md`.
