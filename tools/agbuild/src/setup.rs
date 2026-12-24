@@ -72,7 +72,7 @@ const WINDOWS_LIBS: [(&str, &str, &str); 4] = [
     ("FFmpeg", "libavformat/avformat.h", "-lavformat -lavcodec -lswscale -lswresample -lavutil"),
 ];
 
-const USAGE: &str = "usage: agbuild setup [--dump <folder|.nsp|.xci>] [--update <.nsp|.xci>] [--keys <prod.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
+const USAGE: &str = "usage: agbuild setup [--dump <folder|.nsp|.xci>] [--update <.nsp|.xci>] [--keys <prod.keys>] [--title-keys <title.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
                      [--accept-licenses <nvidia,amd>]
                      [--mods <folder>] [--llvm <folder>] [--repo <folder>]
 steps: deps verify convert mods tables lift compile link check (tools/agbuild/README.md, \"Steps\", describes them)";
@@ -88,6 +88,7 @@ struct Args {
     dump: Option<String>,
     update: Option<String>,
     keys: Option<String>,
+    title_keys: Option<String>,
     jobs: Option<usize>,
     only: Option<String>,
     from: Option<String>,
@@ -105,6 +106,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         dump: None,
         update: None,
         keys: None,
+        title_keys: None,
         jobs: None,
         only: None,
         from: None,
@@ -132,6 +134,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--dump" => a.dump = Some(val()?),
             "--update" => a.update = Some(val()?),
             "--keys" => a.keys = Some(val()?),
+            "--title-keys" => a.title_keys = Some(val()?),
             "--jobs" => a.jobs = Some(val()?.parse().map_err(|_| "argument --jobs: invalid int value".to_string())?),
             "--only" | "--from" => {
                 let v = val()?;
@@ -200,6 +203,16 @@ fn abspath(p: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
+/// an optional path argument: absolute, the saved one when it is not given, and none when it is empty (RecompLauncher
+/// passes an input left empty as --update=, which must not become the current folder)
+fn path_arg(given: &Option<String>, saved: Option<String>) -> Option<String> {
+    match given.as_deref() {
+        Some("") => None,
+        Some(p) => Some(abspath(p)),
+        None => saved,
+    }
+}
+
 struct Ctx {
     a: Args,
     repo: String,
@@ -211,6 +224,7 @@ struct Ctx {
     dump: Option<String>,
     update: Option<String>,
     keys: Option<String>,
+    title_keys: Option<String>,
     jobs: usize,
     clang: String,
 }
@@ -550,7 +564,7 @@ fn romfs_manifest(root: &Path) -> ((usize, u64, String), HashMap<String, u64>) {
 }
 
 fn step_verify_packages(cx: &mut Ctx, dump: &str, pkg_files: &[PathBuf]) -> Result<(), Fail> {
-    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
+    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), cx.title_keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
     say(format!("  keys: {}", ts.keys_path.display()));
     let exefs = ts.open_exefs().map_err(Fail)?;
     let mut warnings = Vec::new();
@@ -635,6 +649,11 @@ fn step_verify_packages(cx: &mut Ctx, dump: &str, pkg_files: &[PathBuf]) -> Resu
         cx.state.remove("update");
     }
     cx.state.insert("keys".into(), json!(ts.keys_path.to_string_lossy()));
+    if let Some(tk) = &cx.title_keys {
+        cx.state.insert("title_keys".into(), json!(tk));
+    } else {
+        cx.state.remove("title_keys");
+    }
     say(format!("  exefs and romfs match the supported version: {} ({} RomFS files)", VERSION, count));
     Ok(())
 }
@@ -912,7 +931,7 @@ fn convert_nsos_in(out: &Path) -> Result<(), Fail> {
 }
 
 fn step_convert_packages(cx: &mut Ctx, pkg_files: &[PathBuf]) -> Result<(), Fail> {
-    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
+    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), cx.title_keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
     let out = cx.targets.join("exefs");
     let n_exe = ts.extract_exefs(&out).map_err(Fail)?;
     say(format!("  extracted {} ExeFS files -> targets/exefs", n_exe));
@@ -1237,21 +1256,13 @@ pub fn main(args: &[String]) -> i32 {
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| if let Value::Object(m) = v { Some(m) } else { None })
         .unwrap_or_default();
-    let dump = a
-        .dump
-        .as_deref()
-        .map(abspath)
-        .or_else(|| state.get("dump").and_then(|v| v.as_str()).map(String::from));
-    let update = a
-        .update
-        .as_deref()
-        .map(abspath)
-        .or_else(|| state.get("update").and_then(|v| v.as_str()).map(String::from));
-    let keys = a
-        .keys
-        .as_deref()
-        .map(abspath)
-        .or_else(|| state.get("keys").and_then(|v| v.as_str()).map(String::from));
+    let saved = |k: &str| state.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from);
+    let (old_dump, old_update) = (saved("dump"), saved("update"));
+    let dump = a.dump.as_deref().map(abspath).or_else(|| old_dump.clone());
+    // the update of an earlier dump does not go with another one
+    let update = path_arg(&a.update, old_update.clone().filter(|_| a.dump.is_none() || dump == old_dump));
+    let keys = path_arg(&a.keys, saved("keys"));
+    let title_keys = path_arg(&a.title_keys, saved("title_keys"));
     let jobs = a.jobs.filter(|j| *j > 0).unwrap_or_else(crate::util::default_jobs);
     let mut cx = Ctx {
         repo: repo.clone(),
@@ -1263,6 +1274,7 @@ pub fn main(args: &[String]) -> i32 {
         dump,
         update,
         keys,
+        title_keys,
         jobs,
         clang: String::new(),
         a,
@@ -1287,12 +1299,8 @@ pub fn main(args: &[String]) -> i32 {
     if !cx.a.accept_licenses.is_empty() && crate::runtimes::fetch(Path::new(&repo), &cx.a.accept_licenses, &mut |l| say(l)).is_err() {
         say("runtimes: not downloaded (above), the build goes on; the game runs FSR 3.1 in its place. Prepare again to retry.");
     }
-    if cx.a.dump.is_some() {
-        if let (Some(d), Some(old)) = (&cx.dump, cx.state.get("dump").and_then(|v| v.as_str())) {
-            if d != old {
-                cx.done().clear(); // another dump: everything is made again
-            }
-        }
+    if (cx.a.dump.is_some() && old_dump.is_some() && cx.dump != old_dump) || (cx.a.update.is_some() && cx.update != old_update) {
+        cx.done().clear(); // another dump or update package: everything is made again
     }
     let todo: Vec<&str> = match &cx.a.only {
         Some(o) => STEPS.iter().filter(|s| ALWAYS.contains(s) || *s == o).cloned().collect(),
@@ -1414,6 +1422,24 @@ mod tests {
         assert_eq!(fs::read(dst.join("a.pkz")).unwrap(), b"aa");
         assert!(place_folder(&dst, &src, true).is_ok()); // moved before: in place
         fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn parse_title_keys_flag() {
+        let args: Vec<String> = vec!["--keys=prod.keys", "--title-keys=my title.keys"].into_iter().map(String::from).collect();
+        assert_eq!(parse(&args).unwrap().title_keys.as_deref(), Some("my title.keys"));
+        let args: Vec<String> = vec!["--title-keys", "title.keys"].into_iter().map(String::from).collect();
+        assert_eq!(parse(&args).unwrap().title_keys.as_deref(), Some("title.keys"));
+        assert!(parse(&[]).unwrap().title_keys.is_none());
+    }
+
+    #[test]
+    fn an_empty_path_argument_is_none() {
+        let a = parse(&["--update=".to_string(), "--keys=prod.keys".to_string()]).unwrap();
+        let saved = || Some("/saved".to_string());
+        assert_eq!(path_arg(&a.update, saved()), None); // not the current folder
+        assert_eq!(path_arg(&a.keys, saved()), Some(abspath("prod.keys")));
+        assert_eq!(path_arg(&a.title_keys, saved()), saved()); // not given: the one of the run before
     }
 
     #[test]

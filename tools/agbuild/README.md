@@ -22,27 +22,37 @@ and the link step splits the runtime from the player's tables (below).
 
 ```
 cargo build --release --manifest-path tools/agbuild/Cargo.toml
-tools/agbuild/target/release/agbuild setup --dump <your dump folder> [--jobs N] [--only <step> | --from <step>]
-                                           [--status] [--accept-modified] [--move-dump] [--mods <folder>] [--llvm <folder>]
+tools/agbuild/target/release/agbuild setup --dump <folder|.nsp|.xci> [--update <.nsp|.xci>] [--keys <prod.keys>]
+                                           [--title-keys <title.keys>] [--jobs N] [--only <step> | --from <step>] [--status]
+                                           [--accept-modified] [--move-dump] [--mods <folder>] [--llvm <folder>]
 ```
 
 `--jobs N` defaults to half the logical CPUs (at most 24), for `compile`.
+
+`--title-keys <title.keys>` is your console's `title.keys`, for packages with a console-personalized ticket. Without it, a
+`title.keys` beside `prod.keys` or beside the packages is read when there is one. `--update`, `--keys` and `--title-keys`
+are kept for later runs; an empty value (`--update=`) forgets the kept one.
 
 The launcher runs `build/agbuild` (a release) or `tools/agbuild/target/release/agbuild` (a checkout); in a checkout
 where it was never built, the launcher says to run the `cargo build` line above.
 
 ## Steps
 
-Your dump is one folder with what you extracted from your own console and game copy with your own tools (this
-project decrypts nothing and reads no keys): `exefs/` (`main`, `sdk`, `subsdk*`, `rtld`, `main.npdm`, plain NSO files)
-and `romfs/` (the game's data archives and assets). Every step derives its files from the dump into `targets/` and `build/`
+Your dump is one of these, made from your own console and game copy:
+
+- **an extracted folder**: `exefs/` (`main`, `sdk`, `subsdk*`, `rtld`, `main.npdm`, plain NSO files) and `romfs/` (the
+  game's data archives and assets);
+- **`.nsp` / `.xci`** packages (the base game and its update, a merged package, or a folder holding both) with your own
+  `prod.keys` (`--keys`, or found beside the packages or in `~/.switch/`; `src/switch/`). No keys are shipped.
+
+Every step derives its files from the dump into `targets/` and `build/`
 (both ignored by git; never upload them). A finished step is skipped; `--from <step>` repeats it and the rest.
 
 | step | what |
 |---|---|
 | deps | the compiler (`deps/llvm` or the system's clang and lld) and, when the runtime is not prebuilt, its libraries (always runs) |
 | verify | the dump is the exact version this port handles (SHA-256, NSO build ID, RomFS manifest; `src/setup.rs`); explains a mismatch |
-| convert | main, sdk, subsdk0 (NSO) -> `targets/exefs/*.elf` (LZ4, segment hashes checked); the dump's romfs into `targets/romfs` (copied, hard links on the same drive, or moved with `--move-dump`) |
+| convert | main, sdk, subsdk0 (NSO) -> `targets/exefs/*.elf` (LZ4, segment hashes checked); the dump's romfs into `targets/romfs` (unpacked from a package; from a folder copied, hard links on the same drive, or moved with `--move-dump`) |
 | mods | optional: code mods (`*.pchtxt`, `*.ips`) patched into `targets/exefs/main.elf` ("Mods" below; always runs, to notice a changed mods folder) |
 | tables | `runtime/gen/` from your sdk and main (layout, imports, lifted SDK functions, SDK constants), plus the copies of `runtime/gen_static/` |
 | lift | your main.elf -> `build/gen_eh` (C) |
