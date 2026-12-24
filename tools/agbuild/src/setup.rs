@@ -518,7 +518,7 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
 }
 
 /// every file below root with its size: symbolic links to folders are not followed (os.walk)
-fn walk_files(root: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
+pub fn walk_files(root: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
     let Ok(rd) = fs::read_dir(root) else { return };
     for e in rd.flatten() {
         let p = e.path();

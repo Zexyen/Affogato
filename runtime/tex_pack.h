@@ -10,7 +10,7 @@ typedef struct {
     uint32_t stored, raw, format, width, height;
     uint16_t levels, layers, shard, out_fmt;       /* out_fmt: 0 or 0x4D = BC7, 0x42 = BC1, 0x44 = BC3, 0x25 = RGBA8 */
     uint32_t pad2;
-} TexPackEntry;                                    /* the same 56 bytes in the index and at a shard's end */
+} TexPackEntry;                                    /* the 56 bytes of the index (tools/agbuild/src/textures.rs) */
 #pragma pack(pop)
 uint64_t tex_pack_hash(const uint8_t *p, size_t n);
 int tex_pack_open(const char *dir);                /* the number of textures, 0 = no usable pack */

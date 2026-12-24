@@ -2126,9 +2126,12 @@ static void tex_ahead(LONG64 frame) {
         Fmt f;
         if (t->ahead_seen < 0) continue;
         if (t->vk || t->dead) { t->ahead_seen = -1; nvn_front_tex_prep_drop(t); continue; }
-        if (!t->ahead_seen) { t->ahead_seen = frame + 1; pending++; continue; }
-        if (frame + 1 - t->ahead_seen < 2) { pending++; continue; }
-        if (t->gpu_written || (!t->mem && !t->b.packaged) || t->b.samples > 1 || t->b.width <= 0 || t->b.height <= 0 || !nvn_front_fmt(t->b.format, &f) || f.kind != 4) { t->ahead_seen = -1; continue; }
+        if (!t->ahead_seen) t->ahead_seen = frame + 1;
+        /* [Moon River #55] a game may hand over an area's textures one frame before it draws with them: with a texture pack the workers
+         * start reading the frame a texture is seen, so the draw finds the blocks instead of reading them itself. */
+        int early = frame + 1 - t->ahead_seen < 2;
+        if (early && !nvn_front_tex_pack_on()) { pending++; continue; }
+        if (t->gpu_written || (!t->mem && !t->b.packaged) || t->b.samples > 1 || t->b.width <= 0 || t->b.height <= 0 || !nvn_front_fmt(t->b.format, &f) || f.kind != 4) { if (early) pending++; else t->ahead_seen = -1; continue; }
         VTex probe;
         VkFormat vf = tex_vkfmt(t->b.format, &probe.expand, &probe.decode);
         size_t prep = 0;
@@ -2137,6 +2140,7 @@ static void tex_ahead(LONG64 frame) {
             int r = nvn_front_tex_prep(t, &prep, pack_only);
             if (!r) { pending++; continue; }
         }
+        if (early) { pending++; continue; }
         if ((taken && tk() - t0 > budget) || big_taken) { pending++; continue; }
         int big = 0;
         if (fr) {

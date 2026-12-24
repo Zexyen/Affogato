@@ -73,6 +73,12 @@ Mostly for developers; `--repo <folder>` names the checkout (default: the curren
   at one pinned commit, checked against its SHA-256 and put beside `affogato-launcher(.exe)`. The launcher's Get DLSS / Get FSR 4
   run it, and `setup --accept-licenses` does the same before the build. A file already there
   with the pinned SHA-256 is kept; a vendor whose files are there in another version (the player's own) is left alone.
+- `textures [--romfs <dir>] [--out <dir>]`: converts the game's ASTC textures to BC7 once, with the runtime's own decoder
+  and encoder, into an LZ4 texture pack (default `build/cache/bc7`; `bc7_textures` in `config/graphics.ini`). On a GPU
+  without ASTC the game then reads them instead of converting each one on the CPU at its first draw. It finds BNTX files in
+  the pieces `texture_pieces` / `texture_unpack` of `games/<slug>/agbuild/mod.rs` give it: every RomFS file as it is until a
+  game says how to open its archives. A run that was stopped starts again. Once it finds the game's textures, set `TEXTURES`
+  and `TEX_NEED` in `launcher/src/app.cpp`, which then runs it after a build.
 - `nvn-procs [<sdk.elf>] [name...]`: the sdk's NVN entry points, for `games/standin/lifter/sdklift_roots.txt`.
 - `fps-census <census at 60> <census above 60> [<fps_sites.txt>] [--all]` (`Witch Time's docs/STATUS.md`, "Frame rates above 60").
 - `lprof <lprof.txt> [threads (6)] [functions per list (25)]`: an `AG_LPROF` sample file (Linux).

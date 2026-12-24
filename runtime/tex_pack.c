@@ -2,8 +2,7 @@
  * is found by a hash of its ASTC bytes, so nothing of the game's data changes, a mod's texture is simply not found, and
  * anything not found goes the way it always went (decoded here, BC7 or BC3).
  *   <dir>/index.wtx   "WTXI", u32 version, u32 shards, u32 entries; shards x 32 bytes of file name; the entries, sorted by hash
- *   <dir>/<name>.wtx  LZ4 blocks one after the other (stored == raw: plain BC7); the shard's own entries and a footer follow,
- *                     from which the build tool resumes and writes the index
+ *   <dir>/<name>.wtx  LZ4 blocks one after the other (stored == raw: plain blocks)
  * A read opens the file: the workers of tex_prep read at the same time, and a read is rare next to what it saves. */
 #include <stdio.h>
 #include <stdlib.h>
