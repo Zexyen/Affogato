@@ -10,6 +10,9 @@
 #include <windows.h>
 #include "runtime.h"
 #include "hostrt.h"
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 /* L1 round 3, TEST ONLY: guest sync calls during the AG_L1_TRACE window (display.c) */
 int display_l1_trace(void); double display_l1_ms(void); const char *guest_thread_name_of(DWORD tid);
 #define L1O(what, key) do { if (display_l1_trace()) { const char *n_ = guest_thread_name_of(GetCurrentThreadId()); printf("l1-trace: %+8.2f %-26s lr %09llx %s %llx%c", display_l1_ms(), n_ ? n_ : "?", (unsigned long long)c->x[30], what, (unsigned long long)(key), 10); } } while (0)
@@ -86,6 +89,39 @@ static void obj_reset(uint64_t key) {
 
 static DWORD ns_to_ms(int64_t ns) { return ns <= 0 ? 0 : (DWORD)((ns + 999999) / 1000000); }
 
+/* A guest thread polling for work other threads are doing: SleepThread(0) in a loop, or a job system's own spin
+ * loop, which a game's host override sends here (game_shim_eh.c). The console gives each of the game's three threads a core
+ * of its own, so games spin there; on Linux sched_yield returns at once on an idle core and each such thread burns a whole host core
+ * (a laptop's CPU at 86 C at a steady 60 fps). Back-to-back polls yield for the first AG_IDLE_SPIN_US (200 us), then
+ * sleep AG_IDLE_SLEEP_US (20 us) a time; a gap of over 50 us between polls (the thread ran something) starts a new wait.
+ * Measured in Luigi's Mansion 3: 1.73 -> 0.80 host cores at 60 fps, 272 -> 270 fps flat out (frame_rate = 960).
+ * AG_IDLE_SLEEP_US=0: always yield, as before. Windows: always yield (its timers do not wake in under ~0.5 ms). */
+void os_idle_poll(void) {
+#ifdef __linux__
+    static int spin_us = -1, sleep_us;
+    static _Thread_local LONGLONG t_start, t_last;
+    static _Thread_local int t_slack;
+    if (spin_us < 0) {
+        const char *e = getenv("AG_IDLE_SLEEP_US");
+        sleep_us = e ? atoi(e) : 20;
+        e = getenv("AG_IDLE_SPIN_US");
+        spin_us = e ? atoi(e) : 200;
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);          /* nanoseconds on Linux (plat.h) */
+    if (now.QuadPart - t_last > 50000) t_start = now.QuadPart;
+    if (sleep_us <= 0 || now.QuadPart - t_start < (LONGLONG)spin_us * 1000) SwitchToThread();
+    else {
+        if (!t_slack) { t_slack = 1; prctl(PR_SET_TIMERSLACK, 5000UL); }      /* the default 50 us of slack would triple the sleep */
+        struct timespec ts = { 0, (long)sleep_us * 1000 };
+        nanosleep(&ts, NULL);
+        QueryPerformanceCounter(&now);
+    }
+    t_last = now.QuadPart;
+#else
+    SwitchToThread();
+#endif
+}
 /* nn::os::SleepThread takes nanoseconds and the console's timer is good to a few microseconds. Sleep() counts whole
  * milliseconds on a 1 ms (or 15.6 ms) grid, so the wait runs on a high-resolution waitable timer (100 ns units,
  * Windows 10 1803 and later); Sleep() is only the fallback. A zero or negative span yields, as on the console. */
@@ -93,7 +129,7 @@ static void sleep_ns(int64_t ns) {
     static _Thread_local HANDLE timer;
     static _Thread_local int no_timer;
     LARGE_INTEGER due;
-    if (ns <= 0) { SwitchToThread(); return; }
+    if (ns <= 0) { os_idle_poll(); return; }
     /* [Recomps#1] a short sleep yields until its deadline instead of arming the timer: a waitable timer, even a
      * high-resolution one, does not wake before ~0.5 ms, and Bayonetta 2's job system joins its workers with
      * `while (pending > 0) nn::os::SleepThread(1 ns)` [0x7100ead0fc]: on the console a reschedule of a few us, here
@@ -198,8 +234,10 @@ static int host_priority(int prio) {
 /* ---------------------------------------------------------------- threads */
 static _Thread_local uint64_t t_thread;          /* guest ThreadType* of the running thread */
 static _Thread_local uint64_t t_tls[64];
+static _Thread_local LONG t_tls_gen[64];                 /* the slot's generation when this thread last set it */
 static uint64_t g_tls_dtor[64];                       /* guest destructor of each slot, 0 = none */
 static volatile LONG g_tls_used[64];
+static volatile LONG g_tls_gen[64];                      /* bumped by each AllocateTlsSlot: older values read as 0 */
 static void tls_run_destructors(Ctx *c);
 static _Thread_local uint64_t t_fiber;           /* guest FiberType* currently running, 0 if none */
 static _Thread_local void *t_thread_fiber;       /* host fiber of the thread itself */
@@ -377,22 +415,41 @@ static void ret0(Ctx *c) { RET(0); }
 static volatile LONG g_tls_next;
 /* (TlsSlot *out, void (*destructor)(uintptr_t value)) -> Result. The destructor of a slot runs when a thread ends
  * with a non-zero value in it; FreeTlsSlot makes the slot available again. */
+/* A new slot reads 0 in every thread, as the console's AllocateTlsSlot zeroes it in all of them ([Atmosphere]
+ * libstratosphere os_tls_manager.cpp, SetZeroToAllThreadsTlsSafe). Without that a slot freed and allocated again kept the
+ * old value in the threads that had set it: Pia's sead ThreadMgr, set up a second time, found its freed MainThread there
+ * and called through freed memory (Hotel Luigi #150). */
+static int tls_live(int i) { return t_tls_gen[i] == g_tls_gen[i]; }
 static void os_AllocateTlsSlot(Ctx *c) {
     (void)g_tls_next;
     for (int i = 0; i < 64; i++)
-        if (InterlockedCompareExchange(&g_tls_used[i], 1, 0) == 0) { g_tls_dtor[i] = A1; wr32(A0, (uint32_t)i); RET(0); return; }
+        if (InterlockedCompareExchange(&g_tls_used[i], 1, 0) == 0) { InterlockedIncrement(&g_tls_gen[i]); g_tls_dtor[i] = A1; wr32(A0, (uint32_t)i); RET(0); return; }
     guest_trap("nn::os::AllocateTlsSlot: all 64 slots are in use (the console has 32)", c->x[30] - 4);
 }
 static void os_FreeTlsSlot(Ctx *c) { uint32_t i = (uint32_t)A0 & 63; g_tls_dtor[i] = 0; InterlockedExchange(&g_tls_used[i], 0); }
 static void tls_run_destructors(Ctx *c) {
     for (int i = 0; i < 64; i++) {
-        uint64_t v = t_tls[i], fn = g_tls_dtor[i];
+        uint64_t v = tls_live(i) ? t_tls[i] : 0, fn = g_tls_dtor[i];
         t_tls[i] = 0;
         if (v && fn && g_tls_used[i]) { c->x[0] = v; call_guest(c, fn); }
     }
 }
-static void os_GetTlsValue(Ctx *c) { RET(t_tls[A0 & 63]); }
-static void os_SetTlsValue(Ctx *c) { t_tls[A0 & 63] = A1; }
+static void os_GetTlsValue(Ctx *c) { int i = (int)(A0 & 63); RET(tls_live(i) ? t_tls[i] : 0); }
+static void os_SetTlsValue(Ctx *c) { int i = (int)(A0 & 63); t_tls[i] = A1; t_tls_gen[i] = g_tls_gen[i]; }
+/* AG_IMPORT_SELFTEST (boot.c): a slot freed and allocated again reads 0 where it was set before */
+int os_tls_selftest(void) {
+    Ctx c; uint32_t slot = 0, again = 0;
+    memset(&c, 0, sizeof c);
+    c.x[0] = (uint64_t)(uintptr_t)&slot; c.x[1] = 0; os_AllocateTlsSlot(&c);
+    c.x[0] = slot; c.x[1] = 0x1234; os_SetTlsValue(&c);
+    c.x[0] = slot; os_GetTlsValue(&c); int ok = c.x[0] == 0x1234;
+    c.x[0] = slot; os_FreeTlsSlot(&c);
+    c.x[0] = (uint64_t)(uintptr_t)&again; c.x[1] = 0; os_AllocateTlsSlot(&c);
+    c.x[0] = again; os_GetTlsValue(&c); ok = ok && again == slot && c.x[0] == 0;
+    c.x[0] = again; os_FreeTlsSlot(&c);
+    printf("  os: a reused TLS slot reads 0 in a thread that set it before: %s\n", ok ? "ok" : "FAILED");
+    return !ok;
+}
 
 /* ---------------------------------------------------------------- mutexes */
 static void mtx_init(Ctx *c) { (void)obj(A0); }

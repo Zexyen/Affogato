@@ -18,7 +18,12 @@ __declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *
 }
 
 /* Host versions of game functions go here: the lifter sends the direct calls of an address listed in HOST_OVERRIDES
- * (../agbuild/mod.rs) to h_<name>(Ctx *c), defined in this file. The stand-in has none. */
+ * (../agbuild/mod.rs) to h_<name>(Ctx *c), defined in this file. The stand-in has none.
+ *
+ * A game whose job system waits for its other threads in a loop of its own (not nn::os::SleepThread(0), which does it already)
+ * burns a host core there: an override of the wait, or of the try-to-run that found nothing, calls
+ *     void os_idle_poll(void);          (runtime/os_threads.c: yields, then sleeps 20 us a time; Linux)
+ * each time round (from Hotel Luigi #182). */
 
 /* Cutscene frame rate override (30 or 60; runtime/pcmenu.c updates this live). */
 __declspec(dllexport) volatile int game_cutscene_fps;
