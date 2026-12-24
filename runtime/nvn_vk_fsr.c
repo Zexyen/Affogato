@@ -169,7 +169,8 @@ static const char k_fsr_sharp[] =
 /* [witchtime] AMD FidelityFX FSR 1 EASU (12-tap directional edge-adaptive spatial upsampling) and RCAS sharpening.
  * Runs in one lightweight compute pass (plus optional RCAS) with no camera jitter, no motion vectors, and no temporal
  * history. Supports three color spaces (u.dim.z): 0 perceptual UNORM [0,1], 1 linear HDR (reversible Reinhard), 2 linear
- * SDR (from sRGB views: sqrt / sq). Source coordinates are clamped to u.con1 = (x0, y0, x1, y1) for sub-rect crops. */
+ * SDR (from sRGB views: sqrt / sq). 0 and 2 keep values above 1 (HDR with the tone map in the window texture, vt_hdr): EASU
+ * stays inside its four nearest texels, and RCAS leaves a pixel next to one above white as it is (lobe 0). Source coordinates are clamped to u.con1 = (x0, y0, x1, y1) for sub-rect crops. */
 static const char k_fsr1_easu[] =
     "#version 450\n#extension GL_EXT_samplerless_texture_functions : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
     "layout(set = 0, binding = 0) uniform texture2D src;\nlayout(set = 0, binding = 1) writeonly uniform image2D dst;\n"
@@ -178,8 +179,9 @@ static const char k_fsr1_easu[] =
     "  ivec2 q = clamp(p, ivec2(u.con1.xy), ivec2(u.con1.zw));\n"
     "  vec3 c = texelFetch(src, q, 0).rgb;\n"
     "  if (u.dim.z == 1u) { c = max(c, vec3(0.0)); return c / (1.0 + max(c.r, max(c.g, c.b))); }\n"
-    "  if (u.dim.z == 2u) return sqrt(max(c, vec3(0.0)));\n"
-    "  return clamp(c, vec3(0.0), vec3(1.0));\n}\n"
+    "  c = clamp(c, vec3(0.0), vec3(64.0));\n"
+    "  if (u.dim.z == 2u) return sqrt(c);\n"
+    "  return c;\n}\n"
     "float lum(vec3 c) { return 0.5 * c.b + 0.5 * c.r + c.g; }\n"
     "void easu_set(inout vec2 dir, inout float len, float w, float lA, float lB, float lC, float lD, float lE) {\n"
     "  float lenX = max(abs(lD - lC), abs(lC - lB)); float dirX = lD - lB; dir.x += dirX * w;\n"
@@ -241,8 +243,9 @@ static const char k_fsr1_rcas[] =
     "  ivec2 q = clamp(p, ivec2(u.con1.xy), ivec2(u.con1.zw));\n"
     "  vec3 c = texelFetch(src, q, 0).rgb;\n"
     "  if (u.dim.z == 1u) { c = max(c, vec3(0.0)); return c / (1.0 + max(c.r, max(c.g, c.b))); }\n"
-    "  if (u.dim.z == 2u) return sqrt(max(c, vec3(0.0)));\n"
-    "  return clamp(c, vec3(0.0), vec3(1.0));\n}\n"
+    "  c = clamp(c, vec3(0.0), vec3(64.0));\n"
+    "  if (u.dim.z == 2u) return sqrt(c);\n"
+    "  return c;\n}\n"
     "void main() {\n"
     "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
     "  if (p.x >= int(u.dim.x) || p.y >= int(u.dim.y)) return;\n"
@@ -255,8 +258,7 @@ static const char k_fsr1_rcas[] =
     "  float lobe = max(-0.1875, min(max(lv.r, max(lv.g, lv.b)), 0.0)) * u.con0.x;\n"
     "  vec3 c = max((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), vec3(0.0));\n"
     "  if (u.dim.z == 1u) c /= max(1.0 - max(c.r, max(c.g, c.b)), 1.0 / 65536.0);\n"
-    "  else if (u.dim.z == 2u) { c = clamp(c, vec3(0.0), vec3(1.0)); c *= c; }\n"
-    "  else c = clamp(c, vec3(0.0), vec3(1.0));\n"
+    "  else if (u.dim.z == 2u) c *= c;\n"
     "  float a = texelFetch(src, clamp(sp, ivec2(u.con1.xy), ivec2(u.con1.zw)), 0).a;\n"
     "  imageStore(dst, p, vec4(c, a));\n}\n";
 
@@ -920,8 +922,9 @@ static void fsr1_scene_run(Tex *col, int fx) {
 }
 
 /* vk_present2: spatial FSR 1 EASU (+ optional RCAS) from the window texture crop into tgt when upscaling to the display
- * (or sharpening at 1:1 when the scene pass did not already run RCAS). Returns 1 if written to tgt, 0 to fall back to blit. */
-static int fsr1_present(VTex *src, const int s4[4], VkImage tgt, const VkImageBlit *dst_blit, int restore_transfer_src) {
+ * (or sharpening at 1:1 when the scene pass did not already run RCAS). Returns 1 if written to tgt, 0 to fall back to blit.
+ * win: the game's window texture, whose format says what src holds (a generated RGBA16F picture does not name it). */
+static int fsr1_present(VTex *src, const VTex *win, const int s4[4], VkImage tgt, const VkImageBlit *dst_blit, int restore_transfer_src) {
     if (!fsr_is_fsr1(g_rs_mode) || F1.ok < 0 || !restore_transfer_src) return 0;      /* rs_reduce intermediates lack SAMPLED_BIT and only run on >2x downscale */
     int sw = s4[2], sh = s4[3];
     int dw = dst_blit->dstOffsets[1].x - dst_blit->dstOffsets[0].x;
@@ -930,7 +933,7 @@ static int fsr1_present(VTex *src, const int s4[4], VkImage tgt, const VkImageBl
     int sharp = gfx_options()->sharpness > 0.0f && F1.scene_frame != F.frame - 1;
     if ((!upscale && !sharp) || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return 0;
     if (!fsr1_setup()) return 0;
-    uint32_t space = fsr_unorm_of(src->gfmt ? src->gfmt : src->fmt) ? 2u : 0u;      /* 2: sRGB sampled as linear -> sqrt/sq perceptual; 0: UNORM perceptual directly */
+    uint32_t space = fsr_unorm_of(win->gfmt ? win->gfmt : win->fmt) ? 2u : 0u;      /* 2: sRGB sampled as linear -> sqrt/sq perceptual; 0: UNORM perceptual directly */
     EView e;
     memset(&e, 0, sizeof e);
     if (src->t) e.format = src->t->b.format;
