@@ -133,8 +133,8 @@ static const char *const k_default_ini =
 "hud_upscale = off\r\n"
 "\r\n"
 "; frame_time_overlay = off | on\r\n"
-";   on: the average frame time of the last second in the window title ('.. fps - 16.67 ms per frame') and as a\r\n"
-";   'frame-time:' line in the log. (Bars drawn into the picture are not implemented yet.)\r\n"
+";   on: the frame rate and the average frame time of the last second at the top right of the picture (Vulkan), in the\r\n"
+";   window title and as a 'frame-time:' line in the log. Applies while the game runs.\r\n"
 "frame_time_overlay = off\r\n"
 "\r\n"
 "; frame_rate = 60      (60 .. 960; any integer in this range)\r\n"
@@ -575,7 +575,7 @@ int gfx_option_set(const char *key, const char *val) {
     /* the keys that apply while the game runs (each is acted on by pcmenu.c); a key added later that applies live: one line here */
     g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
     g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.cutscene_fps = t.cutscene_fps;
-    g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.hud_centre = t.hud_centre; g_opt.hud_upscale = t.hud_upscale;
+    g_opt.overlay = t.overlay; g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.hud_centre = t.hud_centre; g_opt.hud_upscale = t.hud_upscale;
     g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb;      /* [witchtime] nvn_vk_draw.c reads them at every present */
     printf("graphics options: %s = %s written to %s\n", key, val, path);

@@ -142,6 +142,8 @@ static const Row k_rows[] = {
      {"open"}, {"Configure"}, PG_CONTROLS},
 
     /* ---- General ---- */
+    {"frame_time_overlay", "Performance overlay", "The frame rate and the frame time of the last second, at the top right of the picture.", NULL, "off", A_LIVE, 0,
+     {"off", "on"}, {"Off", "On"}, PG_GENERAL},
     /* ---- On every tab ---- */
     {"quit", "Quit to desktop", "Ends the game, as closing its window does. Progress since the last save is lost. A asks once more first.", NULL, "quit", A_QUIT, 0,
      {"quit"}, {"Quit"}, PG_ALL},      /* issues 212, 277: a pad-only player in fullscreen had no way out */
@@ -825,7 +827,10 @@ void pcmenu_debug_list(const char *title, const char *const *rows, int n, int se
     }
     if (d.on && !g_f_ui.data && !fonts_init()) d.on = 0;
     if (memcmp(&d, &g_dbg, sizeof d)) { g_dbg = d; g_ver++; }
+    int on = d.on;
     ReleaseSRWLockExclusive(&g_lock);
+    /* a game that waits in an applet presents nothing, so the list had no present to ride on: the job shows it then (Hotel Luigi #197) */
+    if (on && !InterlockedExchange(&g_job, 1) && !nvn_front_post_pcmenu()) InterlockedExchange(&g_job, 0);
 }
 static void draw_debug(int W, int H) {
     float s = scale_of(W, H), px = 17 * s;
@@ -851,22 +856,59 @@ static void draw_debug(int W, int H) {
     text(&g_f_ui, (float)pad, pad + rh * (g_dbg.n + 1) + (int)(rh * 0.72f), g_dbg.foot, 14 * s, C_MUTED, 0);
 }
 
+/* The performance overlay (frame_time_overlay = on): display.c's last second at the top right, over the running game as
+ * the debug list is (kind 2), which is shown instead of it while it is on. Drawn again only when its text changed. */
+static char g_perf[48];
+void pcmenu_perf(int fps, double ms, int fg) {      /* fg: frame generation's pictures in that second (0: off) */
+    char t[sizeof g_perf];
+    if (fg > 0) snprintf(t, sizeof t, "%d(%d) fps  %.1f ms", fps + fg, fps, ms);      /* on screen (the game's own), the game's frame time: "120(60) fps  16.7 ms" */
+    else snprintf(t, sizeof t, "%d fps  %.1f ms", fps, ms);
+    AcquireSRWLockExclusive(&g_lock);
+    if (strcmp(t, g_perf) && (g_f_ui.data || fonts_init())) { strcpy(g_perf, t); g_ver++; }
+    ReleaseSRWLockExclusive(&g_lock);
+}
+static int perf_on(void) { return g_perf[0] && gfx_options()->overlay; }
+/* A short note in the overlay's place for NOTE_MS, with or without the overlay: for what a hot key switched (a fullscreen
+ * window has no title to say it in). */
+#define NOTE_MS 4000
+static char g_note[80]; static ULONGLONG g_note_until;
+void pcmenu_note(const char *t) {
+    AcquireSRWLockExclusive(&g_lock);
+    if (g_f_ui.data || fonts_init()) { snprintf(g_note, sizeof g_note, "%s", t); g_note_until = GetTickCount64() + NOTE_MS; g_ver++; }
+    ReleaseSRWLockExclusive(&g_lock);
+}
+static int note_on(void) { return g_note[0] && GetTickCount64() < g_note_until; }
+static void draw_perf(int W, int H, int show) {      /* show: 1 the note, 2 the overlay */
+    float s = scale_of(W, H), px = 17 * s;
+    char t[sizeof g_perf + sizeof g_note + 8];
+    snprintf(t, sizeof t, "%s%s%s", show & 2 ? g_perf : "", show == 3 ? "  |  " : "", show & 1 ? g_note : "");
+    int pad = (int)(8 * s), w = (int)ceilf(text_w(&g_f_uib, t, px, 0)) + 2 * pad, h = (int)(26 * s);
+    if (w > W - 2 * pad) w = W - 2 * pad;
+    alloc_panel(w, h);
+    if (!g_px) return;
+    g_rect[0] = W - w - pad; g_rect[1] = pad; g_rect[2] = w; g_rect[3] = h;
+    rect(0, 0, w, h, C_PANEL, 1);                          /* opaque: a reused buffer holds old digits */
+    text(&g_f_uib, (float)pad, (int)(h * 0.72f), t, px, C_ACCENT_HI, 0);
+}
+
 int pcmenu_is_open(void) { return g_open != 0; }
-int pcmenu_kind(void) { return g_open ? 1 : g_prep.on ? 3 : g_dbg.on ? 2 : 0; }
+int pcmenu_kind(void) { return g_open ? 1 : g_prep.on ? 3 : g_dbg.on || perf_on() || note_on() ? 2 : 0; }      /* what is shown: the menu, the first-start screen, a debug list or the performance overlay */
 int pcmenu_settled(void) { return pcmenu_kind() != 1 || (!g_close_at && GetTickCount64() - g_open_at >= 500); }
 int pcmenu_visible(void) { return pcmenu_kind() != 0; }
 int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen) {
     static int drawn_kind = -1;
-    int kind = pcmenu_kind();
-    if (!kind) return 0;
     AcquireSRWLockExclusive(&g_lock);
-    if (g_drawn_ver != g_ver || g_for_w != W || g_for_h != H || drawn_kind != kind) {
-        if (kind == 1) draw_panel(W, H); else if (kind == 2) draw_debug(W, H); else draw_prep(W, H);
-        g_drawn_ver = g_ver; g_for_w = W; g_for_h = H; drawn_kind = kind; g_gen++;
+    int show = note_on() | perf_on() << 1, kind = pcmenu_kind();
+    if (!kind || (kind == 2 && !g_dbg.on && !show)) { ReleaseSRWLockExclusive(&g_lock); return 0; }
+    int draw_k = kind == 2 && !g_dbg.on ? 4 + show : kind;      /* 5 .. 7: the overlay's box and what it holds (the renderer's kind 2, its own drawing) */
+    if (g_drawn_ver != g_ver || g_for_w != W || g_for_h != H || drawn_kind != draw_k) {
+        if (kind == 1) draw_panel(W, H); else if (kind == 3) draw_prep(W, H); else if (draw_k == 2) draw_debug(W, H); else draw_perf(W, H, show);
+        g_drawn_ver = g_ver; g_for_w = W; g_for_h = H; drawn_kind = draw_k; g_gen++;
     }
     memcpy(r, g_rect, sizeof g_rect); *gen = g_gen;
+    int ok = g_px != NULL ? kind : 0;
     ReleaseSRWLockExclusive(&g_lock);
-    return g_px != NULL;
+    return ok;
 }
 void pcmenu_panel_read(void *dst, int w, int h) {
     AcquireSRWLockExclusive(&g_lock);

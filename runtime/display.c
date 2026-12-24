@@ -965,6 +965,18 @@ static void clock_stat(LONG64 n, LARGE_INTEGER now) {
         (long long)(g_cs_hist[0] - h_last[0]), (long long)(g_cs_hist[1] - h_last[1]), (long long)(g_cs_hist[2] - h_last[2]), (long long)(g_cs_hist[3] - h_last[3]), (long long)(late - late_last), 10);
     t_last = now; sig_last = sig; late_last = late; steps_last = g_cs_steps; memcpy(h_last, g_cs_hist, sizeof h_last);
 }
+void pcmenu_perf(int fps, double ms, int fg);              /* pcmenu.c: the performance overlay's numbers */
+/* Frame generation's pictures (nvn_vk_fg.c, render thread, one per generated picture sent to the window). The game's
+ * frames count its own presents only, so the overlay also shows what reaches the screen. */
+static volatile LONG g_fg_pics;
+void display_fg_picture(void) { InterlockedIncrement(&g_fg_pics); }
+static void perf_second(LONG64 frames, double ms) {        /* once a second: the overlay, its log line (frame_time_overlay = on) */
+    int fg = (int)InterlockedExchange(&g_fg_pics, 0);      /* (counted off every second, so turning the overlay on shows one second's) */
+    if (!gfx_options()->overlay || !frames) return;
+    if (fg) printf("frame-time: %.2f ms per frame over the last second (%lld frames; on screen with frame generation %lld)\n", ms, (long long)frames, (long long)frames + fg);
+    else printf("frame-time: %.2f ms per frame over the last second (%lld frames)\n", ms, (long long)frames);
+    pcmenu_perf((int)frames, ms, fg);
+}
 /* New pacing, part 1 (nvnQueuePresentTexture, after the frame is in the window): decides the refresh that shows it. */
 static void frame_queued(void) {
     static LARGE_INTEGER second_start;
@@ -1000,9 +1012,9 @@ static void frame_queued(void) {
         char title[160];
         if (g_lockstep) printf("speed: frame %lld, %lld frames presented in the last %.2f s (%.1f per second)%c", (long long)n, (long long)second_frames,
                                (double)(now.QuadPart - second_start.QuadPart) / (double)g_freq.QuadPart, (double)second_frames * (double)g_freq.QuadPart / (double)(now.QuadPart - second_start.QuadPart), 10);
+        perf_second(second_frames, second_frames ? (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames : 0.0);
         if (gfx_options()->overlay && second_frames) {       /* track O: frame_time_overlay = on */
             double ms = (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames;
-            printf("frame-time: %.2f ms per frame over the last second (%lld frames)\n", ms, (long long)second_frames);
             snprintf(title, sizeof title, "%s - frame %lld - %lld fps - %.2f ms per frame%s", g_title, (long long)n, (long long)second_frames, ms, display_title_note);
         } else
         snprintf(title, sizeof title, "%s - frame %lld - %lld fps%s", g_title, (long long)n, (long long)second_frames, display_title_note);
@@ -1415,7 +1427,7 @@ void display_pace(void) {
     } else if (-left > frame_ticks) next.QuadPart = now.QuadPart - frame_ticks;
     if ((now.QuadPart - second_start.QuadPart) >= g_freq.QuadPart) {
         char title[160];
-        if (gfx_options()->overlay && second_frames) printf("frame-time: %.2f ms per frame over the last second (%lld frames)\n", (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames, (long long)second_frames);
+        perf_second(second_frames, second_frames ? (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames : 0.0);
         if (gfx_options()->overlay && second_frames) snprintf(title, sizeof title, "%s - frame %lld - %lld fps - %.2f ms per frame", g_title, (long long)n, (long long)second_frames, (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames);
         else
         snprintf(title, sizeof title, "%s - frame %lld - %lld fps", g_title, (long long)n, (long long)second_frames);

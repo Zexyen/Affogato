@@ -12,7 +12,8 @@ static int g_vsync_applied, g_win_applied;
 static volatile uint64_t g_btn; static volatile int g_mx = -1, g_my = -1, g_mdown;      /* what the menu's thread reads */
 void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int swap_ab) { (void)swap_ab; *b = g_btn; *lx = *ly = 0; }
 int nnhid_menu_key(int vk) { (void)vk; return 0; }
-int nvn_front_post_pcmenu(void) { return 1; }
+static int g_posts;
+int nvn_front_post_pcmenu(void) { g_posts++; return 1; }
 static int g_hdr_on;
 int nvn_vk_hdr_on(void) { return g_hdr_on; }
 void display_vsync_apply(void) { g_vsync_applied++; }
@@ -346,6 +347,36 @@ int main(int argc, char **argv) {
         assert(pcmenu_kind() == 2 && pcmenu_visible() && pcmenu_panel_size(1280, 720, r, &gen) && r[2] > 0 && r[3] > 0);
         pcmenu_debug_list("", NULL, -1, 0, NULL);
         assert(pcmenu_kind() == 0 && !pcmenu_visible());
+        pcmenu_take_work(); g_posts = 0;
+        pcmenu_debug_list("Light editor", rows, 1, 0, NULL); assert(g_posts == 1);      /* a job each call, one at a time: a game that presents nothing still shows the list */
+        pcmenu_debug_list("Light editor", rows, 1, 0, NULL); assert(g_posts == 1);
+        pcmenu_debug_list("", NULL, -1, 0, NULL); assert(g_posts == 1);
+        pcmenu_take_work();
+    }
+    {   /* the performance overlay (kind 2): opaque at the top right, a new text drawn over an old buffer, the debug list in its place while it is on */
+        int ov = row_of("frame_time_overlay"), r[4], r2[4]; unsigned g1 = 0, g2 = 0, g3 = 0;
+        assert(ov >= 0 && k_rows[ov].page == PG_GENERAL && !g_open);
+        pcmenu_perf(60, 16.67, 0); assert(!pcmenu_kind());      /* off: nothing */
+        change(ov, 1, 0); assert(gfx_options()->overlay && !row_restart(ov) && pcmenu_kind() == 2);
+        assert(pcmenu_panel_size(1280, 720, r, &g1) == 2 && r[0] > 640 && r[0] + r[2] <= 1280 && r[1] > 0 && r[3] > 0);
+        memset(g_px, 0xAA, (size_t)g_pw * g_ph * 4);
+        pcmenu_perf(59, 16.95, 0);
+        assert(pcmenu_panel_size(1280, 720, r2, &g2) == 2 && g2 != g1);
+        uint8_t *px = malloc((size_t)r2[2] * r2[3] * 4); int bright = 0;
+        pcmenu_panel_read(px, r2[2], r2[3]);
+        for (int i = 0; i < r2[2] * r2[3]; i++) { assert(px[i * 4 + 3] == 255 && !(px[i * 4] == 0xAA && px[i * 4 + 1] == 0xAA)); bright += px[i * 4 + 2] > 180; }
+        assert(bright > 20 && px[0] == C_PANEL.b && px[1] == C_PANEL.g && px[2] == C_PANEL.r);
+        free(px);
+        assert(pcmenu_panel_size(1920, 1080, r2, &g3) == 2 && g3 != g2 && r2[0] > r[0] && r2[0] + r2[2] <= 1920);
+        pcmenu_perf(59, 16.67, 60); assert(!strcmp(g_perf, "119(59) fps  16.7 ms"));      /* frame generation: on screen (the game's own) */
+        static const char *const one[] = {"row"};
+        pcmenu_debug_list("List", one, 1, 0, NULL); assert(pcmenu_panel_size(1280, 720, r2, &g3) == 2 && r2[0] < 100);
+        pcmenu_debug_list("", NULL, -1, 0, NULL); assert(pcmenu_panel_size(1280, 720, r2, &g3) == 2 && r2[0] > 640);
+        /* a note (F6 in nvn_vk_rt.c): beside the overlay, or alone; gone when its time is up */
+        pcmenu_note("ray tracing: occlusion shadows bounce light reflections");
+        int w0 = r2[2]; assert(pcmenu_panel_size(1280, 720, r2, &g3) == 2 && r2[2] > w0 && r2[0] > 0 && r2[0] + r2[2] <= 1280);
+        change(ov, -1, 0); assert(!gfx_options()->overlay && pcmenu_kind() == 2 && pcmenu_panel_size(1280, 720, r2, &g3) == 2);
+        g_note_until = 0; assert(!pcmenu_kind() && !pcmenu_panel_size(1280, 720, r2, &g3));
     }
     /* a new version over a player's file: its comments and keys, the player's values and keys, the old file kept */
     char old[320], bak[330];
