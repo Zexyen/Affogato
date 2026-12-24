@@ -94,7 +94,6 @@ static struct { char guid[40]; int slot; } g_mem[32];
 static int g_mem_n;
 static int g_kb_slot = -3;                  /* resolved lazily */
 static int g_kb_shared;                     /* [Recomps#1] pads may take the keyboard's slot too (merged; finding 106) */
-static ULONGLONG g_init_ms;
 static LARGE_INTEGER g_qpf, g_last_poll;
 static ULONGLONG g_last_cfg_check, g_last_scan_ms;
 static int g_p1_empty;                      /* slot 0 had no pad on the previous poll (handover baseline armed) */
@@ -1392,7 +1391,6 @@ int nnpad_init(void) {
     lock();
     if (g_inited) { unlock(); return g_sdl_ok; }
     g_inited = 1;
-    g_init_ms = GetTickCount64();
     QueryPerformanceFrequency(&g_qpf);
     cfg_load(1);
     SDL_SetLogOutputFunction(sdl_log, NULL);
