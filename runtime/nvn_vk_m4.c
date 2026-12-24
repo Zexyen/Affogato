@@ -2518,6 +2518,21 @@ static void pcache_prune(void) {
     } while (FindNextFileA(h, &fd));
     FindClose(h);
 }
+/* No pipeline cache of this version, GPU and driver (another driver's start deleted it, or the player did): what its markers
+ * say was prepared is gone with it, so the preparation runs again. */
+static void prep_markers_drop(void) {
+    char pat[300], path[300];
+    WIN32_FIND_DATAA fd;
+    snprintf(pat, sizeof pat, "%s/prepared_v%u_*_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        snprintf(path, sizeof path, "%s/%s", vkc_dir(), fd.cFileName);
+        printf("nvn_vk: %s deleted: its pipeline cache is gone\n", fd.cFileName);
+        DeleteFileA(path);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
 static void prewarm_start(void) {
     InitializeCriticalSection(&g_sh_lock); InitializeCriticalSection(&g_gpl_lock); InitializeCriticalSection(&g_vlay_lock);
     InitializeConditionVariable(&g_sh_cv); InitializeConditionVariable(&g_jq_cv);
@@ -2552,6 +2567,7 @@ static void prewarm_start(void) {
         LARGE_INTEGER pfq; QueryPerformanceFrequency(&pfq);
         FILE *fp = fopen(g_pcache_path, "rb");
         if (fp) { _fseeki64(fp, 0, SEEK_END); long long n = _ftelli64(fp); _fseeki64(fp, 0, SEEK_SET); if (n > 0 && (data = malloc((size_t)n)) && fread(data, 1, (size_t)n, fp) == (size_t)n) { ci.initialDataSize = (size_t)n; ci.pInitialData = data; } fclose(fp); }
+        if (!ci.initialDataSize) prep_markers_drop();
         tp1 = tk();
         if (vkCreatePipelineCache(V.device, &ci, NULL, &g_pcache) != VK_SUCCESS) { ci.initialDataSize = 0; ci.pInitialData = NULL; VKC(vkCreatePipelineCache(V.device, &ci, NULL, &g_pcache)); }
         /* session 11: what the whole-file read costs at every start (file read, then the driver taking the data) */
