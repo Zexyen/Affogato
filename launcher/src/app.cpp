@@ -1472,8 +1472,8 @@ void App::refresh_settings(int bumped)
 	const bool dlss = true;
 #endif
 #ifdef _WIN32
-	const bool fsr4 = file_exists(paths.repo + "/amd_fidelityfx_loader_vk.dll") && file_exists(paths.repo + "/amd_fidelityfx_upscaler_vk.dll") &&
-		file_exists(paths.repo + "/amd_fidelityfx_framegeneration_vk.dll");
+	// (frame generation's amd_fidelityfx_framegeneration_vk.dll is optional, as nvngx_dlssg.dll is for DLSS)
+	const bool fsr4 = file_exists(paths.repo + "/amd_fidelityfx_loader_vk.dll") && file_exists(paths.repo + "/amd_fidelityfx_upscaler_vk.dll");
 	const bool xess = file_exists(paths.repo + "/libxess.dll");
 	std::string ready_s;
 	for (const auto& h : {std::make_pair(dlss, "DLSS"), std::make_pair(fsr4, "FSR 4"), std::make_pair(xess, "XeSS")})

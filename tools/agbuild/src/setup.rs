@@ -1452,6 +1452,7 @@ pub fn main(args: &[String]) -> i32 {
     // setup --accept-licenses: the vendors' upscaler files are optional, so a failed download is a warning and the build goes on
     // (affogato-launcher --prepare knows the line by its start, launcher/src/app.cpp)
     if !cx.a.accept_licenses.is_empty() && crate::runtimes::fetch(Path::new(&repo), &cx.a.accept_licenses, &mut |l| say(l)).is_err() {
+        // (the launcher's BuildRunner::line looks for "runtimes: not downloaded" to warn at the end of Prepare: keep those words)
         say("runtimes: not downloaded (above), the build goes on; the game runs FSR 3.1 in its place. Prepare again to retry.");
     }
     if (cx.a.dump.is_some() && old_dump.is_some() && cx.dump != old_dump) || (cx.a.update.is_some() && cx.update != old_update) {
