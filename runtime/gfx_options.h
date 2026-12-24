@@ -39,8 +39,8 @@ typedef struct {
                                11 .. 15 FSR 4, 16 .. 20 XeSS, 21 .. 25 FSR 1 spatial (EASU + RCAS) in the same order; env AG_UPSCALER wins */
     float sharpness;        /* [witchtime] issue 119: sharpness = 0 .. 100 in the file, 0 .. 1 here; 0 = off. The upscaled picture is sharpened (nvn_vk_fsr.c fsr_run: any upscaler mode); env AG_SHARPNESS wins */
     int frame_gen_no_hud;   /* [witchtime] frame_generation_hud = on | off: off = the generator is not given the picture without the HUD (nvn_vk_fg.c fg_draw) */
-    int frame_gen_on, frame_gen_kind;      /* [witchtime] the file's frame_generation = off | on and frame_generator = fsr (1) | dlss (2) */
-    int frame_gen;          /* [witchtime] what runs: 0 off | 1 fsr | 2 dlss (frame_generation on: the frame_generator): a generated picture between two frames, with the player's own DLLs (nvn_vk_fg.c); env AG_FRAMEGEN = off | on | fsr | dlss | test (3) wins */
+    int frame_gen_on, frame_gen_kind;      /* [witchtime] the file's frame_generation = off | on and frame_generator = fsr (1) | dlss (2) | warp (3) */
+    int frame_gen;          /* [witchtime] what runs: 0 off | 1 fsr | 2 dlss | 3 warp (built-in Motion Warp extrapolation, all platforms) | 4 test (AG_FRAMEGEN only) (nvn_vk_fg.c); env AG_FRAMEGEN = off | on | fsr | dlss | warp | test wins */
     float hdr_peak;         /* [witchtime] hdr_peak: the scene's brightest parts in nits with HDR on (80 .. 10000); 0 = auto (nvn_vk_draw.c hdr_var) */
     int ray_tracing;        /* [affogato] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env AG_RAY_TRACING wins */
     int hud_upscale;        /* [affogato] hud_upscale = off (0, default) | 2x (2) | 4x (4); nvn_vk_hudup.c (env AG_HUD_UPSCALE wins) */

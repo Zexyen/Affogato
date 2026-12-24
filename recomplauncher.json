@@ -443,7 +443,7 @@
     },
     {
       "id": "frame_generation", "label": "Frame generation", "group": "Upscaling",
-      "help": "A generated picture between two of the game's; needs Upscaling on, and the DLSS or FSR 4 files.",
+      "help": "A generated picture for every one of the game's. Motion Warp is built in; FSR and DLSS need Upscaling on, and the FSR 4 or DLSS files.",
       "choices": [
         { "label": "Off", "set": { "frame_generation": "off" } },
         { "label": "On", "set": { "frame_generation": "on" } }
@@ -452,10 +452,11 @@
     },
     {
       "id": "frame_generator", "label": "Frame generation: type", "group": "Upscaling",
-      "help": "AMD's FSR, or NVIDIA's DLSS (RTX 40 or newer).",
+      "help": "Motion Warp (built in, any card), AMD's FSR, or NVIDIA's DLSS (RTX 40 or newer).",
       "choices": [
         { "label": "FSR", "set": { "frame_generator": "fsr" } },
-        { "label": "DLSS", "set": { "frame_generator": "dlss" } }
+        { "label": "DLSS", "set": { "frame_generator": "dlss" } },
+        { "label": "Motion Warp", "set": { "frame_generator": "warp" } }
       ],
       "defaults": { "frame_generator": "fsr" }
     },
