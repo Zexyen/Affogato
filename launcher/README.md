@@ -13,7 +13,8 @@ put in a bundle, `build/Affogato.app` (`macos/make_app.sh`).
 `src/platform.h` holds what a project made from this template sets: `APP_NAME` (the window title, the title screen, the
 shortcut), `APP_ID` (the windows' app id and the desktop entry) and `UPDATE_REPO` (`owner/name` of the GitHub repository
 whose releases the launcher updates itself from; empty, as here, it never looks). The program itself is
-`affogato-launcher` (`LAUNCHER_NAME`, and the target in `CMakeLists.txt`).
+`affogato-launcher` (`LAUNCHER_NAME`, and the target in `CMakeLists.txt`). `recomplauncher.json`, at the repository's top,
+has the name, the repository, the program and AppImage names and the game's Title IDs for RecompLauncher.
 
 ## Build
 
@@ -67,12 +68,21 @@ runtime itself.
   When the game exits through `ExitProcess`, `plat_exit_hook` starts the launcher again (`affogato-launcher --returned
   <code>`), unless the player closed the window or it was started with `--play`. If `libaffogato.so` is missing or fails to load, the launcher hides its
   window and runs `build/affogato-game` instead. On Windows the game always runs that way, as
-  `build\affogato-game.exe` with its own window. Either way the game's output goes to `build/run/affogato-game.log`. Each start of the launcher itself writes `launcher.log` there (versions,
+  `build\affogato-game.exe` with its own window. Either way the game's output goes to `build/run/affogato-game.log`, and the four runs before it stay
+  beside it as `affogato-game.1.log` to `.4.log`. Each start of the launcher itself writes `launcher.log` there (versions,
   drivers, why it stopped).
+- **Data folder.** `--data <folder>`, else `AG_DATA`, else RecompLauncher's `RECOMPLAUNCHER_DATA`: the player's settings
+  (`config/`), saves (`userdata/`), logs (`logs/`) and shader caches (`cache/`) go there, and the built game stays in
+  `build/` and `targets/`. Nothing is copied in from `config/` or `build/userdata`.
+- **Building with no window.** `affogato-launcher --prepare <agbuild setup's arguments>` is the Build screen's build for
+  RecompLauncher (`recomplauncher.json`): it prints `progress <0..1> <what>` lines, stops at SIGTERM and resumes at the
+  next run, ends with the reason and a non-zero code when a step fails, and says so when the DLSS / FSR 4 files that were
+  ticked did not download.
 - **Updates.** A release build (`AG_VERSION` `vX.Y.Z`) asks GitHub for the latest release at start (when `UPDATE_REPO` is set) and, if it is
   newer, offers "Update to vX.Y.Z" on the title menu. That downloads this platform's archive with the system's `curl`,
   checks it against the SHA-256 digest GitHub lists for it (`build/agbuild sha256`), unpacks it with `tar`,
-  moves its files over the installed ones (keeping the player's `config/`) and starts the new launcher.
+  moves its files over the installed ones (keeping the player's `config/`) and starts the new launcher. Started by
+  RecompLauncher (`RECOMPLAUNCHER=1`) it never looks: RecompLauncher installs the releases itself.
 - **Straight to the game.** `affogato-launcher --play` (on Windows `affogato-launcher.exe --play`) starts the game at once and ends
   when it does, for a Steam shortcut (Steam Deck game mode), Playnite, LaunchBox or a desktop entry.
 - **Input.** Mouse, keyboard (arrows, Enter, Escape) and controllers (d-pad or stick, A/Cross select, B/Circle back;

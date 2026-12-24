@@ -36,7 +36,7 @@ on:
   workflow_dispatch:
   # a pull request that changes what the archive is built from builds it too, as a check
   pull_request:
-    paths: ['launcher/**', 'runtime/**', 'tools/agbuild/**', 'games/**', '.gitattributes', '.github/workflows/release.yml']
+    paths: ['launcher/**', 'runtime/**', 'tools/agbuild/**', 'games/**', 'tests/build_runner_test.cpp', 'recomplauncher.json', '.gitattributes', '.github/workflows/release.yml']
 
 permissions:
   contents: write

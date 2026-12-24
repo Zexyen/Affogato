@@ -56,6 +56,21 @@ See [`AGENTS.md`](AGENTS.md) (imported by [`CLAUDE.md`](CLAUDE.md)) for the full
    - **Keyboard & Controller Remapping + Dynamic In-Game Button Prompts**: ship game-appropriate KBM/controller defaults, UI remapping backed by `config/controllers.ini`, and live in-game button prompt switching matching KBM (remapped keys), PlayStation, Xbox, and Switch.
    - **HDR Support**: wire the target game's tonemap/post-process shaders into the Vulkan HDR10/scRGB pipeline so highlights extend to `hdr_peak` while HUD/menus stay at `hdr_paper_white`.
 
+## RecompLauncher
+
+[`recomplauncher.json`](recomplauncher.json) is in every release for [RecompLauncher](https://recomplauncher.com): the
+player picks their `.nup` (no keys), their NSP/XCI file (with their `prod.keys`) or their extracted dump folder there and it
+builds the game with no window (`affogato-launcher --prepare`, with `agbuild setup`'s arguments), shows the display, graphics,
+upscaling and controller settings on the game's page, and starts the game with `affogato-launcher --play`. Here it is a
+template: put the project's name, repository and Title IDs in it (`check.ids`: the base game's and its update's), and keep
+its `settings` the same as the launcher's rows (`setting_defs` in `launcher/src/app.cpp`).
+
+Started by RecompLauncher (`RECOMPLAUNCHER=1`), the launcher does not look for updates, as RecompLauncher installs them,
+and the settings, saves, logs (the last five runs) and shader caches are kept in the game folder's `recompdata/`
+(`--data <folder>` or `AG_DATA` does the same anywhere; nothing is copied in from `config/` or `build/userdata`), while the
+built game stays in `build/` and `targets/`. Big Picture mode starts the game borderless when `graphics.ini` says windowed,
+and with Button prompts on Auto the prompts follow the controller RecompLauncher names until the game sees one.
+
 ## Still fitted to a game when starting out
 
 None of this calls into a game any more, but some hooks and defaults **must be adapted or replaced** for each new project (see [`AGENTS.md`](AGENTS.md) and [`docs/SDK_VERSIONING.md`](docs/SDK_VERSIONING.md)):
@@ -64,6 +79,7 @@ None of this calls into a game any more, but some hooks and defaults **must be a
 - **SDK Version (`docs/SDK_VERSIONING.md`)**: `sdklift_roots.txt`, `nvn_sdk.c`, `nvn_procs.rs`, and `tables.rs` default to nnSdk 13.3.2 / NVN 55.12 and must be verified against your game's `sdk.elf`.
 - **Renderer (`runtime/nvn_vk_m4.c`, `nvn_vk_draw.c`, `nvn_vk_fsr.c`)**: film grain, HDR tonemap shader hashes, ultrawide screen-filter handling, FSR passes and resolution scale must be taught the new game's shaders and render-target sizes (`game_fsr_*` in `game_shim_eh.c`).
 - **`graphics.ini` & `controllers.ini` game hooks**: `frame_rate` (arbitrary FPS), `cutscene_fps`, `model_lod`, `film_grain`, `aspect_ratio`, `hud_area`, KBM default bindings, and in-game KBM/PlayStation/Xbox button prompts all need game-specific hooks and defaults.
+- **RecompLauncher manifest (`recomplauncher.json`)**: the name, repository, Title IDs and program names in it are placeholders; add a row for each setting the game's hooks make work.
 - **Names**: `agbuild`, `affogato-game`, `affogato-launcher`, `libaffogato.so`, `libag_glslang.so`, `ag_host_main`, `affogato.window`, and the `AG_*` variables should be renamed to the target project.
 
 ## Licence and credits
