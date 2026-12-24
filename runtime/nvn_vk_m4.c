@@ -1344,13 +1344,32 @@ whole:;
  * Read at start by the workers. A predicted pipeline is written here only when a draw uses it. */
 typedef struct { uint32_t magic, compute; uint64_t vs_h, fs_h; PKey k; } PipeRec;
 #define PIPEREC_MAGIC (0x31455049u + MX_VK_VERSION)
+typedef struct { uint32_t magic, patch; uint64_t vs_h, fs_h, tcs_h, tes_h; PKey k; } ExtPipeRec;      /* extpipes.bin: the same for tessellated pipelines */
+#define EXTPIPEREC_MAGIC (0x31505845u + MX_VK_VERSION)
+static FILE *g_piperec_fp, *g_extpiperec_fp;
+static int g_piperec_dirty;
 static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
     PipeRec r;
     memset(&r, 0, sizeof r);
     r.magic = PIPEREC_MAGIC; r.compute = (uint32_t)compute; r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
     if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
-    FILE *fp = fopen(vkc_file("pipes.bin"), "ab");
-    if (fp) { fwrite(&r, 1, sizeof r, fp); fclose(fp); }
+    if (!g_piperec_fp) g_piperec_fp = fopen(vkc_file("pipes.bin"), "ab");      /* kept open: this runs inside a draw, and an open + close per record held the render thread for 0.3 to 2.4 s on a PC where closing a written file is slow */
+    if (g_piperec_fp) { fwrite(&r, 1, sizeof r, g_piperec_fp); g_piperec_dirty = 1; }
+}
+static void extpiperec_append(const PKey *k, VStage *vs, VStage *fs, VStage *tcs, VStage *tes, uint32_t patch) {
+    ExtPipeRec r;
+    memset(&r, 0, sizeof r);
+    r.magic = EXTPIPEREC_MAGIC; r.patch = patch;
+    r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0; r.tcs_h = tcs->h; r.tes_h = tes->h;
+    r.k = *k; r.k.vs = r.k.fs = 0;
+    if (!g_extpiperec_fp) g_extpiperec_fp = fopen(vkc_file("extpipes.bin"), "ab");
+    if (g_extpiperec_fp) { fwrite(&r, 1, sizeof r, g_extpiperec_fp); g_piperec_dirty = 1; }
+}
+static void piperec_flush(void) {                  /* once a frame after the present, not inside a draw */
+    if (!g_piperec_dirty) return;
+    g_piperec_dirty = 0;
+    if (g_piperec_fp) fflush(g_piperec_fp);
+    if (g_extpiperec_fp) fflush(g_extpiperec_fp);
 }
 
 /* ---- prediction: pass signatures seen so far, and the stage pairs the game handed over */
@@ -1588,20 +1607,34 @@ static void warm_start(void) {                     /* after prep_start */
     g_warm_thread = CreateThread(NULL, 8 << 20, warm_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);      /* [issue 368] 8 MB, as pw_main's */
 }
 /* Render thread, at a draw: the pipeline of the key; made here, or waited for, when it is not ready (the frame is late). */
-/* [witchtime] Tessellated pipelines (B3: 29 control / evaluation pairs): made whole (no libraries) on the render thread at their
- * first draw and kept here, keyed by the draw's key, the two stages and the patch size; not in g_pipes, pipes.bin or the workers'
- * queues. shortcut: made at the draw (a hitch the first time; the driver's pipeline cache keeps it for the next run); upgrade to
- * the workers and pipes.bin if a game tessellates much more. */
+/* [witchtime] Tessellated pipelines: made whole (no libraries) and kept here, keyed by the draw's key, the two stages and the patch
+ * size; not in g_pipes or pipes.bin. The workers make those of earlier runs at start (extpipes.bin) and the ones the look-ahead
+ * finds with their stages ready; the others are made at their first draw. */
 static Pipe *g_tpipes[64];
-static Pipe *tess_pipe_get(const PKey *k, VStage *vs, VStage *tcs, VStage *tes, VStage *fs, uint32_t patch) {
-    uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ULL, k, sizeof *k), &tcs->id, sizeof tcs->id), &tes->id, sizeof tes->id) ^ patch;
+static uint64_t tess_pipe_hash(const PKey *k, const VStage *tcs, const VStage *tes, uint32_t patch) { return fnv(fnv(fnv(0xcbf29ce484222325ULL, k, sizeof *k), &tcs->id, sizeof tcs->id), &tes->id, sizeof tes->id) ^ patch; }
+static Pipe *tess_pipe_find(const PKey *k, uint64_t h, VStage *vs, VStage *tcs, VStage *tes, VStage *fs, uint32_t patch) {      /* g_sh_lock held */
     for (Pipe *p = g_tpipes[h & 63]; p; p = p->next) if (p->tcs == tcs && p->tes == tes && p->patch == patch && p->fs == fs && p->vs == vs && !memcmp(&p->k, k, sizeof *k)) return p;
+    return NULL;
+}
+static Pipe *tess_pipe_new(const PKey *k, uint64_t h, VStage *vs, VStage *tcs, VStage *tes, VStage *fs, uint32_t patch, int state) {      /* g_sh_lock held */
     Pipe *p = calloc(1, sizeof *p);
-    p->k = *k; p->vs = vs; p->fs = fs; p->tcs = tcs; p->tes = tes; p->patch = patch; p->state = 1;
-    LONG64 t0 = tk();
-    pipe_build(p);
-    hold_note(H_PIPE_DRAW, tk() - t0);
+    p->k = *k; p->vs = vs; p->fs = fs; p->tcs = tcs; p->tes = tes; p->patch = patch; p->state = state;
     p->next = g_tpipes[h & 63]; g_tpipes[h & 63] = p;
+    return p;
+}
+static Pipe *tess_pipe_get(const PKey *k, VStage *vs, VStage *tcs, VStage *tes, VStage *fs, uint32_t patch) {
+    uint64_t h = tess_pipe_hash(k, tcs, tes, patch);
+    int mine = 0, waited = 0;
+    LONG64 t0 = tk();
+    EnterCriticalSection(&g_sh_lock);
+    Pipe *p = tess_pipe_find(k, h, vs, tcs, tes, fs, patch);
+    if (!p) { p = tess_pipe_new(k, h, vs, tcs, tes, fs, patch, 1); mine = 1; }
+    else if (p->state == 0) { p->state = 1; mine = 1; }
+    else if (p->state == 1) { waited = 1; g_render_tid = GetCurrentThreadId(); workers_boost(); while (p->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); }
+    LeaveCriticalSection(&g_sh_lock);
+    if (mine) { g_render_tid = GetCurrentThreadId(); pipe_build(p); }
+    if (mine || waited) { LONG64 dt = tk() - t0; hold_note(mine ? H_PIPE_DRAW : H_PIPE_WAIT, dt); g_tm[5] += dt; }
+    if (!p->recorded && tcs->h && tes->h) { extpiperec_append(k, vs, fs, tcs, tes, patch); p->recorded = 1; }
     return p;
 }
 static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
@@ -1636,7 +1669,7 @@ static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
     }
     if (!p) { p = pipe_new(k, vs, fs, h, 1); mine = 1; }
     else if (p->state == 0) { p->state = 1; mine = 1; was_queued = 1; }          /* queued, no worker has begun: made here rather than waited for behind the queue */
-    else if (p->state == 1) { waited = 1; t0 = tk(); while (p->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); }
+    else if (p->state == 1) { waited = 1; t0 = tk(); g_render_tid = GetCurrentThreadId(); workers_boost(); while (p->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); }
     if (!p->used) {
         int idx, i = sig_note(k, &idx);
         PairRec *pr0 = pair_get(vs, fs);
@@ -1799,10 +1832,11 @@ static void workers_boost(void) {
     for (int i = 0; i < g_pw_nthread; i++) if (g_pw_thread[i]) SetThreadPriority(g_pw_thread[i], THREAD_PRIORITY_NORMAL);
     g_boosts++;
 }
-static int g_pw_nthread, g_pw_n, g_pw_waited;
+static int g_pw_nthread, g_pw_n, g_pw_extn, g_pw_waited;
 typedef struct { uint32_t magic, compute; uint64_t vs_h, fs_h; PKey k; } PipeRecIn;
 static PipeRec *g_pw_rec;
-static volatile LONG g_pw_next, g_pw_left;
+static ExtPipeRec *g_pw_extrec;
+static volatile LONG g_pw_next, g_pw_extnext, g_pw_left;
 static LONG64 g_pw_t0, g_pw_t1;
 static char g_pcache_path[300];
 static void vh_unlink(VStage *v) {                 /* g_sh_lock held */
@@ -2250,6 +2284,20 @@ static DWORD WINAPI pw_main(void *arg) {
         if (r->compute) { vs->cp_recorded = 1; if (compute_pipe_ensure(vs) == 1 && vs->cp) InterlockedIncrement64(&g_pw_pipes); continue; }
         if (p) { pipe_build(p); InterlockedIncrement64(&g_pw_pipes); }
     }
+    for (;;) {                                     /* 1b. tessellated pipelines of earlier runs (extpipes.bin) */
+        LONG i = InterlockedIncrement(&g_pw_extnext) - 1;
+        if (i >= g_pw_extn) break;
+        ExtPipeRec *r = &g_pw_extrec[i];
+        VStage *vs = pw_stage(0, r->vs_h), *fs = r->fs_h ? pw_stage(1, r->fs_h) : NULL, *tcs = pw_stage(3, r->tcs_h), *tes = pw_stage(4, r->tes_h);
+        if (!vs || (r->fs_h && !fs) || !tcs || !tes) { InterlockedIncrement64(&g_pw_failed); continue; }
+        Pipe *p = NULL;
+        EnterCriticalSection(&g_sh_lock);
+        r->k.vs = vs->id; r->k.fs = fs ? fs->id : 0;
+        uint64_t h = tess_pipe_hash(&r->k, tcs, tes, r->patch);
+        if (!tess_pipe_find(&r->k, h, vs, tcs, tes, fs, r->patch)) { p = tess_pipe_new(&r->k, h, vs, tcs, tes, fs, r->patch, 1); p->recorded = 1; }
+        LeaveCriticalSection(&g_sh_lock);
+        if (p) { pipe_build(p); InterlockedIncrement64(&g_pw_pipes); }
+    }
     InterlockedExchange64(&g_pw_t1, tk());
     if (InterlockedDecrement(&g_pw_left) == 0) SetEvent(g_pw_gate);
     int prio = THREAD_PRIORITY_NORMAL;
@@ -2389,6 +2437,7 @@ void nvn_vk_program_set(void *prog) {
     LeaveCriticalSection(&g_sh_lock);
 }
 static int piperec_cmp(const void *a, const void *b) { return memcmp(a, b, sizeof(PipeRec)); }
+static int extpiperec_cmp(const void *a, const void *b) { return memcmp(a, b, sizeof(ExtPipeRec)); }
 /* Every translator version used to pile its libraries into one pipelines_<gpu>_<driver>.bin, read in full at every start
  * (219 MB here: 792 ms before the device is ready) and written in full at exit. This GPU's files of other versions or
  * drivers are deleted; an unversioned file of this driver is renamed instead, once, so a player whose marker says
@@ -2477,6 +2526,19 @@ static void prewarm_start(void) {
                                             && (g_pw_rec[i].compute || (D.has_vids ? !pkey_vlay(&g_pw_rec[i].k) : vlay_of(pkey_vlay(&g_pw_rec[i].k)) != NULL))) g_pw_rec[kept++] = g_pw_rec[i];
         g_pw_n = kept;
     } else printf(ahead ? "nvn_vk: no ../cache/vk/pipes.bin: a first run on this PC; stages and pipelines are made when the game hands its programs over\n" : "nvn_vk: AG_VK_PREWARM=0: the pipeline list of earlier runs is not read\n");
+    FILE *efp = ahead ? fopen(vkc_file("extpipes.bin"), "rb") : NULL;
+    if (efp) {
+        fseek(efp, 0, SEEK_END); long n = ftell(efp); fseek(efp, 0, SEEK_SET);
+        g_pw_extrec = malloc((size_t)n + 1);
+        g_pw_extn = (int)(fread(g_pw_extrec, sizeof(ExtPipeRec), (size_t)n / sizeof(ExtPipeRec), efp));
+        fclose(efp);
+        int kept = 0;
+        qsort(g_pw_extrec, (size_t)g_pw_extn, sizeof(ExtPipeRec), extpiperec_cmp);
+        for (int i = 0; i < g_pw_extn; i++) if (g_pw_extrec[i].magic == EXTPIPEREC_MAGIC
+                                                && (!kept || memcmp(&g_pw_extrec[kept - 1], &g_pw_extrec[i], sizeof(ExtPipeRec)))
+                                                && (D.has_vids ? !pkey_vlay(&g_pw_extrec[i].k) : vlay_of(pkey_vlay(&g_pw_extrec[i].k)) != NULL)) g_pw_extrec[kept++] = g_pw_extrec[i];
+        g_pw_extn = kept;
+    }
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     g_pw_nthread = (int)si.dwNumberOfProcessors - 2;
@@ -2502,7 +2564,7 @@ static void prewarm_start(void) {
  * follows then finds them made, waits for the one being made, or makes a queued one itself: the work of a frame that needs
  * many new pipelines at once (the first frame of a fight) is spread over all cores instead of done one by one at the draws.
  * Not followed: integer texture formats (taken as bound now) and, without extended dynamic state 3, anything. */
-typedef struct { Prog *prog[2]; int ncol, nattr, sig_ok, attr_new; TargetRef col[8], depth; uint32_t vattr[32], ints, sints, sig_tag; uint8_t logic; PKey sig; uint32_t vstream[64], vbuf_on; } Scan;      /* vstream, vbuf_on (finding 116): {stride, divisor} per stream, streams with a buffer */
+typedef struct { Prog *prog[5]; uint32_t patch; int ncol, nattr, sig_ok, attr_new; TargetRef col[8], depth; uint32_t vattr[32], ints, sints, sig_tag; uint8_t logic; PKey sig; uint32_t vstream[64], vbuf_on; } Scan;      /* vstream, vbuf_on (finding 116): {stride, divisor} per stream, streams with a buffer */
 static uint64_t g_scan_seen[8192];
 static void scan_sig(Scan *s) {
     memset(&s->sig, 0, sizeof s->sig);
@@ -2510,16 +2572,34 @@ static void scan_sig(Scan *s) {
     s->sig_tag = (uint32_t)fnv(0xcbf29ce484222325ULL, &s->sig, sizeof s->sig);
 }
 static void scan_begin(Scan *s) {
-    s->prog[0] = R.prog[0]; s->prog[1] = R.prog[1]; s->ncol = R.ncol; memcpy(s->col, R.col, sizeof s->col); s->depth = R.depth;
+    for (int i = 0; i < 5; i++) s->prog[i] = R.prog[i];
+    s->patch = R.patch; s->ncol = R.ncol; memcpy(s->col, R.col, sizeof s->col); s->depth = R.depth;
     s->nattr = R.nattr; memcpy(s->vattr, R.vattr, sizeof s->vattr); s->attr_new = 1; s->logic = R.logic;
     memcpy(s->vstream, R.vstream, sizeof s->vstream); s->vbuf_on = 0;
     for (int i = 0; i < 32; i++) if (R.vbuf[i].addr && R.vbuf[i].size) s->vbuf_on |= 1u << i;
     scan_sig(s);
 }
+static VStage *scan_find_stage(Prog *p, int st, const uint32_t *key, uint32_t fo) {
+    VStage *cur = p->st[st].vk;
+    if (cur && cur->state == 2 && cur->fo == fo && key_fits(st, key, cur->key, cur->dep, cur->tex_units)) return cur;
+    SSrc src;
+    if (!ssrc_of(&src, p, st)) return NULL;
+    uint64_t hb = ssrc_hb(&src);
+    VStage *busy = NULL, *v;
+    EnterCriticalSection(&g_sh_lock);
+    v = vstage_find(hb, st, src.code_len, key, fo, &busy);
+    LeaveCriticalSection(&g_sh_lock);
+    return v && v->state == 2 ? v : NULL;
+}
 static void scan_draw(Scan *s, unsigned prim) {
     static const uint8_t tclass[7] = {0, 1, 1, 1, 2, 2, 2};
-    Prog *p0 = s->prog[0], *p1 = s->prog[1];
-    if (!p0 || prim > 6 || !s->sig_ok || !p0->st[0].code || (p1 && !p1->st[1].code) || p0->dead || (p1 && p1->dead)) return;
+    Prog *p0 = s->prog[0], *p1 = s->prog[1], *p3 = s->prog[3], *p4 = s->prog[4];
+    int tess = p3 || p4;
+    if (!tess && prim == 14 && s->patch == 3) prim = 4;      /* as draw_prepare */
+    if (tess && prim == 4 && s->patch == 3) prim = 14;
+    if (!p0 || !s->sig_ok || !p0->st[0].code || (p1 && !p1->st[1].code) || p0->dead || (p1 && p1->dead)) return;
+    if (s->prog[2]) return;                        /* a geometry stage: the draw is left out (draw_prepare) */
+    if (tess ? prim != 14 || !p3 || !p4 || p3->dead || p4->dead || !p3->st[3].code || !p4->st[4].code || !s->patch || s->patch > V.props.limits.maxTessellationPatchSize : prim > 6) return;
     if (s->attr_new) {                             /* which attributes are integers (as draw_prepare) */
         s->ints = s->sints = 0; s->attr_new = 0;
         for (int i = 0; i < 16 && i < s->nattr; i++) {
@@ -2529,12 +2609,14 @@ static void scan_draw(Scan *s, unsigned prim) {
             if (nf == 0x6A) { s->ints |= 1u << i; s->sints |= 1u << i; }
         }
     }
+    uint8_t tc = tess ? 3 : tclass[prim];
     uint64_t tag = 0xcbf29ce484222325ULL;
 #define SCK(v) (tag = (tag ^ (uint64_t)(v)) * 0x9E3779B97F4A7C15ull, tag ^= tag >> 29)
     SCK((uint64_t)(uintptr_t)p0->st[0].code ^ ((uint64_t)p0->serial << 44));
     SCK(p1 ? (uint64_t)(uintptr_t)p1->st[1].code ^ ((uint64_t)p1->serial << 44) : 0);
+    if (tess) { SCK((uint64_t)(uintptr_t)p3->st[3].code ^ ((uint64_t)p3->serial << 44) ^ 0x3000000000000000ull); SCK((uint64_t)(uintptr_t)p4->st[4].code ^ ((uint64_t)p4->serial << 44) ^ s->patch); }
     SCK(s->sig_tag);
-    SCK(tclass[prim] | (uint64_t)s->logic << 8 | (uint64_t)(p1 ? p1->sample_shading & 1 : 0) << 16);
+    SCK(tc | (uint64_t)s->logic << 8 | (uint64_t)(p1 ? p1->sample_shading & 1 : 0) << 16);
     SCK((uint64_t)s->ints << 32 | s->sints);
     SCK((uint64_t)R.tex_int[0] << 32 | R.tex_int[1]);
 #undef SCK
@@ -2556,6 +2638,35 @@ static void scan_draw(Scan *s, unsigned prim) {
     uint32_t key0[4] = {s->ints, s->sints, R.tex_int[0], R.tex_sint[0]}, key1[4] = {0, 0, R.tex_int[1], R.tex_sint[1]};
     VStage *vs = p0->st[0].vk, *fs = p1 ? p1->st[1].vk : NULL;
     int fs_made = !p1 || (fs && fs->state == 2 && fs->fo == 0 && key_fits(1, key1, fs->key, fs->dep, fs->tex_units));
+    if (tess) {                                    /* the pipeline only, and only when its stages are there: a missing one is made at the draw */
+        static const uint32_t zero[4];
+        uint32_t need;
+        if (!fs_made) { fs = scan_find_stage(p1, 1, key1, 0); if (!fs) return; }
+        if (fs && !fs->ok) return;
+        VStage *tes = scan_find_stage(p4, 4, zero, 0);
+        if (tes && tes->ok && fs && (need = fs->in_attr & ~(tes->out_attr & ~tes->fo)) != 0) tes = scan_find_stage(p4, 4, zero, need);
+        if (!tes || !tes->ok) return;
+        VStage *tcs = scan_find_stage(p3, 3, zero, 0);
+        if (tcs && tcs->ok && (need = tes->in_attr & ~(tcs->out_attr & ~tcs->fo)) != 0) tcs = scan_find_stage(p3, 3, zero, need);
+        if (!tcs || !tcs->ok) return;
+        vs = scan_find_stage(p0, 0, key0, 0);
+        if (vs && vs->ok && (need = tcs->in_attr & ~(vs->out_attr & ~vs->fo)) != 0) vs = scan_find_stage(p0, 0, key0, need);
+        if (!vs || !vs->ok) return;
+        PKey k = s->sig;
+        k.vs = vs->id; k.fs = fs ? fs->id : 0; k.topo_class = tc; k.logic = s->logic; k.sshade = p1 ? (uint8_t)p1->sample_shading : 0;
+        if (vl) pkey_vlay_set(&k, vl);
+        uint64_t h = tess_pipe_hash(&k, tcs, tes, s->patch);
+        EnterCriticalSection(&g_sh_lock);
+        Pipe *p = tess_pipe_find(&k, h, vs, tcs, tes, fs, s->patch);
+        if (!p) {
+            Job *j = calloc(1, sizeof *j);
+            j->kind = 1; j->pipe = tess_pipe_new(&k, h, vs, tcs, tes, fs, s->patch, 0);
+            job_push_front(j);
+            g_scan_pipes++;
+        }
+        LeaveCriticalSection(&g_sh_lock);
+        return;
+    }
     int vs_made = fs_made && vs && vs->state == 2 && key_fits(0, key0, vs->key, vs->dep, vs->tex_units) && vs->fo == (fs && fs->ok ? fs->in_attr & ~(vs->out_attr & ~vs->fo) : 0);
     PKey k = s->sig;
     k.topo_class = tclass[prim]; k.logic = s->logic; k.sshade = p1 ? (uint8_t)p1->sample_shading : 0;
@@ -2597,7 +2708,8 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
         const uint64_t *a = m->a;
         if (m->size < sizeof(Cmd)) break;
         switch (m->op) {
-        case OP_PROGRAM: for (int st = 0; st < 2; st++) if (a[1] & (1u << st)) { Prog *p = P(a[0]); s->prog[st] = p && !p->dead && p->st[st].state ? p : NULL; } break;
+        case OP_PROGRAM: for (int st = 0; st < 5; st++) if (a[1] & (1u << st)) { Prog *p = P(a[0]); s->prog[st] = p && !p->dead && p->st[st].state ? p : NULL; } break;
+        case OP_PATCHSIZE: s->patch = (uint32_t)a[0]; break;
         case OP_TARGETS: {
             const TargetRef *col = (const TargetRef *)BLOB(m), *dep = col + 8;
             int n = (int)a[0] < 8 ? (int)a[0] : 8;
@@ -2625,9 +2737,10 @@ static void prewarm_wait(void) {                   /* render thread, before its 
     LONG64 t0 = tk();
     WaitForSingleObject(g_pw_gate, INFINITE);
     printf("nvn_vk: pipelines made ahead: %lld of %d listed (%lld stages from their records, %lld entries without their stage files) in %.0f ms on %d threads; the first batch waited %.0f ms for them\n",
-           (long long)g_pw_pipes, g_pw_n, (long long)g_pw_stages, (long long)g_pw_failed, (double)(g_pw_t1 - g_pw_t0) * 1000.0 / (double)fq.QuadPart, g_pw_nthread, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+           (long long)g_pw_pipes, g_pw_n + g_pw_extn, (long long)g_pw_stages, (long long)g_pw_failed, (double)(g_pw_t1 - g_pw_t0) * 1000.0 / (double)fq.QuadPart, g_pw_nthread, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
     fflush(stdout);
     free(g_pw_rec); g_pw_rec = NULL;
+    free(g_pw_extrec); g_pw_extrec = NULL;
 }
 #define printf rpt_printf                  /* [Recomps#1] to the #undef after m4_report: its lines in one write (hostrt.c rpt_begin) */
 static void m4_report(void) {
@@ -2697,6 +2810,9 @@ static void m4_stop(void) {
         EnterCriticalSection(&g_rs_lock); WakeAllConditionVariable(&g_rs_cv); LeaveCriticalSection(&g_rs_lock);
         WaitForSingleObject(g_rs_thread, 30000); CloseHandle(g_rs_thread); g_rs_thread = NULL;
     }
+    if (g_piperec_fp) { fflush(g_piperec_fp); fclose(g_piperec_fp); g_piperec_fp = NULL; }
+    if (g_extpiperec_fp) { fflush(g_extpiperec_fp); fclose(g_extpiperec_fp); g_extpiperec_fp = NULL; }
+    g_piperec_dirty = 0;
     m4_report();
 }
 /* ---- Session 12: WHERE the driver's pipeline cache is written. The owner's freeze (2026-10-12): the preparation thread, at

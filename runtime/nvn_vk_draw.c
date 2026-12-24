@@ -2085,7 +2085,7 @@ static void tex_ahead(LONG64 frame) {
     if (head == done_head) return;
     int fr = fight_recent();
     LONG64 t0 = tk(), budget = fq * (fr ? 1 : 4) / 1000;
-    int pending = 0, taken = 0;
+    int pending = 0, taken = 0, big_taken = 0;
     g_ta_inside = 1;
     for (Tex *t = head; t && t != done_head; t = t->all_next) {
         Fmt f;
@@ -2101,21 +2101,28 @@ static void tex_ahead(LONG64 frame) {
             int r = nvn_front_tex_prep(t, &prep);
             if (!r) { pending++; continue; }
         }
-        if (taken && tk() - t0 > budget) { pending++; continue; }
+        if ((taken && tk() - t0 > budget) || big_taken) { pending++; continue; }
+        int big = 0;
         if (fr) {
-            /* in and around a fight (a frame of the last 600 had fighters) only what is certainly cheap: at most 512 KB, no
-             * decoding on the CPU, no wrap of the stream ring (a wrap waits for the GPU). Measured without this rule (runs s8b
-             * frame 3549, s8d 4297, s8f 3840: the result screen's textures arriving while the fight ends, in frames without
-             * a dispatch): 15-22 ms after one present and a frame of 34-35 ms. The others wait for a frame far from a fight,
-             * or are made at their use as before. */
+            /* in and around a fight (a frame of the last 600 had fighters) never decode ASTC on the render thread and never
+             * wrap the stream ring (a wrap waits for the GPU). Non-ASTC textures over 512 KB are still uploaded ahead at
+             * most once per frame (only when nothing else was uploaded this frame) so games with a compute dispatch every
+             * frame (g_in_fight is true on nearly all of their frames) do not starve them until a burst of draws hits them all
+             * at once. */
             if (probe.decode && !prep) { pending++; continue; }
             uint64_t ring_end = g_ring_fence ? (uint64_t)(g_ring_seg + 1) * (R.ring_size / RING_NSEG) : R.ring_size;
-            if ((!prep && t->data_size > (512u << 10)) || R.ring_pos + 2 * (uint64_t)(prep ? prep : t->data_size) + (1u << 20) > ring_end) { pending++; continue; }
+            uint64_t need = (uint64_t)(prep ? prep : t->data_size);
+            if (R.ring_pos + need + (1u << 20) > ring_end) { pending++; continue; }
+            if (!prep && t->data_size > (512u << 10)) {
+                if (taken) { pending++; continue; }
+                big = 1;
+            }
         }
         LONG64 b0 = R.upload_bytes;
         vt_get(t);
         nvn_front_tex_prep_drop(t);
         t->ahead_seen = -1; taken++;
+        if (big) big_taken = 1;
         g_ta_n++; g_ta_bytes += R.upload_bytes - b0;
     }
     g_ta_inside = 0;
@@ -7997,6 +8004,7 @@ swap: ;
         if (holdlog_on() && g_up_fr_tk * 1000 > 3 * fq.QuadPart) { static int nl; if (nl++ < 300) printf("nvn_vk_upl: frame %lld (%s): %d textures made or read at their use, %.1f MB, %.1f ms\n", (long long)frame, g_in_fight ? "fight" : "no fight", g_up_fr_n, (double)g_up_fr_bytes / 1048576.0, (double)g_up_fr_tk * 1000.0 / (double)fq.QuadPart); }
         g_up_fr_tk = g_up_fr_bytes = 0; g_up_fr_n = 0;
         tex_ahead(frame);
+        piperec_flush();
     }
     rpt_begin();                                 /* [Recomps#1] to rpt_end below: the reports of this frame in one write */
 #define printf rpt_printf

@@ -2444,7 +2444,7 @@ static Cmd *rec(Ctx *c, uint32_t op, size_t blob) {
         [OP_BLEND]=3, [OP_COLOR]=3, [OP_CHANMASK]=3, [OP_MULTISAMPLE]=3, [OP_POLYGON]=3, [OP_DEPTHSTENCIL]=3
     };
     static const uint8_t scan_op[OP_COUNT] = {         /* the cases of scan_list, including nested command lists */
-        [OP_PROGRAM]=1, [OP_TARGETS]=1, [OP_VATTR]=1, [OP_VBUF]=1, [OP_VSTREAM]=1, [OP_COLOR]=1, [OP_DRAW_ARRAYS]=1, [OP_DRAW_ELEMENTS]=1, [OP_CALL]=1
+        [OP_PROGRAM]=1, [OP_TARGETS]=1, [OP_VATTR]=1, [OP_VBUF]=1, [OP_VSTREAM]=1, [OP_COLOR]=1, [OP_PATCHSIZE]=1, [OP_DRAW_ARRAYS]=1, [OP_DRAW_ELEMENTS]=1, [OP_CALL]=1
     };
     CmdBuf *cb = cb_get(A0);
     unsigned na = nargs[op] ? nargs[op] : 7;
@@ -6129,7 +6129,7 @@ static const TexPackEntry *pack_find(const Tex *t, const uint8_t *src) {
 typedef struct TexPrep { struct TexPrep *next; Tex *t; const uint8_t *src; size_t size, bytes; uint8_t *snap, *out; volatile LONG owner; int ok, kind; } TexPrep;
 static TexPrep *g_tp_head, *g_tp_tail;
 static CRITICAL_SECTION g_tp_lock;
-static HANDLE g_tp_go;
+static CONDITION_VARIABLE g_tp_cv;
 static int g_tp_n = -1;
 static volatile LONG64 g_tp_held;                  /* bytes in finished jobs: a texture made at its use later than this is decoded there */
 static volatile LONG64 g_pack_miss_rgba;           /* #215: cumulative RGBA8 bytes kept lossless for pack-miss (mod) ASTC textures */
@@ -6199,16 +6199,13 @@ static void tp_decode(TexPrep *j) {
 static DWORD WINAPI tp_worker(LPVOID a) {
     (void)a;
     for (;;) {
-        WaitForSingleObject(g_tp_go, INFINITE);
-        for (;;) {
-            EnterCriticalSection(&g_tp_lock);
-            TexPrep *j = g_tp_head;
-            if (j && !(g_tp_head = j->next)) g_tp_tail = NULL;
-            LeaveCriticalSection(&g_tp_lock);
-            if (!j) break;
-            if (!j->owner) { LONG64 t0 = pf_now(); tp_decode(j); InterlockedAdd64(&g_pack_ns, pf_now() - t0); }
-            if (InterlockedExchange(&j->owner, 1)) tp_free(j);
-        }
+        EnterCriticalSection(&g_tp_lock);
+        while (!g_tp_head) SleepConditionVariableCS(&g_tp_cv, &g_tp_lock, INFINITE);
+        TexPrep *j = g_tp_head;
+        if (!(g_tp_head = j->next)) g_tp_tail = NULL;
+        LeaveCriticalSection(&g_tp_lock);
+        if (!j->owner) { LONG64 t0 = pf_now(); tp_decode(j); InterlockedAdd64(&g_pack_ns, pf_now() - t0); }
+        if (InterlockedExchange(&j->owner, 1)) tp_free(j);
     }
     return 0;
 }
@@ -6226,7 +6223,7 @@ int nvn_front_tex_prep(Tex *t, size_t *bytes) {
         int half = (int)si.dwNumberOfProcessors / 2;
         g_tp_n = e ? atoi(e) : half < 3 ? 3 : half > 8 ? 8 : half;
         if (getenv("AG_ASTC_DUMP") || getenv("AG_ASTC_LOG") || getenv("AG_TEX_RAWDUMP") || g_tp_n < 0) g_tp_n = 0;
-        if (g_tp_n) { InitializeCriticalSection(&g_tp_lock); g_tp_go = CreateEventA(NULL, FALSE, FALSE, NULL); }
+        if (g_tp_n) { InitializeCriticalSection(&g_tp_lock); InitializeConditionVariable(&g_tp_cv); }
         for (int k = 0; k < g_tp_n; k++) { HANDLE h = CreateThread(NULL, 0, tp_worker, NULL, 0, NULL); SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(h); }
     }
     const uint8_t *src = t->b.packaged ? P(t->b.packaged) : t->mem;
@@ -6240,8 +6237,7 @@ int nvn_front_tex_prep(Tex *t, size_t *bytes) {
     if (g_tp_tail) g_tp_tail->next = j; else g_tp_head = j;
     g_tp_tail = j;
     LeaveCriticalSection(&g_tp_lock);
-    SetEvent(g_tp_go);
-    for (int k = 1; k < g_tp_n && g_tp_head; k++) SetEvent(g_tp_go);
+    WakeConditionVariable(&g_tp_cv);
     return 0;
 }
 /* A new ASTC image while the BC7 pack is on: 3 = BC7 from the pack; 1 = lossless RGBA8 (a pack miss, e.g. a mod texture,
@@ -6458,21 +6454,24 @@ void nvn_front_ccmp_landed(void) {
 }
 long long nvn_front_frame_end(long long draws, long long skipped, long long clears) {
     LONG64 frame = g_st.frames + 1;
+    int printed = 0;
     pf_frame_mark(frame);
     g_joblog_cur = frame;
     g_st.frames = frame;
-    if (frame <= 3 || frame % 600 == 0 || draws != 0 && g_logn < 40 && (g_logn++, 1))
+    if (frame <= 3 || frame % 600 == 0 || draws != 0 && g_logn < 40 && (g_logn++, 1)) {
         printf("nvn_vk: frame %lld: %lld draws (%lld skipped), %lld clears | totals: %lld lists, %lld textures, %lld uploads (%lld MB)\n", (long long)frame, draws, skipped, clears,
                (long long)g_st.lists, (long long)g_st.tex_created, (long long)g_st.tex_uploads, (long long)(g_st.tex_bytes >> 20));
+        printed = 1;
+    }
     {   static ULONGLONG t0;
         static LONG64 d0;
         if (frame % 300 == 0) {
             ULONGLONG now = GetTickCount64();
-            if (t0 && now > t0) printf("nvn_vk: frames %lld..%lld: %.1f fps, %lld draws per frame\n", (long long)frame - 300, (long long)frame, 300000.0 / (double)(now - t0), (long long)(g_st.draws - d0) / 300);
+            if (t0 && now > t0) { printf("nvn_vk: frames %lld..%lld: %.1f fps, %lld draws per frame\n", (long long)frame - 300, (long long)frame, 300000.0 / (double)(now - t0), (long long)(g_st.draws - d0) / 300); printed = 1; }
             t0 = now; d0 = g_st.draws;
         }
     }
-    fflush(stdout);
+    if (printed) fflush(stdout);
     g_prev_frame_draws = draws;
     input_frame_draws((int)draws);
     list_collect();
