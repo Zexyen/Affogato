@@ -77,6 +77,10 @@ typedef struct { char path[300]; uint8_t *px; int w, h, bgr; } BmpJob; static LO
 static int g_sc_src, g_present_pic;
 static LONG64 g_wd_beat, g_vk_frames; static LONG64 tk(void) { return 0; }
 static void pcm_upload(int wait); static void pcm_vk_draw(VkImage tgt); static void pcm_vk_free(void);
+typedef struct VTex { VkImage img; } VTex;       /* from Moon River #152: a 16-bit picture (g_hdr) is never the target here */
+static struct { VkImage img; VkFormat fmt; } g_hdr;
+static VTex *tmp_color_image(VkFormat f, int bpb, int w, int h) { (void)f; (void)bpb; (void)w; (void)h; return NULL; }
+static void vt_layout(VTex *vt, VkImageLayout to) { (void)vt; (void)to; }
 #include "../../runtime/nvn_vk_pcmenu.c"
 void t_setup(int which, int anim);
 void t_perf_tick(int fps, double ms);

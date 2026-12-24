@@ -1391,7 +1391,7 @@ static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
     memset(&r, 0, sizeof r);
     r.magic = piperec_magic((uint32_t)compute); r.compute = (uint32_t)compute; r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
     if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
-    if (!g_piperec_fp) g_piperec_fp = fopen(vkc_file("pipes.bin"), "ab");      /* kept open: this runs inside a draw, and an open + close per record held the render thread for 0.3 to 2.4 s on a PC where closing a written file is slow */
+    if (!g_piperec_fp) g_piperec_fp = fopen(vkc_file(rt16_on() ? "pipes16.bin" : "pipes.bin"), "ab");      /* ([witchtime] from Moon River #152: the 16-bit targets' keys of their own, color_depth = 16) kept open: this runs inside a draw, and an open + close per record held the render thread for 0.3 to 2.4 s on a PC where closing a written file is slow */
     if (g_piperec_fp) { fwrite(&r, 1, sizeof r, g_piperec_fp); g_piperec_dirty = 1; }
 }
 static void extpiperec_append(const PKey *k, VStage *vs, VStage *fs, VStage *tcs, VStage *tes, uint32_t patch) {
@@ -1400,7 +1400,7 @@ static void extpiperec_append(const PKey *k, VStage *vs, VStage *fs, VStage *tcs
     r.magic = EXTPIPEREC_MAGIC; r.patch = patch;
     r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0; r.tcs_h = tcs->h; r.tes_h = tes->h;
     r.k = *k; r.k.vs = r.k.fs = 0;
-    if (!g_extpiperec_fp) g_extpiperec_fp = fopen(vkc_file("extpipes.bin"), "ab");
+    if (!g_extpiperec_fp) g_extpiperec_fp = fopen(vkc_file(rt16_on() ? "extpipes16.bin" : "extpipes.bin"), "ab");
     if (g_extpiperec_fp) { fwrite(&r, 1, sizeof r, g_extpiperec_fp); g_piperec_dirty = 1; }
 }
 static void piperec_flush(void) {                  /* once a frame after the present, not inside a draw */
@@ -2570,7 +2570,7 @@ static void prewarm_start(void) {
     if (getenv("AG_VK_CSCAN_REACH") && atoi(getenv("AG_VK_CSCAN_REACH")) > 0) g_cscan_reach = (uint64_t)atoi(getenv("AG_VK_CSCAN_REACH"));
     if (!D.has_vids) vlay_load();                  /* finding 116: the layout numbers pipes.bin's keys hold */
     int ahead = !(getenv("AG_VK_PREWARM") && !atoi(getenv("AG_VK_PREWARM")));
-    FILE *fp = ahead ? fopen(vkc_file("pipes.bin"), "rb") : NULL;
+    FILE *fp = ahead ? fopen(vkc_file(rt16_on() ? "pipes16.bin" : "pipes.bin"), "rb") : NULL;
     if (fp) {
         fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
         g_pw_rec = malloc((size_t)n + 1);
@@ -2583,7 +2583,7 @@ static void prewarm_start(void) {
                                             && (g_pw_rec[i].compute || (D.has_vids ? !pkey_vlay(&g_pw_rec[i].k) : vlay_of(pkey_vlay(&g_pw_rec[i].k)) != NULL))) g_pw_rec[kept++] = g_pw_rec[i];
         g_pw_n = kept;
     } else printf(ahead ? "nvn_vk: no ../cache/vk/pipes.bin: a first run on this PC; stages and pipelines are made when the game hands its programs over\n" : "nvn_vk: AG_VK_PREWARM=0: the pipeline list of earlier runs is not read\n");
-    FILE *efp = ahead ? fopen(vkc_file("extpipes.bin"), "rb") : NULL;
+    FILE *efp = ahead ? fopen(vkc_file(rt16_on() ? "extpipes16.bin" : "extpipes.bin"), "rb") : NULL;
     if (efp) {
         fseek(efp, 0, SEEK_END); long n = ftell(efp); fseek(efp, 0, SEEK_SET);
         g_pw_extrec = malloc((size_t)n + 1);

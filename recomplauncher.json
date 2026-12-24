@@ -338,6 +338,15 @@
       "defaults": { "deband": "on" }
     },
     {
+      "id": "color_depth", "label": "Colour depth", "group": "Graphics",
+      "help": "16-bit keeps finer colour steps in fog, glows and dark skies. Applies at the next start.",
+      "choices": [
+        { "label": "8-bit (Game)", "set": { "color_depth": "8" } },
+        { "label": "16-bit", "set": { "color_depth": "16" } }
+      ],
+      "defaults": { "color_depth": "8" }
+    },
+    {
       "id": "hud_upscale", "label": "HUD upscaling", "group": "Graphics",
       "help": "Sharpens HUD and UI textures on the GPU. 2x uses less VRAM; 4x is sharpest for 4K.",
       "choices": [

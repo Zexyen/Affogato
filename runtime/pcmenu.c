@@ -136,6 +136,8 @@ static const Row k_rows[] = {
      {"on", "off"}, {"On", "Off"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
     {"deband", "Debanding", "Smooths the blocky colour bands of dark skies, fog and glows. Edges and texture are kept. Off shows the picture exactly as the game draws it.", "AG_DEBAND", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, PG_GRAPHICS},      /* [witchtime] from Moon River #75 (nvn_vk_draw.c deband_want) */
+    {"color_depth", "Colour depth", "16-bit: the 8-bit pictures the game draws its scene and HUD into keep 16 bits a colour, so fog, glows and dark skies keep their fine steps (dithered once at the end). Costs some GPU time and memory. Applies at the next start.", "AG_COLOR_DEPTH", "8", A_RESTART, 0,
+     {"8", "16"}, {"8-bit (Game)", "16-bit"}, PG_GRAPHICS},      /* [witchtime] from Moon River #152 (nvn_vk_draw.c rt16_on) */
     {"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU (edge-directed + neural filter). 2\xC3\x97 uses less VRAM; 4\xC3\x97 is sharpest for 4K. Applies live.", "AG_HUD_UPSCALE", "off", A_LIVE, 0,
      {"off", "2x", "4x"}, {"Off", "2\xC3\x97", "4\xC3\x97"}, PG_GRAPHICS},
     {"model_lod", "Model detail", "Highest: models keep their finest detail at any distance and far ones stay drawn. Weaker GPUs may lose frame rate.", "AG_MODEL_LOD", "game", A_MODEL, 0,
