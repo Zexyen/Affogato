@@ -6887,10 +6887,19 @@ static void rs_store_done(int drawn) {             /* the targets of the game's 
     g_oq_on = g_sf_oq;
     g_sf_draws += drawn;
 }
+/* A report made in a live compute buffer (cb_report_write), in guest memory too, where the game may poll it with the CPU: the buffer may stay kept (on the GPU only) for as
+ * long as the game dispatches into it. The snapshot takes the bytes too: a landing then sees no write of the game's, and the
+ * write watch does not take ours for one (unless the game wrote into the range since the fill). */
+static void cb_report_guest(CB *c, uint64_t addr, const uint64_t d[2]) {
+    int clean = g_cb_keep > 0 && g_cb_ww > 0 && !cb_guest_wrote(c);
+    memcpy(P(addr), d, 16);
+    if (c->snap && g_cb_merge > 0) memcpy(c->snap + (addr - c->addr), d, 16);
+    if (clean) { uint64_t nw = nvn_front_mem_newest(P(addr), 16); if (nw > c->ww) c->ww = nw; }
+}
 /* Write a 16-byte counter/value report without forcing a full GPU drain (cb_sync) when the target sits inside a live
  * compute buffer ([Hotel Luigi #84]: a game runs a compute shader on its counter buffer and then records idle
  * ReportCounter calls into the same buffer in the same batch). Updating the live buffer in-order on the GPU avoids submitting and waiting
- * for the whole queue, and the existing copy-back / kept-buffer landing merges the bytes back to guest memory. */
+ * for the whole queue; guest memory gets the bytes at once (cb_report_guest), or with the range's read-back (cbrb_*). */
 static void cb_report_write(uint64_t addr, const uint64_t d[2]) {
     if (g_ngcp) gcp_overwritten(addr, 16);
     CB *c = g_cb_live && !g_cb_pending ? cb_inside(addr, 16) : NULL;
@@ -6906,7 +6915,8 @@ static void cb_report_write(uint64_t addr, const uint64_t d[2]) {
         mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
         vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
         c->dirty = 1; c->wserial = R.serial + 1; g_gpu_writes++;
-        if (cbrb_overlaps(c->addr, c->size)) c->rb_dirty = 1;
+        if (c->size <= CBRB_AUTO_LIMIT && cbrb_overlaps(c->addr, c->size)) c->rb_dirty = 1;      /* (an older copy still under way would land over a write from here) */
+        else cb_report_guest(c, addr, d);
         ring_inval_range(addr, 16);
         return;
     }
