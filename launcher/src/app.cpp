@@ -700,8 +700,22 @@ void App::prompts_use(SDL_Gamepad* pad)
 	if (!pad)
 		return;
 	const SDL_GamepadType t = SDL_GetGamepadType(pad);
+	const SDL_GamepadButtonLabel south = SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_SOUTH);
 	prompts_use(t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5 ? 2
-		: t == SDL_GAMEPAD_TYPE_XBOX360 || t == SDL_GAMEPAD_TYPE_XBOXONE ? 3 : 1);
+		: t == SDL_GAMEPAD_TYPE_XBOX360 || t == SDL_GAMEPAD_TYPE_XBOXONE ? 3
+		: t >= SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO && t <= SDL_GAMEPAD_TYPE_GAMECUBE ? 1
+		: south == SDL_GAMEPAD_BUTTON_LABEL_CROSS ? 2 : south == SDL_GAMEPAD_BUTTON_LABEL_A ? 3 : 1);   // a Steam Deck, any other: by its bottom button
+}
+
+// Steam (a Steam Deck above all) can send one press twice: from its virtual pad and the real one, or from a pad and as a
+// key of the desktop's layout. True for the second: the same key from another source (pad 0: the keyboard) within 60 ms.
+bool App::mirrored(Rml::Input::KeyIdentifier k, SDL_JoystickID pad)
+{
+	const Uint64 now = SDL_GetTicks();
+	if (k == nav_key && pad != nav_pad && now - nav_ms < 60)
+		return true;
+	nav_key = k, nav_pad = pad, nav_ms = now;
+	return false;
 }
 
 void App::handle(SDL_Event& ev)
@@ -731,23 +745,30 @@ void App::handle(SDL_Event& ev)
 		auto button = SDL_GamepadButton(ev.gbutton.button);
 		SDL_GamepadButtonLabel label = pad ? SDL_GetGamepadButtonLabel(pad, button) : SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
 		using namespace Rml::Input;
+		KeyIdentifier k = KI_UNKNOWN;
 		// confirm and back by what the button says on it: A / cross, B / circle (A is on the right on a Nintendo pad)
 		if (label == SDL_GAMEPAD_BUTTON_LABEL_A || label == SDL_GAMEPAD_BUTTON_LABEL_CROSS)
-			key(KI_RETURN);
+			k = KI_RETURN;
 		else if (label == SDL_GAMEPAD_BUTTON_LABEL_B || label == SDL_GAMEPAD_BUTTON_LABEL_CIRCLE)
-			back();
+			k = KI_ESCAPE;
 		else if (button == SDL_GAMEPAD_BUTTON_DPAD_UP)
-			key(KI_UP);
+			k = KI_UP;
 		else if (button == SDL_GAMEPAD_BUTTON_DPAD_DOWN)
-			key(KI_DOWN);
+			k = KI_DOWN;
 		else if (button == SDL_GAMEPAD_BUTTON_DPAD_LEFT)
-			key(KI_LEFT);
+			k = KI_LEFT;
 		else if (button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT)
-			key(KI_RIGHT);
+			k = KI_RIGHT;
 		else if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)
-			key(KI_Q);
+			k = KI_Q;
 		else if (button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)
-			key(KI_E);
+			k = KI_E;
+		if (k == KI_UNKNOWN || mirrored(k, ev.gbutton.which))
+			return;
+		if (k == KI_ESCAPE)
+			back();
+		else
+			key(k);
 		return;
 	}
 	case SDL_EVENT_GAMEPAD_AXIS_MOTION:
@@ -761,10 +782,12 @@ void App::handle(SDL_Event& ev)
 		break;
 	case SDL_EVENT_KEY_DOWN:
 	{
+		Rml::Input::KeyIdentifier k = RmlSDL::ConvertKey(int(ev.key.key));
+		if (mirrored(k, 0))
+			return;
 		prompts_use(4);
 		if (Rml::Element* f = ctx->GetFocusElement(); f && f->GetTagName() == "input")
 			typed = true;                        // keys into the dump folder's box: the mouse leaves its focus there (hover_focus)
-		Rml::Input::KeyIdentifier k = RmlSDL::ConvertKey(int(ev.key.key));
 		if (k == Rml::Input::KI_ESCAPE)
 		{
 			back();

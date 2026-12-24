@@ -56,6 +56,7 @@ private:
 	void prompts_read();
 	void prompts_use(int family);
 	void prompts_use(SDL_Gamepad* pad);
+	bool mirrored(Rml::Input::KeyIdentifier k, SDL_JoystickID pad);
 	std::vector<std::vector<Rml::byte>> font_data;
 
 	// what the screens show (the data model "ag")
@@ -106,6 +107,9 @@ private:
 	bool play_only = false;            // --play: the game starts at once, and the launcher ends with it
 	bool update_offered = false;       // --play held for a newer release once; Play then starts the game and still ends with it
 	bool play_after_stop = false;      // Play during the texture conversion: it is stopped, and the game starts when it has
+	Rml::Input::KeyIdentifier nav_key = Rml::Input::KI_UNKNOWN;   // the last press and where it came from (mirrored)
+	SDL_JoystickID nav_pad = 0;
+	Uint64 nav_ms = 0;
 	bool typed = false;                // the dump folder's box was typed or clicked in since the screen opened
 	int returned_code = -1;            // --returned <code>: the game just ended
 	std::mutex picked_mutex;
