@@ -1857,7 +1857,7 @@ static void job_prog(Job *j) {
     if (j->has[2]) {
         VStage *c = stage_ensure(&j->src[2], ssrc_hb(&j->src[2]), zero, 0, &how);
         if (how == 1) InterlockedIncrement64(&g_w_stages);
-        if (!g_offline && c->ok && !c->images && c->nsmp <= 32) compute_pipe_ensure(c);
+        if (!g_offline && c->ok && c->nsmp <= 32) compute_pipe_ensure(c);      /* stages with images too: compute_pipe_make needs nothing from the dispatch */
     }
     if (!j->has[0]) return;
     uint64_t hv = ssrc_hb(&j->src[0]);
@@ -2050,7 +2050,7 @@ static void job_prep(Job *j) {
     if (j->has[2]) {
         int how;
         VStage *c = stage_ensure(&j->src[2], ssrc_hb(&j->src[2]), zero, 0, &how);
-        if (c->ok && !c->images && c->nsmp <= 32) compute_pipe_ensure(c);
+        if (c->ok && c->nsmp <= 32) compute_pipe_ensure(c);
     }
     if (!j->has[0]) { if (j->has[1]) prep_stage(&j->src[1], zero, 0, 0); return; }      /* [witchtime] a stage of B3's shader archives, queued alone (dat_walk) */
     PrepSt vs = prep_stage(&j->src[0], zero, 0, !j->has[1]), fs;
@@ -2221,6 +2221,29 @@ void nvn_vk_program_set(void *prog) {
     LeaveCriticalSection(&g_sh_lock);
 }
 static int piperec_cmp(const void *a, const void *b) { return memcmp(a, b, sizeof(PipeRec)); }
+/* Every translator version used to pile its libraries into one pipelines_<gpu>_<driver>.bin, read in full at every start
+ * and written in full at exit. This GPU's files of other versions or drivers are deleted; an unversioned file of this
+ * driver is renamed instead, once, so a player whose marker says "prepared" keeps this version's libraries. Other GPUs'
+ * files stay (a laptop's two GPUs). */
+static void pcache_prune(void) {
+    char pat[300], cur[300], dev[32], path[300];
+    WIN32_FIND_DATAA fd;
+    const char *base = strrchr(g_pcache_path, '/') + 1;
+    snprintf(dev, sizeof dev, "_%04x_%04x_", (unsigned)V.props.vendorID, (unsigned)V.props.deviceID);
+    snprintf(cur, sizeof cur, "pipelines_%04x_%04x_%08x.bin", (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    snprintf(pat, sizeof pat, "%s/pipelines_*.bin", vkc_dir());
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        const char *nm = fd.cFileName;
+        if (!strcmp(nm, base) || !strstr(nm, dev)) continue;
+        snprintf(path, sizeof path, "%s/%s", vkc_dir(), nm);
+        if (!strcmp(nm, cur) && GetFileAttributesA(g_pcache_path) == INVALID_FILE_ATTRIBUTES && MoveFileExA(path, g_pcache_path, 0)) { printf("nvn_vk: pipeline cache %s renamed to %s\n", nm, base); continue; }
+        printf("nvn_vk: pipeline cache %s (%llu MB) deleted: another translator version or driver\n", nm, (unsigned long long)(fd.nFileSizeLow | (uint64_t)fd.nFileSizeHigh << 32) >> 20);
+        DeleteFileA(path);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
 static void prewarm_start(void) {
     InitializeCriticalSection(&g_sh_lock); InitializeCriticalSection(&g_gpl_lock); InitializeCriticalSection(&g_vlay_lock);
     InitializeConditionVariable(&g_sh_cv); InitializeConditionVariable(&g_jq_cv);
@@ -2230,10 +2253,11 @@ static void prewarm_start(void) {
         g_glsl_to_spirv = m ? (void *)GetProcAddress(m, "ag_glsl_to_spirv") : NULL; g_spirv_free = m ? (void *)GetProcAddress(m, "ag_spirv_free") : NULL;
         if (!g_glsl_to_spirv || !g_spirv_free) vkd_fail("ag_glslang.dll cannot be loaded (the build puts it beside the program)");
     }
-    {   /* the driver's pipeline cache, ours on disk: keyed by GPU and driver version (the driver checks its own header too) */
+    {   /* the driver's pipeline cache, ours on disk: keyed by translator version, GPU and driver version (the driver checks its own header too) */
         VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         void *data = NULL;
-        snprintf(g_pcache_path, sizeof g_pcache_path, "%s/pipelines_%04x_%04x_%08x.bin", vkc_dir(), (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+        snprintf(g_pcache_path, sizeof g_pcache_path, "%s/pipelines_v%u_%04x_%04x_%08x.bin", vkc_dir(), MX_VK_VERSION, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+        pcache_prune();
         cpf_load();
         LONG64 tp0 = tk(), tp1;
         LARGE_INTEGER pfq; QueryPerformanceFrequency(&pfq);
