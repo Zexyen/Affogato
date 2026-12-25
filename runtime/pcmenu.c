@@ -139,8 +139,9 @@ static const Row k_rows[] = {
     {"graphics_preset", "Graphics preset", "Sets the resolution, HUD upscaling, debanding and other quality settings below together. Each can still be changed on its own afterwards.", NULL, "medium", A_GFX_PRESET, 0,
      {"low", "medium", "high", "ultra"}, {"Low", "Medium", "High", "Ultra"}, PG_GRAPHICS},      /* from Moon River #133 (game_options.h GAME_GFX_PRESETS); Custom when the rows match none */
     {"resolution_scale", "Internal resolution", "The size the game renders at, times its own. Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "AG_VK_SCALE", "1.0", A_SCALE, 0,
-     {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
-     {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, PG_GRAPHICS},
+#define SCALE_VALUE(v) v,
+#define SCALE_NAME(v) v " \xC3\x97",
+     {GAME_SCALES(SCALE_VALUE)}, {GAME_SCALES(SCALE_NAME)}, PG_GRAPHICS},
     {"shadow_scale", "Shadow resolution", "How large the shadow maps are, times the game's own. Higher values sharpen shadows at extra GPU and video memory cost. Applies when this panel closes.", "AG_SHADOW_SCALE", "1", A_SCALE, 0,
      {"1", "2", "4"}, {"1 \xC3\x97", "2 \xC3\x97", "4 \xC3\x97"}, PG_GRAPHICS},
     {"console_mode", "Console mode", "Docked: the game renders as on a TV. Handheld: smaller, lighter on the GPU. Internal resolution multiplies either. Applies at the next start.", NULL, "docked", A_RESTART, 0,
@@ -202,6 +203,8 @@ static const Row k_rows[] = {
      {"off", "on"}, {"Off", "On"}, PG_CONTROLS},
     {"mash_assist", "Mash assist", "Hold the button instead of pressing it rapidly where the game asks for that. Everything else plays the same.", NULL, "off", A_PADKEY, 0,
      {"off", "on"}, {"Off", "On"}, PG_CONTROLS},
+#define PAD_SWITCH_ROW(id, key, name, note, help) {key, name, help, NULL, "off", A_PADKEY, 0, {"off", "on"}, {"Off", "On"}, PG_CONTROLS},
+    GAME_PAD_SWITCHES(PAD_SWITCH_ROW)
     {"kb_controls", "Keyboard & Mouse", "Rebind every key, mouse button and stick direction, two keys each. Saved to config/controllers.ini.", NULL, "open", A_PAGE_KB, 0,
      {"open"}, {"Configure"}, PG_CONTROLS},
     {"pad_controls", "Controller Buttons", "Remap any Switch controller button to another button or unbind it. Saved to config/controllers.ini.", NULL, "open", A_PAGE_PAD, 0,
@@ -304,7 +307,13 @@ static const Row k_rows[] = {
 /* the A_PADKEY rows: read as controllers.ini has them; a set writes the file and counts at once */
 static const char *mash_setting(void) { return nnpad_mash_assist() ? "on" : "off"; }
 static const char *spin_setting(void) { return nnpad_mouse_spin() ? "on" : "off"; }
+#define PAD_SWITCH_FN(id, key, name, note, help) \
+    static const char *pad_switch_get_##id(void) { return nnpad_game_switch(GAME_PAD_SWITCH_##id) ? "on" : "off"; } \
+    static int pad_switch_set_##id(const char *val) { return nnpad_game_switch_set(GAME_PAD_SWITCH_##id, val); }
+GAME_PAD_SWITCHES(PAD_SWITCH_FN)
+#define PAD_SWITCH_ENTRY(id, key, name, note, help) {key, pad_switch_get_##id, pad_switch_set_##id},
 static const struct { const char *key, *(*get)(void); int (*set)(const char *); } k_pad_keys[] = {
+    GAME_PAD_SWITCHES(PAD_SWITCH_ENTRY)
     {"xbox_buttons", nnpad_xbox_buttons_setting, nnpad_xbox_buttons_set},
     {"deadzone", nnpad_deadzone_setting, nnpad_deadzone_set},
     {"invert_camera_x", nnpad_invert_camera_x_setting, nnpad_invert_camera_x_set},

@@ -376,6 +376,7 @@ pub fn build_runtime(
     for d in [rt.join("split"), rt.clone(), game_rt.clone(), rt.join("gen_static"), install_inc.to_path_buf()] {
         flags.extend(["-I".into(), s(&d)]);
     }
+    flags.extend(crate::game_hooks::RUNTIME_FLAGS.iter().map(|f| f.strip_prefix("-I").map_or(f.to_string(), |d| format!("-I{}", s(&game_rt.join(d))))));
     flags.extend(strs(&[
         "-Dfn_table=(*game_fn_table_p)",
         "-Dfn_table_count=(*game_fn_table_count_p)",

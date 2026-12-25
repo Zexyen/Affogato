@@ -924,6 +924,7 @@ static const ImportDef cxxrt_fill[] = {
       {"_ZNSt9exceptionD2Ev", exc_dtor}, {"_ZNKSt9exception4whatEv", exc_what},
     {"_ZNSt11logic_errorC2EPKc", logic_ctor_cstr},
     {"_ZNSt11logic_errorC2ERKS_", logic_ctor_copy},
+    {"_ZNKSt11logic_error4whatEv", logic_what},
     {"_ZNSt12out_of_rangeD1Ev", logic_dtor},
     {"_ZNSt12length_errorD1Ev", logic_dtor},
 };

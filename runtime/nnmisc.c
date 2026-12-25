@@ -339,6 +339,12 @@ static void err_ShowErrorResult(Ctx *c) {                 /* (Result): the conso
     trace_printf("     nn::err::ShowError result 0x%x (module %u, description %u)\n", r, r & 0x1ff, (r >> 9) & 0x1fff);
 }
 
+static void err_ShowErrorCode(Ctx *c) {                   /* (ErrorCode { uint32_t category, number }) in x0 */
+    printf("nn::err::ShowError: error code %04u-%04u, caller 0x%llx\n", (unsigned)(uint32_t)A0, (unsigned)(A0 >> 32), (unsigned long long)c->x[30] - 4);
+    trace_printf("     nn::err::ShowError error code %04u-%04u\n", (unsigned)(uint32_t)A0, (unsigned)(A0 >> 32));
+    err_dialog((unsigned)(uint32_t)A0, (unsigned)(A0 >> 32));
+}
+
 /* ---------------------------------------------------------------- nn::prepo (play reports): accepted and discarded
  * [sdk] PlayReport(): byte @0 = 0, three 8-byte fields @0x20..0x37 = 0. */
 static void prepo_PlayReport_ctor(Ctx *c) { wr8(A0, 0); wr64(A0 + 0x20, 0); wr64(A0 + 0x28, 0); wr64(A0 + 0x30, 0); }
@@ -469,7 +475,7 @@ static const ImportDef fill_imports[] = {
      {OE("15SetCpuBoostModeENS0_12CpuBoostModeE"), keep},
     /* nn::settings, nn::err */
     {"_ZN2nn8settings12LanguageCode4MakeENS0_8LanguageE", settings_LanguageCode_Make},
-    {"_ZN2nn3err9ShowErrorENS_6ResultE", err_ShowErrorResult},
+    {"_ZN2nn3err9ShowErrorENS_6ResultE", err_ShowErrorResult}, {"_ZN2nn3err9ShowErrorENS0_9ErrorCodeE", err_ShowErrorCode},
     /* nn::prepo */
     {"_ZN2nn5prepo10InitializeEv", ret0},
     {PR("C1Ev"), prepo_PlayReport_ctor}, {PR("10SetEventIdEPKc"), ret0}, {PR("9SetBufferEPvm"), keep},

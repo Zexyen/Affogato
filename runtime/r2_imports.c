@@ -388,6 +388,17 @@ static void sa_Reallocate(Ctx *c) {                      /* (this, void *p, size
     if (q) { memcpy((void *)(uintptr_t)q, (void *)(uintptr_t)p, (size_t)(old < size ? old : size)); sa_free(c, h, p); }
     RET(q);
 }
+static void sa_GetSizeOf(Ctx *c) { SaHeap *h = sa_need(c, A0, "GetSizeOf"); AcquireSRWLockShared(&h->lock); RET(sa_hdr(c, h, A1, "GetSizeOf")->req); ReleaseSRWLockShared(&h->lock); }
+static void sa_GetAllocatableSize(Ctx *c) {              /* the largest single request that would succeed now */
+    SaHeap *h = sa_need(c, A0, "GetAllocatableSize");
+    AcquireSRWLockShared(&h->lock); uint64_t best = sa_largest_free(h); ReleaseSRWLockShared(&h->lock);
+    RET(best > SA_HDR + SA_TAIL ? best - SA_HDR - SA_TAIL : 0);
+}
+static void sa_Dump(Ctx *c) {
+    SaHeap *h = sa_need(c, A0, "Dump");
+    printf("StandardAllocator 0x%llx: buffer 0x%llx size 0x%llx, used 0x%llx (peak 0x%llx)\n", (unsigned long long)h->self,
+           (unsigned long long)h->base, (unsigned long long)h->size, (unsigned long long)h->used, (unsigned long long)h->peak);
+}
 
 
 
@@ -412,6 +423,8 @@ static const ImportDef r2_imports[] = {
     {SA("10InitializeEPvm"), sa_Initialize}, {SA("10InitializeEPvmb"), sa_Initialize}, {SA("8FinalizeEv"), sa_Finalize},
     {SA("8AllocateEm"), sa_Allocate}, {SA("8AllocateEmm"), sa_AllocateAligned}, {SA("4FreeEPv"), sa_Free},
     {SA("10ReallocateEPvm"), sa_Reallocate},
+#define SAK(n) "_ZNK2nn3mem17StandardAllocator" n
+    {SAK("9GetSizeOfEPKv"), sa_GetSizeOf}, {SAK("18GetAllocatableSizeEv"), sa_GetAllocatableSize}, {SAK("4DumpEv"), sa_Dump},
 };
 
 void acc_ListOpenUsers(Ctx *c);                          /* nnfs.c: the host account model */

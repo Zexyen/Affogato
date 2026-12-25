@@ -74,9 +74,11 @@
 #define METRICS_SIZE 0x93c
 #define GLYPH_HEADER 0x28
 #define ENGINE_MAGIC 0x6c6c746e6f666e6eULL        /* stored in the guest object so the engine is found without a search */
+#define BFTTF_KEY 0x49621806u                     /* big-endian words of a .bfttf are XORed with this */
 
 #define ERR_NO_FONT 0x131                         /* iType's codes where known */
 #define ERR_FONT_NOT_FOUND 0x12e
+#define ERR_BAD_BOLD 0x25c
 #define ERR_BAD_OUTLINE_WIDTH 0x266
 #define ERR_BAD_FLAG 0x264
 
@@ -641,6 +643,8 @@ static void fe_ctor(Ctx *c) {
 }
 static void fe_Initialize(Ctx *c) { Engine *e = engine(A0); e->work = A1; e->error = 0; memcpy(HOST(A0) + 0xb0, &e->work, 8); RET(0); }
 static void fe_Finalize(Ctx *c) { Engine *e = engine(A0); uint64_t self = A0; EnterCriticalSection(&g_lock); e->key = 0; LeaveCriticalSection(&g_lock); memset(HOST(self), 0, 16); RET(0); }
+static void fe_GetPointerToWorkBuffer(Ctx *c) { RET(engine(A0)->work); }
+static void fe_GetError(Ctx *c) { RET((uint32_t)engine(A0)->error); }
 
 /* (char *nameOut, const void *data, uint faceIndex, uint nameBufferLength) -> error */
 static void fe_LoadFont(Ctx *c) {
@@ -688,6 +692,17 @@ static void fe_SetScale(Ctx *c) {
     RET(e->error);
 }
 
+
+static void fe_SetBoldWeight(Ctx *c) {
+    Engine *e = engine(A0);
+    static volatile LONG warned;
+    if (flog(L_BOLD)) printf("fontll: SetBoldWeight engine %llx %x\n", (unsigned long long)A0, (unsigned)A1);
+    if ((uint32_t)A1 > 0x10000) { e->error = ERR_BAD_BOLD; RET(e->error); return; }
+    if ((uint32_t)A1 && !InterlockedExchange(&warned, 1)) printf("nn::fontll: SetBoldWeight(%#x): emboldening is not implemented, glyphs stay regular\n", (unsigned)A1);
+    e->bold = (int)A1;
+    e->error = 0;
+    RET(0);
+}
 
 static void fe_SetOutlineWidth(Ctx *c) {
     Engine *e = engine(A0);
@@ -752,14 +767,64 @@ static void fe_ReleasesGlyph(Ctx *c) { free(HOST(A1)); engine(A0)->error = 0; RE
 
 
 
+static int32_t kern_fixed(const Engine *e, const FontData *f, uint32_t code1, uint32_t code2) {
+    if (!f->kern || f->kern_len < 4 || be16(f->kern)) return 0;
+    uint32_t g1 = map_char(f, code1), g2 = map_char(f, code2), key = g1 << 16 | g2, tables = be16(f->kern + 2);
+    const uint8_t *t = f->kern + 4;
+    int units = 0;
+    if (!g1 || !g2) return 0;
+    for (uint32_t i = 0; i < tables && t + 14 <= f->kern + f->kern_len; i++, t += be16(t + 2)) {
+        if ((be16(t + 4) & 0xff07) != 1) continue;
+        uint32_t lo = 0, hi = be16(t + 6);
+        while (lo < hi) {
+            uint32_t mid = (lo + hi) / 2, k = be32(t + 14 + mid * 6);
+            if (k < key) lo = mid + 1; else if (k > key) hi = mid; else { units += s16(t + 14 + mid * 6 + 4); break; }
+        }
+    }
+    return (int32_t)((int64_t)units * e->scale[0] / f->upem);
+}
+static void fe_GetAdvance(Ctx *c) {
+    Engine *e = engine(A0);
+    FontData *f = current(e);
+    int32_t dx = f ? advance_fixed(e, f, map_char(f, (uint32_t)A5)) : 0;
+    e->error = f ? 0 : ERR_NO_FONT;
+    if (A1) put16(HOST(A1), (dx + 0x8000) >> 16);
+    if (A2) put16(HOST(A2), 0);
+    if (A3) put32(HOST(A3), dx);
+    if (A4) put32(HOST(A4), 0);
+    if (flog(L_ADVANCE)) printf("fontll: GetAdvance engine %llx font %d code %x type %x -> %.3f\n", (unsigned long long)A0, e->current, (unsigned)A5, (unsigned)A6, dx / 65536.0);
+    RET(e->error);
+}
+static void fe_GetKerning(Ctx *c) {
+    Engine *e = engine(A0);
+    FontData *f = current(e);
+    int32_t dx = f ? kern_fixed(e, f, (uint32_t)A3, (uint32_t)A4) : 0;
+    if (A1) put32(HOST(A1), dx);
+    if (A2) put32(HOST(A2), 0);
+    e->error = f ? 0 : ERR_NO_FONT;
+    if (flog(L_KERN)) printf("fontll: GetKerning engine %llx font %d codes %x %x -> %.3f\n", (unsigned long long)A0, e->current, (unsigned)A3, (unsigned)A4, dx / 65536.0);
+    RET(e->error);
+}
+static void fe_Decode(Ctx *c) {
+    uint8_t *p = HOST(A0);
+    uint32_t size = (uint32_t)A1 & ~3u;
+    static const uint8_t key[4] = {BFTTF_KEY >> 24, (BFTTF_KEY >> 16) & 0xff, (BFTTF_KEY >> 8) & 0xff, BFTTF_KEY & 0xff};
+    if (!p || size < 12) { RET(0); return; }
+    for (uint32_t i = 0; i < size; i++) p[i] ^= key[i & 3];
+    RET((uint64_t)(uintptr_t)(p + 8));
+}
+
 #define F(n) "_ZN2nn6fontll18ScalableFontEngine" n
 static const ImportDef fontll_imports[] = {
-    {F("C1Ev"), fe_ctor},  {F("10InitializeEPvj"), fe_Initialize}, {F("8FinalizeEv"), fe_Finalize},
+    {F("C1Ev"), fe_ctor}, {F("C2Ev"), fe_ctor}, {F("D1Ev"), fe_Finalize}, {F("10InitializeEPvj"), fe_Initialize}, {F("8FinalizeEv"), fe_Finalize},
+    {F("8GetErrorEv"), fe_GetError}, {F("22GetPointerToWorkBufferEv"), fe_GetPointerToWorkBuffer},
     {F("8LoadFontEPcPKvjj"), fe_LoadFont}, {F("7SetFontEPc"), fe_SetFont},
-    {F("8SetScaleEiiii"), fe_SetScale},  {F("15SetOutlineWidthEt"), fe_SetOutlineWidth},
-    {F("8SetFlagsENS1_5FlagsE"), fe_SetFlags},  {F("14GetFontMetricsEPNS0_7MetricsE"), fe_GetFontMetrics},
-    {F("15CheckGlyphExistEj"), fe_CheckGlyphExist},  {F("15AcquireGlyphmapEjt"), fe_AcquireGlyphmap},
-    {F("13ReleasesGlyphEPv"), fe_ReleasesGlyph},
+    {F("8SetScaleEiiii"), fe_SetScale}, {F("13SetBoldWeightEi"), fe_SetBoldWeight}, {F("15SetOutlineWidthEt"), fe_SetOutlineWidth},
+    {F("8SetFlagsENS1_5FlagsE"), fe_SetFlags}, {F("14GetFontMetricsEPNS0_7MetricsE"), fe_GetFontMetrics},
+    {F("15CheckGlyphExistEj"), fe_CheckGlyphExist}, {F("10GetAdvanceEPsS2_PiS3_jt"), fe_GetAdvance},
+    {F("15AcquireGlyphmapEjt"), fe_AcquireGlyphmap}, {F("13ReleasesGlyphEPv"), fe_ReleasesGlyph},
+    {F("10GetKerningEPiS2_jj"), fe_GetKerning},
+    {"_ZN2nn6fontll24ScalableFontEngineHelper6DecodeEPKvj", fe_Decode},
 };
 
 void register_fontll_imports(void) {

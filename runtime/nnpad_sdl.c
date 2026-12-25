@@ -47,6 +47,7 @@ typedef struct {
     int menu_swap;                      /* [affogato] [general] swap_confirm */
     int mash_assist, mouse_spin;        /* [general] mash_assist, [keyboard] mouse_spin: for games with the hooks (game_shim_eh.c) */
     int xbox_coloured;                  /* [general] xbox_buttons: 0 plain, 1 coloured */
+    unsigned game_on;                   /* [general]: the game's own on / off keys that are on (game_options.h GAME_PAD_SWITCHES) */
     int input;                          /* [Recomps#1] [general] input: 0 both, 1 keyboard (pads unused), 2 controller (keyboard and mouse unused) */
 } Cfg;
 typedef struct {
@@ -214,6 +215,8 @@ static const char *const k_ini_head =
 #endif
 "; Where a game asks for a button to be pressed again and again, holding it does it (in a game that has this): on / off\r\n"
 "mash_assist = off\r\n"
+#define PAD_SWITCH_INI(id, key, name, note, help) "; " help "\r\n" key " = off\r\n"
+GAME_PAD_SWITCHES(PAD_SWITCH_INI)
 "; Which input the game takes: both (pads and the keyboard + mouse, merged), keyboard (pads are ignored), controller (the\r\n"
 ";   keyboard and mouse are ignored). The keyboard part takes effect when the game starts, the pads part at once.\r\n"
 "input = both\r\n"
@@ -444,17 +447,20 @@ static uint16_t parse_pad_mask(const char *val, int *valid) {
     if (valid) *valid = any;
     return mask;
 }
-/* Hotel Luigi up to v0.4.5 kept its layout in [general]: the physical button of each game button, in g_pro's order. "game" and
+/* Hotel Luigi up to v0.4.5 and Moon River up to v0.21.0 kept their layout in [general]: the physical button of each game button, in g_pro's order. "game" and
  * a line that is no permutation change nothing; [controller]'s lines, read later, win. */
 static void pad_map_old(Cfg *c, const char *val) {
     uint16_t m[16]; unsigned seen = 0;
     for (int i = 0; i < 16; i++) {
-        char t[16]; size_t n = strcspn(val, ",");
-        snprintf(t, sizeof t, "%.*s", (int)n, val + strspn(val, " \t"));
+        char t[16];
+        val += strspn(val, " \t,");
+        size_t n = strcspn(val, " \t,");
+        if (!n) return;
+        snprintf(t, sizeof t, "%.*s", (int)n, val);
         int b = parse_pro_btn(t);
         if (b < 0 || b >= 16) return;
         seen |= 1u << b; m[i] = (uint16_t)(1u << b);
-        val += n; if (*val == ',') val++;
+        val += n;
     }
     if (seen == 0xffffu) memcpy(c->pad_map, m, sizeof m);
 }
@@ -610,6 +616,8 @@ static void cfg_parse(Cfg *c, char *text) {
         else if (sect == 1 && !_stricmp(key, "xbox_buttons")) c->xbox_coloured = !_stricmp(val, "coloured");
         else if (sect == 1 && !_stricmp(key, "bind_controls")) pad_map_old(c, val);
         else if (sect == 1 && !_stricmp(key, "ignore")) { if (c->nignore < 16) snprintf(c->ignore[c->nignore++], sizeof c->ignore[0], "%s", val); }
+#define PAD_SWITCH_KEY(id, k, name, note, help) else if (sect == 1 && !_stricmp(key, k)) { if (parse_bool(val)) c->game_on |= 1u << GAME_PAD_SWITCH_##id; }
+        GAME_PAD_SWITCHES(PAD_SWITCH_KEY)
         else if (sect == 1) {
             for (int i = 0; i < KB_N; i++) if (!_stricmp(key, g_kbn[i])) say("nn::pad: [general] \"%s = %s\" belongs under [keyboard], ignored\n", key, val);
             cfg_set(c, &c->def, 0, key, val);
@@ -2059,6 +2067,44 @@ int nnpad_mash_assist_set(const char *val) {
     int ok = cfg_key_set("mash_assist", on ? "on" : "off");
     if (ok) g_cfg.mash_assist = on;
     unlock();
+    return ok;
+}
+/* the game's own on / off keys of [general] (game_options.h GAME_PAD_SWITCHES) */
+#define PAD_SWITCH_NAME(id, key, name, note, help) key,
+static const char *const k_game_on[] = {GAME_PAD_SWITCHES(PAD_SWITCH_NAME) NULL};
+int nnpad_game_switch(int id) {
+    lock(); if (!g_cfg.path[0]) cfg_load(1); int on = g_cfg.game_on >> id & 1; unlock();
+    return on;
+}
+int nnpad_game_switch_set(int id, const char *val) {
+    int on = parse_bool(val);
+    lock();
+    int ok = cfg_key_set(k_game_on[id], on ? "on" : "off");
+    if (ok) g_cfg.game_on = (g_cfg.game_on & ~(1u << id)) | (unsigned)on << id;
+    unlock();
+    return ok;
+}
+/* a key of [general] that only the game knows: its value as written ("" when it is not there), and writing it. The file is
+ * read each time: ask once, not at every poll */
+void nnpad_game_key(const char *key, char *out, size_t n) {
+    size_t kn = strlen(key);
+    int in = 0;
+    out[0] = 0;
+    lock();
+    if (!g_cfg.path[0]) cfg_load(1);
+    char *b = read_file(g_cfg.path, NULL);
+    for (char *l = b ? strtok(b, "\r\n") : NULL; l; l = strtok(NULL, "\r\n")) {
+        if (line_starts_section(l, strlen(l))) { in = line_is_section(l, strlen(l), "general"); continue; }
+        l += strspn(l, " \t");
+        if (!in || _strnicmp(l, key, kn)) continue;
+        l += kn; l += strspn(l, " \t");
+        if (*l == '=') { l++; snprintf(out, n, "%s", l + strspn(l, " \t")); }
+    }
+    unlock();
+    free(b);
+}
+int nnpad_game_key_set(const char *key, const char *val) {
+    lock(); int ok = cfg_key_set(key, val); unlock();
     return ok;
 }
 int nnpad_mouse_spin(void) {

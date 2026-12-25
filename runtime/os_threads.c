@@ -373,6 +373,21 @@ static void os_SetThreadName(Ctx *c) {               /* the guest string may be 
 }
 static void os_GetCurrentThread(Ctx *c) { RET(t_thread ? t_thread : (uint64_t)g_main_thread); }
 static Obj *thread_obj(uint64_t key);
+static void os_GetThreadNamePointer(Ctx *c) {        /* as the SDK names a thread nobody named */
+    Obj *o = obj(A0);
+    if (!o->name) {
+        char buf[40];
+        if (A0 == (uint64_t)(uintptr_t)g_main_thread) snprintf(buf, sizeof buf, "MainThread");
+        else snprintf(buf, sizeof buf, "Thread_0x%016llx", (unsigned long long)A0);
+        o->name = (uint64_t)(uintptr_t)_strdup(buf);
+    }
+    RET(o->name);
+}
+static void os_GetCurrentStackInfo(Ctx *c) {         /* (uintptr_t *stack, size_t *size) */
+    Obj *o = t_thread ? obj(t_thread) : NULL;
+    if (A0) wr64(A0, o ? o->stack : g_main_stack_base);
+    if (A1) wr64(A1, o ? o->stack_size : g_main_stack_size);
+}
 static void os_GetThreadId(Ctx *c) { Obj *o = obj(A0); RET(o->thread ? GetThreadId(o->thread) : GetCurrentThreadId()); }
 static void os_GetThreadCurrentPriority(Ctx *c) { Obj *o = obj(A0 ? A0 : (uint64_t)(uintptr_t)g_main_thread); RET((uint64_t)(o->priority ? o->priority : OS_DEFAULT_PRIORITY)); }   /* [witchtime] program 1 */
 static void os_YieldThread(Ctx *c) { (void)c; SwitchToThread(); }
@@ -786,7 +801,8 @@ static const ImportDef thread_imports[] = {
     {OS("13DestroyThreadEPNS0_10ThreadTypeE"), os_DestroyThread}, {OS("13SetThreadNameEPNS0_10ThreadTypeEPKc"), os_SetThreadName},
     {OS("17SetThreadCoreMaskEPNS0_10ThreadTypeEim"), os_SetThreadCoreMask},
     {OS("26GetThreadAvailableCoreMaskEv"), os_AvailableCoreMask},
-    {OS("16GetCurrentThreadEv"), os_GetCurrentThread},
+    {OS("16GetCurrentThreadEv"), os_GetCurrentThread}, {OS("20GetThreadNamePointerEPKNS0_10ThreadTypeE"), os_GetThreadNamePointer},
+    {OS("19GetCurrentStackInfoEPmS1_"), os_GetCurrentStackInfo},
     {OS("11GetThreadIdEPKNS0_10ThreadTypeE"), os_GetThreadId},
     {OS("24GetThreadCurrentPriorityEPKNS0_10ThreadTypeE"), os_GetThreadCurrentPriority},
     {OS("11YieldThreadEv"), os_YieldThread}, {OS("11SleepThreadENS_8TimeSpanE"), os_SleepThread},

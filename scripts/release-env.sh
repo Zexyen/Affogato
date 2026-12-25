@@ -17,6 +17,9 @@ echo "AG=$ag"              # the shared code
 echo "GAME=$game"
 echo "UI=$ui"              # the launcher's screens
 echo "APP=$(name NAME)"
+files=$(name APPIMAGE_NAME)
+[ -n "$files" ] || files=$(name NAME | tr ' ' -)
+echo "FILES=$files"        # what the archives' names start with
 slug=$(name SLUG) launcher=$(name LAUNCHER) program=$(name PROGRAM)
 echo "LAUNCHER=${launcher:-$slug-launcher}"    # runtime/project_names.h has the same defaults
 echo "PROGRAM=${program:-$slug-game}"

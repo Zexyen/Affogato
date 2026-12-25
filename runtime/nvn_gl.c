@@ -6218,7 +6218,8 @@ int nvn_front_tex_changed(Tex *t, uint32_t gen) {
 }
 /* #54: the texture pack (tex_pack.c): AG_TEX_PACK_DIR names its folder, else ../cache/bc7 while bc7_textures in graphics.ini
  * is on (the default; AG_BC7_TEXTURES=0 or 1 wins), when `agbuild textures` has made one. A pack's textures are BC7, or BC1,
- * BC3 or RGBA8 where a game has them that way in another release of it (TexPackEntry.out_fmt, Moon River #134). */
+ * BC3 or RGBA8 where a game has them that way in another release of it (TexPackEntry.out_fmt, Moon River #134): project.h's
+ * GAME_TEX_PACK_DIR names a function whose folder (NULL: none now) is looked in first. */
 static int g_live_bc7;
 void nvn_front_tex_set_live_bc7(int on) { g_live_bc7 = on != 0; }
 static int pack_on(void) {
@@ -6229,8 +6230,13 @@ static int pack_on(void) {
         if (on < 0) {
             const char *dir = getenv("AG_TEX_PACK_DIR");
             int own = dir && *dir, want = own ? 1 : getenv("AG_BC7_TEXTURES") ? atoi(getenv("AG_BC7_TEXTURES")) != 0 : gfx_options()->bc7_textures;
+            int n = 0;
+#ifdef GAME_TEX_PACK_DIR
+            const char *GAME_TEX_PACK_DIR(void), *game_dir = own ? NULL : GAME_TEX_PACK_DIR();
+            if (game_dir && (n = tex_pack_open(game_dir)) > 0) { dir = game_dir; own = want = 1; }
+#endif
             if (!own) dir = "../cache/bc7";
-            int n = want ? tex_pack_open(dir) : 0;
+            if (want && n <= 0) n = tex_pack_open(dir);
             if (want) printf(n ? "nvn_vk_tex: bc7_textures: %d converted textures in %s\n" : "nvn_vk_tex: bc7_textures is on (%d), but there is no pack in %s: textures are decoded as without it\n", n, dir);
             on = n > 0;
         }

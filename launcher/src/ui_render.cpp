@@ -1,10 +1,14 @@
 #include "ui_render.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <map>
 #include <vector>
 #include <SDL3/SDL.h>
+#include <SDL3_image/SDL_image.h>
 #include <RmlUi/Core/Log.h>
 #include "../../runtime/prompt_art.h"
 
@@ -310,7 +314,8 @@ Image bmp(const Rml::String& path, const Params& p)
 	return im;
 }
 
-// a game's own pictures: games/<slug>/launcher/launcher_art.h draws the names its screens use
+// a game's own pictures: games/<slug>/launcher/launcher_art.h draws the names its screens use. It is read here, inside the
+// namespace: a header it needs is included at the top of this file
 #if __has_include("launcher_art.h")
 #include "launcher_art.h"
 #else

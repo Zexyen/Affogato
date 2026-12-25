@@ -663,7 +663,7 @@ mod tests {
         put("targets/exefs/main.elf", &nso::nso2elf(&fs::read(fake.join("main.nso")).unwrap()).unwrap().elf);
         put("targets/exefs/sdk", &fs::read(fake.join("sdk.nso")).unwrap());
         let g = crate::game::NAME;
-        put(&format!("games/{}/lifter/sdklift_install.txt", g), &fs::read(Path::new(env!("AG_GAME_DIR")).join("lifter/sdklift_install.txt")).unwrap());
+        put(&format!("games/{}/lifter/sdklift_install.txt", g), &fs::read(repo.join("games/standin/lifter/sdklift_install.txt")).unwrap());
         put(&format!("games/{}/lifter/sdklift_roots.txt", g), &fs::read(fake.join("roots.txt")).unwrap());
         for n in STATIC {
             put(&format!("runtime/gen_static/{}", n), &fs::read(st.join(n)).unwrap());

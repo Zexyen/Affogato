@@ -41,6 +41,10 @@ const char *nnpad_xbox_buttons_setting(void);
 int  nnpad_xbox_buttons_set(const char *val);
 int  nnpad_mash_assist(void);
 int  nnpad_mash_assist_set(const char *val);
+int  nnpad_game_switch(int id);                 /* GAME_PAD_SWITCH_x (game_options.h GAME_PAD_SWITCHES) is on */
+int  nnpad_game_switch_set(int id, const char *val);
+void nnpad_game_key(const char *key, char *out, size_t n);      /* a [general] key only the game knows; reads the file */
+int  nnpad_game_key_set(const char *key, const char *val);
 int  nnpad_init(void);                           /* SDL up (no video, no window); 0 = failed. Also loads controllers.ini. */
 void nnpad_poll(int force);                      /* hot-plug, config reload; cheap when called often (at most once per 4 ms, new pads 4 times a second) */
 int  nnpad_present(int player);                  /* a device is assigned to this player slot */

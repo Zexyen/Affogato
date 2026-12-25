@@ -96,8 +96,8 @@ const std::vector<SettingDef>& setting_defs()
 		{"graphics_preset", "Graphics preset", "Sets the quality settings below together; each can still be changed after",
 			{{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"ultra", "Ultra"}}, 1, "medium"},     // no key of the file: read_setting
 		{"resolution_scale", "Internal resolution", "What the game renders at, times its own size",
-			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
-			1, "1.0"},
+#define SCALE_OPTION(v) {v, v " ×"},
+			{GAME_SCALES(SCALE_OPTION)}, 1, "1.0"},
 		{"shadow_scale", "Shadow resolution", "Shadow map multiplier. Higher values use more GPU and VRAM.", {{"1", "1 ×"}, {"2", "2 ×"}, {"4", "4 ×"}}, 1, "1"},
 		{"console_mode", "Console mode", "Handheld renders smaller, lighter on the GPU; next start", {{"docked", "Docked"}, {"handheld", "Handheld"}}, 1},
 		{"ray_tracing", "Ray tracing (Experimental)", "Vulkan hardware ray tracing; F6 in the game cycles it live",
@@ -167,11 +167,17 @@ const std::vector<SettingDef>& setting_defs()
 #define SWITCH_OPTION(id, key, name, note, help) {key, name, note, {{"on", "On"}, {"off", "Off"}}, 4},
 		GAME_SWITCHES(SWITCH_OPTION)
 #undef SWITCH_OPTION
+#define SWITCH_OPTION(id, key, name, note, help) {key, name, note, {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
+		GAME_PAD_SWITCHES(SWITCH_OPTION)
+#undef SWITCH_OPTION
 		{"multiplayer", "Play over", "The game's local wireless play with other players: Steam lobbies (Steam must be running) or this network", {{"off", "Off"}, {"steam", "Steam"}, {"lan", "LAN"}}, 4, GAME_MP_DEFAULT},
 		{"steam_lobby_privacy", "Steam lobby privacy", "Who sees and can join a room you host over Steam", {{"friends", "Friends only"}, {"public", "Public"}, {"private", "Private"}}, 4, "friends"},
 		// the launcher's own (config/launcher.ini; the game never reads it): App::sound, update::check
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 		{"check_updates", "Check for updates", "Asks GitHub for a newer release at each start", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
+#ifdef LAUNCHER_ROWS
+		LAUNCHER_ROWS
+#endif
 	};
 	return d;
 }
@@ -292,10 +298,10 @@ std::string minutes(double s)
 	return b;
 }
 
-// converted textures (a BC7 pack of the game's ASTC textures, runtime/tex_pack.c), made by `agbuild textures`: off until
-// games/<slug>/agbuild/mod.rs finds the game's textures; the sizes here and in the notes below want measuring then
-const bool TEXTURES = false;
-const double TEX_NEED = 19.5e9;
+// converted textures (a BC7 pack of the game's ASTC textures, runtime/tex_pack.c), made by `agbuild textures`: project.h's
+// GAME_TEXTURES_GB, the disk space they take, with room to spare
+const bool TEXTURES = GAME_TEXTURES_GB > 0;
+const double TEX_NEED = GAME_TEXTURES_GB * 1.25e9;
 double folder_bytes(const std::string& dir)
 {
 	std::error_code ec;
@@ -342,6 +348,19 @@ bool has_dlss(const std::string& root)
 #endif
 
 } // namespace
+
+// a game's own part of the launcher: games/<slug>/launcher/launcher_app.h, a friend of App with these functions
+#if __has_include("launcher_app.h")
+#include "launcher_app.h"
+#else
+struct GameApp {
+	static void bind(App&, Rml::DataModelConstructor&) {}                  // its variables and events, as bind_model's
+	static void refresh(App&) {}                                           // with every refresh_settings, and at the start
+	static bool picked(App&, const std::string&, const std::string&) { return false; }   // what browse(what) gave; true when `what` is the game's
+	static bool tick(App&) { return false; }                               // every turn of the loop; true draws the next frame too
+	static const SDL_DialogFileFilter* filters(const std::string&) { return nullptr; }   // two of them, for a file dialog of the game's
+};
+#endif
 
 // ---------------------------------------------------------------------------------------------------- start and loop
 App::~App()
@@ -508,6 +527,7 @@ bool App::create_ui()
 	// the system interface first: the renderer's shader and pipeline errors then reach launcher.log
 	system = std::make_unique<SlowSystem>(window, log_file);
 	Rml::SetSystemInterface(system.get());
+	UiRender::ui = paths.ui;
 	render = std::make_unique<UiRender>(gpu, window);
 	if (!system->last_error.empty())
 	{
@@ -718,7 +738,7 @@ void App::bind_model()
 		// the release's own launcher at the top, which an update keeps in place; a checkout without one: this program
 		std::string top = paths.repo + "/" PROJECT_LAUNCHER AG_EXE, said;
 		const char* desktop = SDL_GetUserFolder(SDL_FOLDER_DESKTOP);
-		create_shortcut(desktop ? desktop : "", is_program(top) ? top : paths.self, paths.ui + "/img/icon.png", &said);
+		create_shortcut(desktop ? desktop : "", is_program(top) ? top : paths.self, icon_file.empty() ? paths.ui + "/img/icon.png" : icon_file, &said);
 		shortcut_note = said;
 		model.DirtyVariable("shortcut_note");
 	});
@@ -751,12 +771,15 @@ void App::bind_model()
 	c.BindEventCallback("setting", [this, arg_int](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) {
 		step_setting(arg_int(a, 0), arg_int(a, 1));
 	});
+	GameApp::bind(*this, c);
 	model = c.GetModelHandle();
+	GameApp::refresh(*this);
 }
 
 int App::run()
 {
 	double drawn_at = 0;
+	bool animated = false;                       // the game's own part draws again
 	bool input = false;                          // since the last frame: drawn at the next refresh, not after the idle wait
 	while (running)
 	{
@@ -765,7 +788,7 @@ int App::run()
 		const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
 		const double frame = 1 / double(mode && mode->refresh_rate > 0 ? mode->refresh_rate : 60);
 		const int due = std::max(0, int(std::ceil((drawn_at + frame - now_seconds()) * 1000)));
-		const int wait = input || ctx->GetNextUpdateDelay() <= 0 ? due : runner.running() ? 30 : 50;
+		const int wait = input || animated || ctx->GetNextUpdateDelay() <= 0 ? due : runner.running() ? 30 : 50;
 		if (SDL_WaitEventTimeout(&ev, wait))
 		{
 			input = true;
@@ -774,6 +797,7 @@ int App::run()
 				handle(ev);
 		}
 		tick();
+		animated = GameApp::tick(*this);
 		std::string tag, message;    // --play waits up to 5 s for the update check: an update keeps the launcher open (play())
 		if (want_play && (!play_only || after_switch || SDL_GetTicks() >= 5000 || update::state(tag, message) != update::State::checking))
 		{
@@ -1515,6 +1539,8 @@ void App::refresh_settings(int bumped)
 		model.DirtyVariable("row_count");
 	}
 
+	GameApp::refresh(*this);
+
 	// #54: what the converted textures would cost, before they cost it
 	namespace fs = std::filesystem;
 	const std::string dir = paths.build + "/cache/bc7";
@@ -1532,9 +1558,9 @@ void App::refresh_settings(int bumped)
 	else if (room + used < need)
 		std::snprintf(note, sizeof note, "Needs about %.0f GB free on this drive, and it has %.1f GB.", need / 1e9, room / 1e9);
 	else if (used > 0)
-		std::snprintf(note, sizeof note, "Stopped part way, %.1f GB so far of about 16 GB. Convert starts again, or remove them.", used / 1e9);
+		std::snprintf(note, sizeof note, "Stopped part way, %.1f GB so far of about %.1f GB. Convert starts again, or remove them.", used / 1e9, double(GAME_TEXTURES_GB));
 	else
-		std::snprintf(note, sizeof note, "Normally made after a build. Takes about 16 GB of disk (%.0f GB free), 16 minutes on 4 cores, roughly 33 on a Steam Deck. Less CPU work while playing, shorter stutters where an area starts.", room / 1e9);
+		std::snprintf(note, sizeof note, "Normally made after a build. Takes about %.1f GB of disk (%.0f GB free). Less CPU work while playing, shorter stutters where an area starts.", double(GAME_TEXTURES_GB), room / 1e9);
 	tex_note = TEXTURES ? note : "";
 	tex_action = !TEXTURES || !built || complete || room + used < need ? "" : "Convert";
 	tex_remove = TEXTURES && used > 0;
@@ -1761,7 +1787,9 @@ void App::browse(const std::string& what)
 	const std::string& now = what == "update" ? update_file : what == "keys" ? keys_file : dump;
 	const char* at = !now.empty() ? now.c_str() : dump.empty() ? nullptr : dump.c_str();   // an empty box opens beside the game
 	Ask* ask = new Ask{this, what};
-	if (what == "game" || what == "update" || what == "keys")
+	if (const SDL_DialogFileFilter* own = GameApp::filters(what))
+		SDL_ShowOpenFileDialog(got, ask, window, own, 2, nullptr, false);
+	else if (what == "game" || what == "update" || what == "keys")
 		SDL_ShowOpenFileDialog(got, ask, window, what == "game" ? game : what == "update" ? update : keys, 2, at, false);
 	else
 		SDL_ShowOpenFolderDialog(got, ask, window, at, false);
@@ -1876,7 +1904,8 @@ void App::tick()
 		if (picked)
 		{
 			picked = false;
-			(picked_what == "update" ? update_file : picked_what == "keys" ? keys_file : dump) = picked_path;
+			if (!GameApp::picked(*this, picked_what, picked_path))
+				(picked_what == "update" ? update_file : picked_what == "keys" ? keys_file : dump) = picked_path;
 		}
 	}
 	if (dump_seen != dump + "\n" + update_file + "\n" + keys_file)
@@ -1969,7 +1998,7 @@ void App::tick()
 			if (double(std::filesystem::space(paths.build, ec).available) + folder_bytes(paths.build + "/cache/bc7") >= TEX_NEED)
 				convert_textures();
 			else
-				build_error = "The game is built. Converted textures need about 19.5 GB free on this drive, so it will decode textures as it plays. Free the space, then use Settings.";
+				build_error = "The game is built. Converted textures need about " + std::to_string(std::lround(TEX_NEED / 1e9)) + " GB free on this drive, so it will decode textures as it plays. Free the space, then use Settings.";
 		}
 	}
 	refresh_build();

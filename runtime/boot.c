@@ -65,7 +65,7 @@ M1F(m_expf, expf) M1F(m_exp2f, exp2f) M1F(m_logf, logf) M1F(m_log2f, log2f) M1F(
 M2F(m_atan2f, atan2f) M2F(m_powf, powf) M2F(m_fmodf, fmodf)
 M1D(m_sin, sin) M1D(m_cos, cos) M1D(m_tan, tan)
 M1D(m_exp, exp) M1D(m_log, log) M1D(m_log2, log2) M1D(m_log10, log10)
-M2D(m_pow, pow) M2D(m_fmod, fmod)
+M2D(m_pow, pow) M2D(m_fmod, fmod) M2D(m_atan2, atan2)
 M1F(m_sinhf, sinhf) M1F(m_coshf, coshf) M1F(m_asinhf, asinhf) M1F(m_acoshf, acoshf) M1D(m_sqrt, sqrt)    /* [witchtime] program 1 */
 /* x in v0, the exponent in w0. Without these the game's ldexpf(1.0f, n) / ldexp(1.0, n) answered 1.0 for every n. */
 static void m_ldexpf(Ctx *c) { float r = ldexpf(c->v[0].f[0], (int)c->x[0]); vzero(&c->v[0]); c->v[0].f[0] = r; }
@@ -84,7 +84,7 @@ static const ImportDef base_imports[] = {
     {"atan2f", m_atan2f}, {"powf", m_powf}, {"fmodf", m_fmodf},
     {"sin", m_sin}, {"cos", m_cos}, {"tan", m_tan},
     {"exp", m_exp}, {"log", m_log}, {"log2", m_log2}, {"log10", m_log10},
-    {"pow", m_pow}, {"fmod", m_fmod},
+    {"pow", m_pow}, {"fmod", m_fmod}, {"atan2", m_atan2},
     {"sinhf", m_sinhf}, {"coshf", m_coshf}, {"asinhf", m_asinhf}, {"acoshf", m_acoshf}, {"sqrt", m_sqrt},
     {"ldexpf", m_ldexpf}, {"ldexp", m_ldexp},
 };

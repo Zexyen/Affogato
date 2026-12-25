@@ -605,6 +605,14 @@ pub fn gen(sdk_elf: &Path, roots_file: &Path, gen_dir: &Path, game_exports: Hash
     for (a, n) in &named {
         h += &format!("#define SDKA_{} 0x{:x}ull\n", n, **a - SDK_BASE);
     }
+    if cfg.named.values().any(|n| n == "nvnTextureBuilderGetStorageClass") {
+        // NVN 3.6.0 has no GetRawStorageClass; define as 0 so ag_tables.c compiles and nvn_sdk.c detects 3.6.0
+        for raw in ["nvnTextureBuilderGetRawStorageClass", "nvnTextureGetRawStorageClass"] {
+            if !cfg.named.values().any(|n| n == raw) {
+                h += &format!("#define SDKA_{} 0ull\n", raw);
+            }
+        }
+    }
     if cfg.named.values().any(|n| n.starts_with("nvn")) {
         for (k, v) in nvn_procs::gpu_model(&sdk.im.img)? {
             h += &format!("#define SDKA_{} 0x{:x}ull\n", k, v);

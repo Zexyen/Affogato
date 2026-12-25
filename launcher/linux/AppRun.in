@@ -1,7 +1,7 @@
 #!/bin/sh
 # AppRun of the @AG_NAME@ AppImage (.github/workflows/release.yml): starts this folder's launcher. @AG_NAME@ builds the
 # game from the player's dump into its own folder, which an AppImage run as one file (mounted read-only) cannot write to,
-# so run as one file it copies itself once into a folder @AG_NAME@ beside the AppImage (or in ~/.local/share when that
+# so run as one file it copies itself once into a folder @AG_APPIMAGE_NAME@ beside the AppImage (or in ~/.local/share when that
 # folder is read-only) and plays from there, offline too. A game whose AppImages always kept their files in a folder of
 # ~/.local/share names it in its project.h (PROJECT_APPIMAGE_DIR): the program joins the build, settings and saves there.
 # RecompLauncher unpacks the AppImage when it installs it (APPIMAGE unset).
@@ -10,8 +10,8 @@ home="@AG_APPIMAGE_DIR@"
 if [ -n "$APPIMAGE" ]; then
 	# shortcut: a folder made by an older AppImage is used as it is, the launcher's own update check brings it up to date
 	share="${XDG_DATA_HOME:-$HOME/.local/share}"
-	dir="$(dirname "$APPIMAGE")/@AG_NAME@"
-	[ -w "$(dirname "$APPIMAGE")" ] || dir="$share/@AG_NAME@"
+	dir="$(dirname "$APPIMAGE")/@AG_APPIMAGE_NAME@"
+	[ -w "$(dirname "$APPIMAGE")" ] || dir="$share/@AG_APPIMAGE_NAME@"
 	[ -z "$home" ] || dir="$share/$home"
 	if [ ! -x "$dir/build/@AG_LAUNCHER@" ]; then
 		if [ -e "$dir" ] && [ -z "$home" ]; then

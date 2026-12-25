@@ -398,7 +398,7 @@ static int g_bigpicture = -1;
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     (void)once; (void)ctx;
     GfxOptions *o = arg ? (GfxOptions *)arg : &g_opt;      /* [witchtime] arg: gfx_option_set reads the file again into a copy */
-    int written = 0, unknown = 0, old_low = 0;
+    int written = 0, unknown = 0, old_low = 0, old_wide = 0;
     memset(o, 0, sizeof *o);
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
     o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (AG_TEXTURE_LOD_BIAS still changes the bias) */
@@ -462,7 +462,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "frame_generation_hud")) o->frame_gen_no_hud = !_stricmp(val, "off");      /* [witchtime] issue 119 */
         else if (!_stricmp(key, "frame_generation")) { int k = framegen_of(val); o->frame_gen_on = !_stricmp(val, "on") || (k >= 1 && k <= 3); if (k >= 1 && k <= 3) o->frame_gen_kind = k; }      /* [witchtime] issue 119: off | on (fsr, dlss, warp: on with that generator) */
         else if (!_stricmp(key, "frame_generator")) { int k = framegen_of(val); if (k >= 1 && k <= 3) o->frame_gen_kind = k; }
-        else if (!_stricmp(key, "aspect")) o->aspect_stretch = !_stricmp(val, "stretch");      /* [Recomps#1] */
+        else if (!_stricmp(key, "aspect")) { o->aspect_stretch = !_stricmp(val, "stretch"); old_wide = !_stricmp(val, "wide"); }      /* [Recomps#1] */
         else if (!_stricmp(key, "shader_prepare")) o->shader_prepare = !_stricmp(val, "background") ? 1 : !_stricmp(val, "off") ? 2 : 0;
         else if (!_stricmp(key, "frame_rate")) { int v = atoi(val); o->frame_rate = v <= 0 ? GAME_FPS : v < 30 ? 30 : v > 960 ? 960 : v; }      /* [Recomps#1] arbitrary 30 .. 960 fps */
         else if (!_stricmp(key, "hdr")) o->hdr = !_stricmp(val, "off") ? 1 : !_stricmp(val, "on") ? 2 : 0;      /* [Recomps#1] finding 147 */
@@ -484,6 +484,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         }
     }
     if (f) fclose(f);
+    if (old_wide && o->aspect_ratio == 0.0f) o->aspect_ratio = -1.0f;      /* aspect = wide, of files up to Moon River v0.21.0 (gfx_ini_refresh) */
     if (!o->frame_rate) o->frame_rate = GAME_FPS;
     {   /* AG_FRAME_RATE wins over graphics.ini (30 .. 960) */
         const char *e = getenv("AG_FRAME_RATE");
@@ -687,9 +688,11 @@ int gfx_ini_refresh(const char *path) {
     size_t len, tl = strlen(k_default_ini), n = 0, k0, k1, vs, ve, fs, fe;
     char *b = ini_read_all(path, &len), *out = b ? malloc(tl + 3 * len + 8) : NULL, key[128], line[512], tmp[MAX_PATH + 8], bak[MAX_PATH + 8];
     const char *nl = b && strstr(b, "\r\n") ? "\r\n" : "\n";
-    int stale = 0, tail = 0, ok = 0, low = 0;
+    int stale = 0, tail = 0, ok = 0, low = 0, wide;
     if (!out) { free(b); return 0; }
     if (ini_find(b, len, "profile", &fs, &fe)) { stale = 1; low = fe - fs == 3 && !_strnicmp(b + fs, "low", 3); }      /* the old key goes */
+    wide = ini_find(b, len, "aspect", &fs, &fe) && fe - fs == 4 && !_strnicmp(b + fs, "wide", 4);      /* the old value, now aspect_ratio = auto */
+    if (wide) { stale = 1; if (ini_find(b, len, "aspect_ratio", &fs, &fe) && !(fe - fs == 4 && !strncmp(b + fs, "16:9", 4))) wide = 2; }      /* 2: that key has a shape already */
     for (const char *t = k_default_ini, *e; *t; t = e + 2) {      /* every line of the defaults ends in CRLF */
         e = strchr(t, '\r');
         const char *v = "";
@@ -698,6 +701,8 @@ int gfx_ini_refresh(const char *path) {
             snprintf(key, sizeof key, "%.*s", (int)(k1 - k0), t + k0);
             if (ini_find(b, len, key, &fs, &fe)) { v = b + fs; vn = fe - fs; } else { v = t + vs; vn = ve - vs; stale = 1; }
             const char *lv = low ? old_low_value(key) : NULL;
+            if (wide && !strcmp(key, "aspect")) lv = "keep";
+            if (wide == 1 && !strcmp(key, "aspect_ratio")) lv = "auto";
             if (lv) { v = lv; vn = strlen(lv); }
             tn = vs;
         } else if (tn) {

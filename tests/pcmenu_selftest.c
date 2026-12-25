@@ -656,6 +656,13 @@ int main(int argc, char **argv) {
     assert(strstr(s, "\nshadow_scale = 2\n") && strstr(s, "\nray_tracing = off\n") && strstr(s, "\nvsync = off\n") && gfx_ini_refresh(old) == 0);
     spit(old, "profile = custom\nresolution_scale = 2.0\n");
     assert(gfx_ini_refresh(old) == 1 && !strstr(slurp(old), "profile") && strstr(slurp(old), "\nresolution_scale = 2.0\n"));
+    /* aspect = wide (Moon River up to v0.21.0) is aspect_ratio = auto now, unless that key says a shape */
+    spit(old, "aspect = wide\n");
+    assert(gfx_ini_refresh(old) == 1);
+    s = slurp(old);
+    assert(strstr(s, "\naspect = keep\n") && strstr(s, "\naspect_ratio = auto\n") && gfx_ini_refresh(old) == 0);
+    spit(old, "aspect = wide\naspect_ratio = 21:9\n");
+    assert(gfx_ini_refresh(old) == 1 && strstr(slurp(old), "\naspect_ratio = 21:9\n"));
     {   FILE *cf = fopen("config/graphics.ini", "rb");
         if (cf) {                                          /* the shipped file: LF, and nothing to do at a new install's first start */
             fclose(cf);

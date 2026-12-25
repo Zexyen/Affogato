@@ -14,12 +14,28 @@ fn game_dir(ag: &Path) -> PathBuf {
     ag.join("games/standin")
 }
 
+/// crate::game_hooks: what a game's agbuild/mod.rs may have, and what stands in for it when it does not
+fn game_hooks(rs: &str) -> String {
+    const HOOKS: [(&str, &str, &str); 3] = [
+        // the game's own changes to the lifted C files (build/gen_eh) of its main, after the lift
+        ("pub fn post_lift(", "post_lift", "pub fn post_lift(_: &std::path::Path, _: &mut dyn FnMut(String)) -> Result<(), String> { Ok(()) }"),
+        // `agbuild <word> ...` that Affogato does not know: None when it is not the game's either
+        ("pub fn command(", "command", "pub fn command(_: &[String], _: &std::path::Path) -> Option<Result<(), String>> { None }"),
+        // more compiler arguments for the runtime's C files; an -I folder is below the game's runtime/
+        ("pub const RUNTIME_FLAGS:", "RUNTIME_FLAGS", "pub const RUNTIME_FLAGS: &[&str] = &[];"),
+    ];
+    let one = |&(has, name, or): &(&str, &str, &str)| if rs.contains(has) { format!("    pub use crate::game::{};\n", name) } else { format!("    {}\n", or) };
+    format!("mod game_hooks {{\n{}}}\n", HOOKS.iter().map(one).collect::<String>())
+}
+
 fn main() {
     let ag = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..").canonicalize().unwrap();
     let game = game_dir(&ag);
     let plain = |p: &Path| p.to_str().unwrap().trim_start_matches(r"\\?\").replace('\\', "/"); // Windows' canonical spelling
     let out = Path::new(&env::var("OUT_DIR").unwrap()).join("game.rs");
-    fs::write(out, format!("#[path = {:?}]\nmod game;\n", plain(&game.join("agbuild/mod.rs")))).unwrap();
+    let rs = game.join("agbuild/mod.rs");
+    println!("cargo:rerun-if-changed={}", rs.display());
+    fs::write(out, format!("#[path = {:?}]\nmod game;\n{}", plain(&rs), game_hooks(&fs::read_to_string(&rs).unwrap()))).unwrap();
     println!("cargo:rustc-env=AG_GAME_DIR={}", plain(&game));
     // the project's names (games/<slug>/runtime/project.h) as env!("PROJECT_NAME") and so on
     let h = game.join("runtime/project.h");
@@ -32,6 +48,7 @@ fn main() {
     // runtime/project_names.h has the same default
     let program = name("PROJECT_PROGRAM").map_or_else(|| format!("{}-game", name("PROJECT_SLUG").unwrap()), str::to_string);
     println!("cargo:rustc-env=PROJECT_PROGRAM={}", program);
+    println!("cargo:rustc-env=PROJECT_PACK_EXT={}", name("PROJECT_PACK_EXT").unwrap_or("wtx"));
 
     // `agbuild textures` converts with the runtime's own decoder and BC7 encoder, so the pack holds the blocks the game would make.
     println!("cargo:rerun-if-changed=../../runtime/tex_decode.c");

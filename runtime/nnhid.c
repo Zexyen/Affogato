@@ -702,6 +702,9 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
         if (!g_pad_test && (changed || !(++polls & 15))) prompts_tick();
 #endif
         if (!g_pad_test) game_mash_assist = nnpad_mash_assist();
+#ifdef GAME_PAD_POLL
+        if (!g_pad_test) { void GAME_PAD_POLL(void); GAME_PAD_POLL(); }
+#endif
     }
     if (id == 0) record_or_replay(&buttons, &lx, &ly);
     if (lx < -STICK_MAX / 2) buttons |= 1ull << BTN_SL_LEFT;

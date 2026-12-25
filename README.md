@@ -50,14 +50,18 @@ These are optional. A header is found when it is there, defines what it changes,
 | `runtime/game_panel.h` | The look of the in-game settings panel and the first-start screen | `runtime/pcmenu.c` |
 | `launcher/ui/` | The launcher's own screens, once it has a `launcher.rml`; `LAUNCHER_FONTS` in `project.h` names further fonts | `launcher/ui/` |
 | `launcher/launcher_art.h` | Pictures the launcher's screens draw in code (`game_picture`) | none |
+| `launcher/launcher_app.h` | What those screens do beyond the shared ones (`struct GameApp`): variables, events, file dialogs | none |
 | `launcher/launcher.ico` | The icon of the Windows programs | `launcher/win32/launcher.ico` |
 
 `GAME_COMMANDS` in `project.h` names a function of the game that takes further `<slug>-game <main.elf> --command`s.
 
 For a game that needs more than that, `project.h` also has: `GAME_NNSDK` (`docs/SDK_VERSIONING.md`), `GAME_IMPORTS` (a
 function that registers the game's own SDK imports), `GAME_IMAGE_OPTIONS` (one that writes settings into the loaded program),
-`GAME_PROMPT_TEXTURES` (`prompts.c` paints in the textures' own memory, `runtime/prompts.h`), `GAME_PAD_BIND_IN_PLAY` and
-`PROJECT_APPIMAGE_DIR` (`runtime/project_names.h`).
+`GAME_PROMPT_TEXTURES` (`prompts.c` paints in the textures' own memory, `runtime/prompts.h`), `GAME_PAD_BIND_IN_PLAY`,
+`GAME_SWITCHES` and `GAME_PAD_SWITCHES` (on and off settings of the game's own), `GAME_PAD_POLL`, `GAME_TEX_PACK_DIR` and
+`GAME_FS_HOOKS` (calls into its sources), `GAME_TEXTURES_GB`, `GAME_SCALES` (`runtime/game_options.h` has all of these),
+`PROJECT_APPIMAGE_DIR`, `PROJECT_APPIMAGE_NAME` and `PROJECT_PACK_EXT` (`runtime/project_names.h`). Its `agbuild/mod.rs` may
+have `post_lift`, `command` and `RUNTIME_FLAGS` (`tools/agbuild/build.rs`, `game_hooks`).
 
 ## Starting a game
 
@@ -113,7 +117,7 @@ and with Button prompts on Auto the prompts follow the controller RecompLauncher
 
 None of this calls into a game any more, but some hooks and defaults **must be adapted** in the game folder of each new project (see [`AGENTS.md`](AGENTS.md) and [`docs/SDK_VERSIONING.md`](docs/SDK_VERSIONING.md)):
 
-- **Launcher & Settings UI (generic until the game has its own)**: `launcher/` and `runtime/pcmenu.c` ship with a neutral generic Affogato UI. The game's own goes in `games/<slug>/launcher/` and `games/<slug>/runtime/game_panel.h`. The launcher does not update itself until `PROJECT_REPO` is set. Converted textures are switched off (`TEXTURES` in `launcher/src/app.cpp`) until a game's build tool has a `textures` command.
+- **Launcher & Settings UI (generic until the game has its own)**: `launcher/` and `runtime/pcmenu.c` ship with a neutral generic Affogato UI. The game's own goes in `games/<slug>/launcher/` and `games/<slug>/runtime/game_panel.h`. The launcher does not update itself until `PROJECT_REPO` is set. Converted textures are switched off until a game's `agbuild/mod.rs` finds its textures and `GAME_TEXTURES_GB` in `project.h` says how much space they take.
 - **SDK Version (`docs/SDK_VERSIONING.md`)**: `sdklift_roots.txt`, `nvn_sdk.c`, `nvn_procs.rs`, and `tables.rs` default to nnSdk 13.3.2 / NVN 55.12 and must be verified against your game's `sdk.elf`.
 - **Renderer (`runtime/nvn_vk_m4.c`, `nvn_vk_draw.c`, `nvn_vk_fsr.c`)**: film grain, HDR, the temporal upscalers (FSR 3.1, DLSS, FSR 4, XeSS, TAA) and frame generation find the scene by the game's tonemap and bloom stages (`game_stage_fx`) and by its camera (`game_fsr_*` in `game_shim_eh.c`). `GAME_SCENE_READER` finds the scene without shader hashes, `GAME_SCENE_LDR` is for one drawn in RGBA8. FSR 1, debanding, `color_depth = 16` and HUD upscaling work without a hook.
 - **`graphics.ini` & `controllers.ini` game hooks**: `frame_rate` (arbitrary FPS), `cutscene_fps`, `model_lod`, `effects`, `film_grain`, `aspect_ratio`, `hud_area`, KBM default bindings, and in-game KBM/PlayStation/Xbox button prompts all need game-specific hooks and defaults.
