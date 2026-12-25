@@ -189,7 +189,7 @@ jobs:
 
       - name: The launcher's build runner (tests/build_runner_test.cpp)
         run: |
-          c++ -std=c++17 -I"$AG/launcher/src" -I"$GAME/runtime" -I"$RUNNER_TEMP/sdl3/include" '-DAG_SHARED_DIR=""' '-DAG_UI_DIR="launcher/ui"' \
+          c++ -std=c++17 -I"$AG/launcher/src" -I"$AG/runtime" -I"$GAME/runtime" -I"$RUNNER_TEMP/sdl3/include" '-DAG_SHARED_DIR=""' '-DAG_UI_DIR="launcher/ui"' \
             "$AG"/tests/build_runner_test.cpp "$AG"/launcher/src/{build_runner,config,platform}.cpp -L"$RUNNER_TEMP/sdl3/lib" -lSDL3 -Wl,-rpath,"$RUNNER_TEMP/sdl3/lib" \
             -o "$RUNNER_TEMP/build_runner_test"
           "$RUNNER_TEMP/build_runner_test" "$(mktemp -d)"
