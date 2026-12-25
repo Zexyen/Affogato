@@ -57,7 +57,10 @@ typedef struct {
     int steam_lobby_privacy;/* [affogato] steam_lobby_privacy = friends (0) | public (1) | private (2); live */
     int steam_appid, lan_port;      /* [affogato] steam_appid, lan_port: 0 = auto, the game's own (games/<slug>/runtime/project.h); env AG_STEAM_APPID, AG_LAN_PORT win */
     char lan_host[128];     /* [affogato] lan_host = <address>[:<port>] asked besides the broadcast; env AG_LAN_HOST wins */
+    unsigned switches_off;  /* the game's own on / off keys, bit GAME_SWITCH_x set = off (game_options.h GAME_SWITCHES); live */
 } GfxOptions;
+/* 1 = the game's switch (game_options.h GAME_SWITCHES) is on; any thread, live */
+#define game_switch(id) (!(gfx_options()->switches_off >> (id) & 1))
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: frame_rate (above 60 with AG_PACE_120=0: 60 and the lifted limiter) */
 int gfx_ini_refresh(const char *path);                   /* [witchtime] a new version's comments and keys in the player's file, values kept; 1 = rewritten */

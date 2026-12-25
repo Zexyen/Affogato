@@ -1,5 +1,5 @@
 /* [witchtime] NVN texture storage rules answered by the SDK's own code, ported to Bayonetta 3's sdk (nnSdk / NVN 13.3.2,
- * API 55.12). Same API as B2recomp's port (nvn_sdk.h); the SDK code is lifted from targets/exefs/sdk.elf by
+ * API 55.12), and to nnSdk 7.3.2's with GAME_NNSDK 732 (project.h; from Hotel Luigi): other offsets, under each #if below. Same API as B2recomp's port (nvn_sdk.h); the SDK code is lifted from targets/exefs/sdk.elf by
  * tools/agbuild/src/sdklift.rs. Every address comes from runtime/gen/nvn_sdk_addrs.h, which it writes from the player's
  * own sdk: NVN entry points by name from the proc table, the vtables by their typeinfo names, the format table and
  * chip descriptor by shape (tools/agbuild/src/nvn_procs.rs gpu_model). Nothing here is a hard-coded sdk address.
@@ -30,13 +30,17 @@
 #include "nvn_c4.h"
 #include "nvn_c5.h"
 #include "nvn_sdk_addrs.h"
+#include "project_names.h"
+#ifndef GAME_NNSDK
+#define GAME_NNSDK 1332                       /* the game's nnSdk, 13.3.2: which NVN structures it has (docs/SDK_VERSIONING.md). 732 = 7.3.2 */
+#endif
 
 #define SDK(a) (SDK_BASE + (uint64_t)(a))
 #define P(v) ((uint64_t)(uintptr_t)(v))
 #define FMT_REC 0x30ull
 
 static uint8_t g_dev[0x1c00];                 /* NVNdevice model */
-static uint64_t g_gpu_dev[0x100 / 8];         /* NvRmNvgpuDevice: vtable, HAL object at +0xf0 */
+static uint64_t g_gpu_dev[0x140 / 8];         /* NvRmNvgpuDevice: vtable, HAL object at +0xf0 (7.3.2: +0x130) */
 static uint64_t g_hal[0x38 / 8];              /* NvRmGpu_HwHalFunctions_GM200_Base */
 static volatile LONG g_state;                 /* 0 not built, 1 building, 2 ready */
 
@@ -48,6 +52,15 @@ static void build_model(void) {
     g_hal[0] = SDK(SDKA_vt_hal_gm200);
     g_hal[1] = SDK(SDKA_chip_descriptor);
     g_gpu_dev[0] = SDK(SDKA_vt_nvgpu_device);
+#if GAME_NNSDK == 732
+    /* the chooser is at device +0x920, the HAL's kind method at +0x58 (NOT VERIFIED against 7.3.2's factory) */
+    g_gpu_dev[0x130 / 8] = P(g_hal);
+    *(uint32_t *)(g_dev + 0x90) = 0x10000;
+    *(uint64_t *)(g_dev + 0x928) = P(g_gpu_dev);
+    *(uint32_t *)(g_dev + 0x19a8) = 0;
+    *(uint32_t *)(g_dev + 0x19ac) = 0;
+    g_dev[0x1ac8] = 1;
+#else
     g_gpu_dev[0xf0 / 8] = P(g_hal);
     *(uint32_t *)(g_dev + 0xcc) = 0x10000;
     *(uint64_t *)(g_dev + 0x998) = P(g_gpu_dev);
@@ -55,6 +68,7 @@ static void build_model(void) {
     *(uint32_t *)(g_dev + 0x1a14) = 0;
     *(uint32_t *)(g_dev + 0x1b30) = 0;
     g_dev[0x1b34] = 1;
+#endif
 }
 static void model(void) {
     for (;;) {
@@ -72,7 +86,8 @@ static const uint8_t *fmt_rec(uint32_t format) {
  * +8 device, +0x10 storage pool, +0x18 offset, +0x20 flags, +0x24 target, +0x28 width, +0x2c height, +0x30 depth,
  * +0x34 levels, +0x38 format, +0x3c samples, +0x40 swizzle (4 words), +0x50 depth-stencil mode, +0x54 u16 packaged layout
  * (1 | (word & 0xfff) << 4), +0x58 stride, +0x5c GL texture name, +0x60 packaged data. (B2's 3.6.0: the same fields 8 bytes
- * lower, device at +0, stride and GL name the other way round.) */
+ * lower, device at +0, stride and GL name the other way round. 7.3.2, from its getters [sdk 0x416f20 .. 0x417070, 0x4172d0]:
+ * as 13.3.2 up to +0x50, then +0x58 packaged data, +0x60 u16 packaged layout, +0x64 stride, +0x68 GL texture name.) */
 static void real_builder(uint8_t *rb, const NvnSdkTexBuilder *b) {
     memset(rb, 0, 0x80);
     *(uint64_t *)(rb + 8) = P(g_dev);
@@ -84,9 +99,15 @@ static void real_builder(uint8_t *rb, const NvnSdkTexBuilder *b) {
     *(uint32_t *)(rb + 0x34) = b->levels;
     *(uint32_t *)(rb + 0x38) = b->format;
     *(uint32_t *)(rb + 0x3c) = b->samples;
+#if GAME_NNSDK == 732
+    if (b->has_layout) *(uint16_t *)(rb + 0x60) = (uint16_t)(1u | ((b->layout & 0xfffu) << 4));
+    *(uint32_t *)(rb + 0x64) = b->stride;
+    *(uint32_t *)(rb + 0x68) = b->glname;
+#else
     if (b->has_layout) *(uint16_t *)(rb + 0x54) = (uint16_t)(1u | ((b->layout & 0xfffu) << 4));
     *(uint32_t *)(rb + 0x58) = b->stride;
     *(uint32_t *)(rb + 0x5c) = b->glname;
+#endif
 }
 
 static uint64_t run(Ctx *c, uint64_t fn, const NvnSdkTexBuilder *b, uint64_t x1) {
@@ -114,13 +135,21 @@ void nvn_sdk_texture_sparse_layout(Ctx *c, const NvnSdkTexBuilder *b, uint32_t o
  *              = u32 +0x5a
  *   +0x60 GPU address, +0x78 u16 0xffff (a descriptor slot only for format 0x34): pool results, not part of the storage rules.
  * The pool check (pool byte +0x11 bit 0) is a validity check of the caller's pool. A builder with a GL texture name takes the
- * interop path: not modelled. */
+ * interop path: not modelled.
+ * 7.3.2 [sdk 0x417f80] copies the builder's fields as 3.6.0 did: +8 device, +0x10 pool, +0x18 offset, +0x20 .. +0x50 the same
+ * fields, +0x54 bit 0 / bit 1 = format record +0xe / +0xf non-zero, the layout block at +0x58: kind at +0x70, size at +0x78. */
 static int real_texture(Ctx *c, uint8_t *rt, uint8_t *rb, const NvnSdkTexBuilder *b) {
     if (b->glname) return 0;
     model();
     real_builder(rb, b);
     memset(rt, 0, 0xc0);
     const uint8_t *fr = fmt_rec(b->format);
+#if GAME_NNSDK == 732
+    memcpy(rt + 8, rb + 8, 8);
+    memcpy(rt + 0x20, rb + 0x20, 0x34);
+    rt[0x54] = (uint8_t)((fr[0xe] ? 1 : 0) | (fr[0xf] ? 2 : 0));
+    c->x[0] = P(rt + 0x58); c->x[1] = P(rb);
+#else
     *(uint64_t *)(rt + 8) = P(g_dev);
     *(uint64_t *)(rt + 0x18) = (uint64_t)(b->levels & 0xff) << 48 | (uint64_t)(b->samples & 0xff) << 56;
     *(uint64_t *)(rt + 0x20) = b->width | (uint64_t)(b->height & 0xffff) << 32 | (uint64_t)(b->depth & 0xffff) << 48;
@@ -128,6 +157,7 @@ static int real_texture(Ctx *c, uint8_t *rt, uint8_t *rb, const NvnSdkTexBuilder
                  (uint64_t)(fr[0xe] != 0) << 46 | (uint64_t)(fr[0xf] != 0) << 47;
     memcpy(rt + 0x28, &h, 6);
     c->x[0] = P(rt + 0x48); c->x[1] = P(rb);
+#endif
     sdk_dispatch(c, SDK(SDKA_texture_layout));
     return 1;
 }

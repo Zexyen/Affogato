@@ -90,7 +90,7 @@ const std::vector<SettingDef>& setting_defs()
 			{{"auto", "Auto"}, {"display", "Display"}, {"clock", "Clock"}, {"off", "Off"}, {"on", "On"}, {"mailbox", "Mailbox"}}, 0},
 		{"frame_rate", "Frame rate", "30 to 960 fps (any integer in graphics.ini); next start",
 			{{"30", "30 fps"}, {"40", "40 fps"}, {"60", "60 fps"}, {"90", "90 fps"}, {"120", "120 fps"}, {"144", "144 fps"}, {"165", "165 fps"}, {"180", "180 fps"},
-			 {"240", "240 fps"}, {"360", "360 fps"}, {"480", "480 fps"}, {"720", "720 fps"}, {"960", "960 fps"}}, 0, "60"},
+			 {"240", "240 fps"}, {"360", "360 fps"}, {"480", "480 fps"}, {"720", "720 fps"}, {"960", "960 fps"}}, 0, GAME_STR(GAME_FPS)},
 		{"cutscene_fps", "Cutscene frame rate", "30 or 60 fps when frame rate is 60; matches target above 60",
 			{{"30", "30 fps"}, {"60", "60 fps"}}, 0},
 		{"graphics_preset", "Graphics preset", "Sets the quality settings below together; each can still be changed after",
@@ -164,7 +164,10 @@ const std::vector<SettingDef>& setting_defs()
 		{"audio_output", "Audio output", "Surround sends the game's own 5.1 mix to your sound device; next start", {{"stereo", "Stereo"}, {"surround", "Surround (5.1)"}}, 4, "stereo"},
 		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
 			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
-		{"multiplayer", "Play over", "The game's local wireless play with other players: Steam lobbies (Steam must be running) or this network", {{"off", "Off"}, {"steam", "Steam"}, {"lan", "LAN"}}, 4, "off"},
+#define SWITCH_OPTION(id, key, name, note, help) {key, name, note, {{"on", "On"}, {"off", "Off"}}, 4},
+		GAME_SWITCHES(SWITCH_OPTION)
+#undef SWITCH_OPTION
+		{"multiplayer", "Play over", "The game's local wireless play with other players: Steam lobbies (Steam must be running) or this network", {{"off", "Off"}, {"steam", "Steam"}, {"lan", "LAN"}}, 4, GAME_MP_DEFAULT},
 		{"steam_lobby_privacy", "Steam lobby privacy", "Who sees and can join a room you host over Steam", {{"friends", "Friends only"}, {"public", "Public"}, {"private", "Private"}}, 4, "friends"},
 		// the launcher's own (config/launcher.ini; the game never reads it): App::sound, update::check
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
@@ -713,7 +716,7 @@ void App::bind_model()
 	c.BindEventCallback("get_xess", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { get_runtimes("intel"); });
 	c.BindEventCallback("create_shortcut", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
 		// the release's own launcher at the top, which an update keeps in place; a checkout without one: this program
-		std::string top = paths.repo + "/" PROJECT_SLUG "-launcher" AG_EXE, said;
+		std::string top = paths.repo + "/" PROJECT_LAUNCHER AG_EXE, said;
 		const char* desktop = SDL_GetUserFolder(SDL_FOLDER_DESKTOP);
 		create_shortcut(desktop ? desktop : "", is_program(top) ? top : paths.self, paths.ui + "/img/icon.png", &said);
 		shortcut_note = said;

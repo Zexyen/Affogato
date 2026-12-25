@@ -31,7 +31,7 @@ typedef struct {
     unsigned words;
     char *s; size_t len, cap;                 /* body being emitted */
     int fail; char why[200], failop[40];
-    uint32_t cbufs, in_attr, out_attr, tex_units, clip_out, ssbos;
+    uint32_t cbufs, in_attr, out_attr, patch_attr, tex_units, clip_out, ssbos;
     uint8_t regs[256], preds[8], in_comp[32], in_mode[32];
     int uses_gmem, uses_gstore, uses_cc, uses_layer_out, uses_vp_out, uses_psize, uses_lmem, insns, blocks, any_jump, uses_alpha, alpha_elided;
     uint8_t *reach, *leader;
@@ -240,7 +240,7 @@ static int tess_stage(const Mx *e) { return e->in->stage == MX_TESS_CONTROL || e
 /* vx: the vertex of a tessellation stage's input arrays (ALD's vertex register), NULL elsewhere */
 static const char *attr_in(Mx *e, unsigned a, const char *vx) {
     unsigned c = (a >> 2) & 3, st = (unsigned)e->in->stage;
-    const char *ix = tess_stage(e) ? S(e, "[%s]", vx ? vx : "0u") : "";
+    const char *ix = tess_stage(e) || st == MX_GEOMETRY ? S(e, "[%s]", vx ? vx : "0u") : "";
     if (a >= 0x80 && a < 0x280) {
         unsigned n = (a - 0x80) >> 4;
         e->in_attr |= 1u << n;
@@ -252,6 +252,11 @@ static const char *attr_in(Mx *e, unsigned a, const char *vx) {
         if (a >= 0x70 && a < 0x80) return S(e, "U(gl_in%s.gl_Position[%u])", ix, c);
         if (a == 0x60) return "uint(gl_PrimitiveID)";
         if (st == MX_TESS_EVAL && (a == 0x2f0 || a == 0x2f4)) return S(e, "U(gl_TessCoord[%u])", (a - 0x2f0) >> 2);
+    }
+    if (st == MX_GEOMETRY) {                         /* the input primitive's vertices (ALD's vertex register) */
+        if (a >= 0x70 && a < 0x80) return S(e, "U(gl_in%s.gl_Position[%u])", ix, c);
+        if (a == 0x6c) return S(e, "U(gl_in%s.gl_PointSize)", ix);
+        if (a == 0x60) return "uint(gl_PrimitiveIDIn)";
     }
     if (st == MX_FRAGMENT) {
         if (a >= 0x70 && a < 0x80 && c < 2 && e->in->screen_scale && e->in->target == 1) { e->uses_fcs = 1; return S(e, c ? "U(mx_fcy())" : "U(mx_fcx())"); }      /* track O: the game's pixel position */
@@ -293,7 +298,11 @@ static void attr_out(Mx *e, unsigned a, const char *v) {
         else fail(e, "attribute store", "tessellation control store to attribute 0x%x", a);
         return;
     }
-    if (st != MX_VERTEX && st != MX_TESS_EVAL) { fail(e, "attribute store", "attribute store in stage %d", e->in->stage); return; }
+    if (st == MX_GEOMETRY) {                         /* the vertex being built: OUT emits it */
+        if (a == 0x6c) { emit(e, " gl_PointSize = F(%s);", v); return; }
+        if (a == 0x60) { emit(e, " gl_PrimitiveID = int(%s);", v); return; }
+    }
+    if (st != MX_VERTEX && st != MX_TESS_EVAL && st != MX_GEOMETRY) { fail(e, "attribute store", "attribute store in stage %d", e->in->stage); return; }
     if (a >= 0x70 && a < 0x80) emit(e, " gl_Position[%u] = F(%s);", c, v);
     else if (a >= 0x80 && a < 0x280) { e->out_attr |= 1u << ((a - 0x80) >> 4); emit(e, " out_attr%u[%u] = F(%s);", (a - 0x80) >> 4, c, v); }
     else if (a == 0x6c && st == MX_TESS_EVAL) emit(e, " /* point size 0x6c ignored (no point mode) */");
@@ -317,7 +326,11 @@ static const char *patch_attr(Mx *e, unsigned p, int write) {
     const char *lv;
     if (p < 4) lv = S(e, "gl_TessLevelOuter[%u]", p);
     else if (p < 6) lv = S(e, "gl_TessLevelInner[%u]", p - 4);
-    else { fail(e, "patch attribute", "generic patch attribute %u (shortcut: not declared; B3's 29 control stages have only the 6 levels)", p); return "0u"; }
+    else if (p >= 8 && p < 128) {
+        unsigned k = (p - 8) >> 2, c = (p - 8) & 3;
+        e->patch_attr |= 1u << k;
+        lv = S(e, "patch_attr%u[%u]", k, c);
+    } else { fail(e, "patch attribute", "generic patch attribute %u out of range", p); return "0u"; }
     return write ? lv : S(e, "U(%s)", lv);
 }
 
@@ -425,11 +438,11 @@ static void tex_store_pair(Mx *e, unsigned mask, unsigned rd0, unsigned rd1, int
 static const char *tv_decl(int is_int, int sint) { return is_int ? (sint ? "ivec4 tv = " : "uvec4 tv = ") : "vec4 tv = "; }
 
 /* TEX (bound): coords at Ra, then [lod/bias] [offset] [dref] from Rb */
-static void op_tex(Mx *e, uint64_t i) {
-    unsigned t = MXB(i, 28, 3), mask = MXB(i, 31, 4), dc = MXB(i, 50, 1), aoffi = MXB(i, 54, 1), blod = MXB(i, 55, 3), meta = MXB(i, 20, 8);
-    int unit = tex_unit(e, i), dim;
+static void op_tex_unit(Mx *e, uint64_t i, int unit, unsigned aoffi, unsigned blod, unsigned lc, unsigned meta) {
+    unsigned t = MXB(i, 28, 3), mask = MXB(i, 31, 4), dc = MXB(i, 50, 1);
+    int dim;
     if (unit < 0) return;
-    if (MXB(i, 58, 1)) { fail(e, "TEX.LC", "TEX with LOD clamp"); return; }
+    if (lc) { fail(e, "TEX.LC", "TEX with LOD clamp"); return; }
     if (blod == 4 || blod == 5 || !k_tex_base[t]) { fail(e, "TEX", "TEX type %u lod mode %u", t, blod); return; }
     const char *coords = tex_coords(e, t, MXB(i, 8, 8), &dim), *lod = NULL, *off = NULL, *dref = NULL;
     if (blod >= 2) lod = FR(e, meta++);
@@ -454,6 +467,8 @@ static void op_tex(Mx *e, uint64_t i) {
     tex_store_mask(e, mask, MXB(i, 0, 8), is_int);
     if (MXB(i, 51, 3) != 7) emit(e, " %s = true;", PD(e, MXB(i, 51, 3)));     /* sparse residency: always resident */
 }
+
+static void op_tex(Mx *e, uint64_t i) { op_tex_unit(e, i, tex_unit(e, i), MXB(i, 54, 1), MXB(i, 55, 3), MXB(i, 58, 1), MXB(i, 20, 8)); }
 
 /* TEXS: compact sample, 14 encodings (suyu texture_fetch_swizzled.cpp) */
 static void op_texs(Mx *e, uint64_t i) {
@@ -567,9 +582,9 @@ static void op_tlds(Mx *e, uint64_t i) {
 }
 
 /* TLD4 (bound): gather */
-static void op_tld4(Mx *e, uint64_t i) {
-    unsigned t = MXB(i, 28, 3), mask = MXB(i, 31, 4), dc = MXB(i, 50, 1), meta = MXB(i, 20, 8), comp = MXB(i, 56, 2), ot = MXB(i, 54, 2);
-    int unit = tex_unit(e, i), dim;
+static void op_tld4_unit(Mx *e, uint64_t i, int unit, unsigned comp, unsigned ot, unsigned meta) {
+    unsigned t = MXB(i, 28, 3), mask = MXB(i, 31, 4), dc = MXB(i, 50, 1);
+    int dim;
     if (unit < 0) return;
     if (t != 2 && t != 3 && t != 6 && t != 7) { fail(e, "TLD4", "gather on texture type %u", t); return; }
     if (ot == 3 || (ot == 2 && t != 2 && t != 3)) { fail(e, "TLD4.PTP", "gather offset mode %u on texture type %u", ot, t); return; }
@@ -713,6 +728,54 @@ static const char *img_qualifier(uint16_t fmt, int *cls) {
     if (cls) *cls = 0;
     for (size_t k = 0; k < sizeof t / sizeof t[0]; k++) if (t[k].gl == fmt) { if (cls) *cls = t[k].cls; return t[k].q; }
     return NULL;
+}
+
+static void op_tld4(Mx *e, uint64_t i) { op_tld4_unit(e, i, tex_unit(e, i), MXB(i, 56, 2), MXB(i, 54, 2), MXB(i, 20, 8)); }
+
+/* TEX (b) / TLD4 (b): the texture handle is in the first meta register (suyu texture_fetch.cpp, texture_gather.cpp). The
+ * stages that use them (Luigi's Mansion 3) index an array of samplers: the handle is loaded from the bound-texture table,
+ * "LDC c2[32 + 8 * first unit + index * 8]", which the Vulkan target answers with the UNIT NUMBER instead of a handle word
+ * (MXOP_LDC below). So the instruction becomes a switch over the array's units, each case the bound form for that unit.
+ * The array's first unit comes from the load that last wrote the handle register (in code order, as handle_slot); its
+ * end is the next unit the stage names in a bound texture instruction or in another such load, else the last unit. */
+static int bindless_first_unit(Mx *e, unsigned pc, unsigned reg) {
+    for (unsigned k = pc - 1; k >= 1 && k < pc; k--) {
+        if (k % 4 == 0) continue;                                  /* scheduling words */
+        uint64_t j = *(const uint64_t *)(e->base + (size_t)k * 8);
+        int o = decode(j);
+        if (o != MXOP_LDC || MXB(j, 0, 8) != reg) continue;        /* shortcut: only loads are looked at; a handle moved through another register is not followed */
+        int off = (int)(int16_t)MXB(j, 20, 16);
+        return MXB(j, 36, 5) == 2 && MXB(j, 48, 3) == 4 && off >= 32 && off < 32 + 8 * 32 && !(off & 7) ? (off - 32) / 8 : -1;
+    }
+    return -1;
+}
+static int bindless_end_unit(Mx *e, int first) {
+    int end = 32;
+    for (unsigned k = 1; k < e->words; k++) {
+        if (k % 4 == 0 || !e->reach[k]) continue;
+        uint64_t j = *(const uint64_t *)(e->base + (size_t)k * 8);
+        int o = decode(j), u = -1;
+        if (o == MXOP_LDC) { int off = (int)(int16_t)MXB(j, 20, 16); if (MXB(j, 36, 5) == 2 && off >= 32 && !(off & 7)) u = (off - 32) / 8; }
+        else if (o == MXOP_TEX || o == MXOP_TEXS || o == MXOP_TLD || o == MXOP_TLDS || o == MXOP_TLD4 || o == MXOP_TLD4S || o == MXOP_TMML || o == MXOP_TXD || o == MXOP_TXQ) {
+            unsigned off = MXB(j, 36, 13); if (off >= 8 && !(off & 1)) u = (int)(off - 8) / 2; }
+        if (u > first && u < end) end = u;
+    }
+    return end;
+}
+static void op_bindless(Mx *e, unsigned pc, uint64_t i, int gather) {
+    unsigned meta = MXB(i, 20, 8);
+    int first = bindless_first_unit(e, pc, meta);
+    if (e->in->target != 1 || first < 0) { fail(e, gather ? "TLD4 (b)" : "TEX (b)", "texture handle in r%u is not loaded from the bound-texture table", meta); return; }
+    int end = bindless_end_unit(e, first);
+    emit(e, "switch (%s) {", X(e, meta));
+    for (int u = first; u < end && !e->fail; u++) {
+        emit(e, " case %du: {", u);
+        e->cbufs |= 4; e->tex_units |= 1u << u;
+        if (gather) op_tld4_unit(e, i, u, MXB(i, 38, 2), MXB(i, 36, 2), meta + 1);
+        else op_tex_unit(e, i, u, MXB(i, 36, 1), MXB(i, 37, 3), MXB(i, 40, 1), meta + 1);
+        emit(e, " } break;");
+    }
+    emit(e, " default: break; }");
 }
 
 /* [witchtime] SULD / SUST with the image handle in a register: B3's shaders load that register from the bound image slot's
@@ -1292,6 +1355,8 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         int off = (int)(int16_t)MXB(i, 20, 16);
         if (mode != 0) { fail(e, "LDC.IS", "LDC mode %u", mode); break; }
         if (cb == 0 && c0_unbacked(e) && sz <= 5) { emit(e, "%s = 0u;", DST); if (sz == 5) emit(e, " %s = 0u;", D(e, rd == 255 ? 255 : rd + 1)); break; }      /* finding 124 */
+        if (cb == 2 && e->in->target == 1 && sz == 4 && off >= 32 && off < 32 + 8 * 32 && !(off & 7)) {      /* a bound-texture handle (op_bindless): the unit number */
+            emit(e, "%s = (%s + 0x%08xu - 32u) >> 3;", DST, A8, (uint32_t)off); break; }
         e->cbufs |= 1u << cb;
         if (e->in->cb_ubo) emit(e, "uint ad = %s + 0x%08xu, w = c%u[ad >> 4][(ad >> 2) & 3u];", A8, (uint32_t)off, cb);
         else emit(e, "uint ad = %s + 0x%08xu, w = c%u[ad >> 2];", A8, (uint32_t)off, cb);
@@ -1311,7 +1376,12 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
     case MXOP_ALD: {
         unsigned a = MXB(i, 20, 10), n = MXB(i, 47, 2) + 1, rd = MXB(i, 0, 8);
         if (MXB(i, 8, 8) != 255) { fail(e, "ALD.indexed", "indexed attribute load"); break; }
-        if (e->in->stage == MX_GEOMETRY) { fail(e, "ALD (vertex array)", "attribute load in stage %d", e->in->stage); break; }
+        if (e->in->stage == MX_GEOMETRY) {       /* the vertex of the input primitive in bits 39..46, as the tessellation stages' */
+            const char *vx = X(e, MXB(i, 39, 8));
+            if (MXB(i, 31, 1) || MXB(i, 32, 1)) { fail(e, "ALD.P/.O", "patch or output attribute load in a geometry stage"); break; }
+            for (unsigned k = 0; k < n && !e->fail; k++) { const char *v = attr_in(e, a + k * 4, vx); if (rd != 255 && !e->fail) emit(e, " %s = %s;", D(e, rd + k), v); }
+            break;
+        }
         if (tess_stage(e)) {                     /* [witchtime] as suyu: vertex register bits 39..46; .P (31) a patch attribute, .O (32) the
                                                   * control stage's own outputs */
             const char *vx = X(e, MXB(i, 39, 8));
@@ -1553,6 +1623,14 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
     case MXOP_TLD: op_tld(e, i); break;
     case MXOP_TLDS: op_tlds(e, i); break;
     case MXOP_TLD4: op_tld4(e, i); break;
+    case MXOP_OUT_reg: case MXOP_OUT_imm: case MXOP_OUT_cbuf:      /* suyu output_geometry.cpp: bit 39 emits the vertex, bit 40 ends the strip; the result register reads 0 */
+        if (e->in->stage != MX_GEOMETRY) { fail(e, "OUT", "OUT outside a geometry stage"); break; }
+        if (MXB(i, 39, 1)) emit(e, " EmitVertex();");
+        if (MXB(i, 40, 1)) emit(e, " EndPrimitive();");
+        if (MXB(i, 0, 8) != 255) emit(e, " %s = 0u;", DST);
+        break;
+    case MXOP_TEX_b: op_bindless(e, pc, i, 0); break;
+    case MXOP_TLD4_b: op_bindless(e, pc, i, 1); break;
     case MXOP_TLD4S: op_tld4s(e, i); break;
     case MXOP_TMML: op_tmml(e, i); break;
     case MXOP_TXD: op_txd(e, i); break;
@@ -1941,7 +2019,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
         static const unsigned hw[6] = {0, 4, 3, 1, 2, 0};          /* hardware stage order: vertex, tess control, tess eval, geometry, fragment */
         e->ssbo_word0 = in->stage == MX_COMPUTE ? 0x310 / 4 : (0x110 + 0x100 * hw[in->stage]) / 4;
     }
-    if (in->stage == MX_GEOMETRY) fail(e, "geometry stage", "stage %d is not supported", in->stage);
+    if (in->stage == MX_GEOMETRY && (in->target != 1 || in->gs_prim > 2)) fail(e, "geometry stage", "geometry stage for target %d, input primitive %u", in->target, in->gs_prim);
     if (in->stage == MX_TESS_EVAL && !(in->tess_prim == 4 || in->tess_prim == 7 || in->tess_prim == 0x8e7a)) fail(e, "tessellation mode", "primitive mode 0x%x", in->tess_prim);
 
     /* the code that ends the shader (EXIT): fragment outputs from the registers, alpha test, depth */
@@ -2082,6 +2160,11 @@ int mx_translate(const MxIn *in, MxOut *out) {
         }
         insn(e, pc, MXW(pc));
     }
+    if (in->stage == MX_VERTEX || tess_stage(e) || in->stage == MX_GEOMETRY) e->out_attr |= in->force_out;      /* declared and set to (0, 0, 0, 1) below */
+    if (!e->fail && tess_stage(e)) {
+        uint32_t ov = e->patch_attr & (in->stage == MX_TESS_CONTROL ? e->out_attr : e->in_attr);
+        if (ov) fail(e, "patch attribute", "generic patch attribute overlaps per-vertex attribute mask 0x%x", ov);
+    }
     if (e->fail) {
         snprintf(out->why, sizeof out->why, "%s", e->why);
         snprintf(out->op, sizeof out->op, "%s", e->failop);
@@ -2094,7 +2177,6 @@ int mx_translate(const MxIn *in, MxOut *out) {
         Mx h;
         memset(&h, 0, sizeof h);
         h.in = in;
-        if (in->stage == MX_VERTEX || tess_stage(e)) e->out_attr |= in->force_out;      /* declared and set to (0, 0, 0, 1) below */
         const int vk = in->target == 1;
         const char *set0 = vk ? "set = 0, " : "", *set1 = vk ? "set = 1, " : "";
         /* [witchtime] SignedZeroInfNanPreserve: without it AMD's Windows driver may assume no NaN / Inf and fold away the isnan and
@@ -2104,7 +2186,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
         else
         emit(&h, "#version 460 compatibility\n#extension GL_ARB_bindless_texture : require\n#extension GL_NV_gpu_shader5 : enable\n#extension GL_ARB_gpu_shader_int64 : enable\n"
                  "#extension GL_ARB_shader_ballot : enable\n#extension GL_ARB_shader_group_vote : enable\n#extension GL_EXT_texture_shadow_lod : enable\n");
-        if (e->uses_layer_out || e->uses_vp_out) emit(&h, "#extension GL_ARB_shader_viewport_layer_array : require\n");
+        if ((e->uses_layer_out || e->uses_vp_out) && in->stage != MX_GEOMETRY) emit(&h, "#extension GL_ARB_shader_viewport_layer_array : require\n");
         if (vk && e->uses_sg) emit(&h, "#extension GL_KHR_shader_subgroup_basic : require\n#extension GL_KHR_shader_subgroup_ballot : require\n#extension GL_KHR_shader_subgroup_shuffle : require\n");
         if (vk && e->uses_quad && !e->seq) emit(&h, "#extension GL_KHR_shader_subgroup_basic : require\n#extension GL_KHR_shader_subgroup_vote : require\n#extension GL_KHR_shader_subgroup_arithmetic : require\n");
         int wm_sg = vk && in->stage == MX_COMPUTE && e->uses_gstore && in->track_writes && !in->no_wave;
@@ -2167,6 +2249,23 @@ int mx_translate(const MxIn *in, MxOut *out) {
             else emit(&h, "in gl_PerVertex { vec4 gl_Position; } gl_in[gl_MaxPatchVertices];\n");
             for (unsigned n = 0; n < 32; n++) if (e->in_attr >> n & 1) emit(&h, "layout(location = %u) in vec4 in_attr%u[];\n", n, n);
             if (in->stage == MX_TESS_CONTROL) for (unsigned n = 0; n < 32; n++) if (e->out_attr >> n & 1) emit(&h, "layout(location = %u) out vec4 out_attr%u[];\n", n, n);
+            for (unsigned n = 0; n < 30; n++) if (e->patch_attr >> n & 1) emit(&h, "layout(location = %u) patch %s vec4 patch_attr%u;\n", n, in->stage == MX_TESS_CONTROL ? "out" : "in", n);
+        }
+        if (in->stage == MX_GEOMETRY) {
+            /* Program header (suyu ProgramHeader): byte 0x0b threads per input primitive (invocations), word 3 bits 24..27 the
+             * output topology (1 points, 6 line strip, 7 triangle strip), word 4 bits 0..11 the most vertices it emits. The
+             * input primitive is the draw's (MxIn.gs_prim).
+             * shortcut: the built-in input block is {gl_Position, gl_PointSize}, what a vertex stage here writes; one that also
+             * writes clip distances does not match. Outputs keep their values across EmitVertex on the console; GLSL leaves
+             * them undefined, so a stage that emits twice without storing again would show it. */
+            uint32_t w3, w4;
+            memcpy(&w3, in->code + 12, 4); memcpy(&w4, in->code + 16, 4);
+            unsigned topo = (w3 >> 24) & 15, maxv = w4 & 0xfff, inv = in->code[0x0b];
+            emit(&h, "layout(%s%s%s) in;\n", in->gs_prim == 0 ? "points" : in->gs_prim == 1 ? "lines" : "triangles", inv > 1 ? S(e, ", invocations = %u", inv) : "", "");
+            emit(&h, "layout(%s, max_vertices = %u) out;\n", topo == 1 ? "points" : topo == 6 ? "line_strip" : "triangle_strip", maxv ? maxv : 1u);
+            emit(&h, "in gl_PerVertex { vec4 gl_Position; float gl_PointSize; } gl_in[];\nout gl_PerVertex { vec4 gl_Position; float gl_PointSize; };\n");
+            for (unsigned n = 0; n < 32; n++) if (e->in_attr >> n & 1) emit(&h, "layout(location = %u) in vec4 in_attr%u[];\n", n, n);
+            for (unsigned n = 0; n < 32; n++) if (e->out_attr >> n & 1) emit(&h, "layout(location = %u) out vec4 out_attr%u;\n", n, n);
         }
         if (in->stage == MX_VERTEX || in->stage == MX_TESS_EVAL) {
             int nclip = 0;
@@ -2277,6 +2376,10 @@ int mx_translate(const MxIn *in, MxOut *out) {
         size_t body_at = h.len;
         emit(&h, pv ? "void mx_body() {\n" : "void main() {\n");
         if (in->stage == MX_TESS_CONTROL) for (unsigned n = 0; n < 32; n++) if (e->out_attr >> n & 1) emit(&h, " out_attr%u[gl_InvocationID] = vec4(0.0, 0.0, 0.0, 1.0);\n", n);
+        if (in->stage == MX_GEOMETRY) {
+            emit(&h, " gl_Position = vec4(0.0, 0.0, 0.0, 1.0); gl_PointSize = 1.0;\n");
+            for (unsigned n = 0; n < 32; n++) if (e->out_attr >> n & 1) emit(&h, " out_attr%u = vec4(0.0, 0.0, 0.0, 1.0);\n", n);
+        }
         if (in->stage == MX_VERTEX || in->stage == MX_TESS_EVAL) {
             emit(&h, " gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n");
             if (vk && in->stage == MX_VERTEX) emit(&h, " gl_PointSize = mx_point_size;\n");
@@ -2362,4 +2465,195 @@ done:
     free(e->s); free(e->reach); free(e->leader); free(e->qlead); free(e->bar_lead); free(e->jt); free(e->stk_of); free(e->stks); free(e->be_t); free(e->be_s); free(e->rstk);
     free(e);
     return res != NULL;
+}
+
+/* Single-pass static scan of Maxwell SASS to infer which texture units are sampled as integer textures.
+ * Used at program handover so integer-sampler variants (and their GPL stage libraries) are pre-compiled on
+ * workers before the first draw binds an integer texture to those units. */
+uint32_t mx_infer_int_tex(const MxIn *in, uint32_t *sint_tex) {
+    if (sint_tex) *sint_tex = 0;
+    if (!in || !in->code) return 0;
+    int hdr = in->stage == MX_COMPUTE ? 0 : 0x50;
+    if (in->code_len < hdr + 8) return 0;
+    int n = (in->code_len - hdr) / 8;
+    uint32_t reg_u[256];
+    int int_v[32], flt_v[32], sint_v[32], uint_v[32];
+    memset(reg_u, 0, sizeof reg_u);
+    memset(int_v, 0, sizeof int_v);
+    memset(flt_v, 0, sizeof flt_v);
+    memset(sint_v, 0, sizeof sint_v);
+    memset(uint_v, 0, sizeof uint_v);
+#define MXI_VOTE(arr, r) do { unsigned r_ = (r); if (r_ < 255 && reg_u[r_]) { uint32_t m_ = reg_u[r_]; while (m_) { int u_ = __builtin_ctz(m_); m_ &= m_ - 1; (arr)[u_]++; } } } while (0)
+#define MXI_INT(r) MXI_VOTE(int_v, r)
+#define MXI_FLT(r) MXI_VOTE(flt_v, r)
+#define MXI_SGN(r, sgn) do { if (sgn) MXI_VOTE(sint_v, r); else MXI_VOTE(uint_v, r); } while (0)
+#define MXI_CLR(r) do { unsigned r_ = (r); if (r_ < 255) reg_u[r_] = 0; } while (0)
+    for (int i = 0; i < n; i++) {
+        if ((i & 3) == 0) continue;                /* scheduling word */
+        uint64_t ins;
+        memcpy(&ins, in->code + hdr + (size_t)i * 8, 8);
+        int op = decode(ins);
+        unsigned rd = (unsigned)MXB(ins, 0, 8), ra = (unsigned)MXB(ins, 8, 8);
+        unsigned rb = (unsigned)MXB(ins, 20, 8), rc = (unsigned)MXB(ins, 39, 8);
+        if (op == MXOP_TEX || op == MXOP_TLD || op == MXOP_TLD4 || op == MXOP_TXD) {
+            unsigned off = (unsigned)MXB(ins, 36, 13), wmask = (unsigned)MXB(ins, 31, 4);
+            int unit = off >= 8 && ((off - 8) & 1) == 0 && (off - 8) / 2 < 32 ? (int)((off - 8) / 2) : -1;
+            int shadow = (op == MXOP_TEX || op == MXOP_TLD4) && MXB(ins, 50, 1);
+            if (shadow && unit >= 0) flt_v[unit]++;
+            uint32_t m = (!shadow && unit >= 0) ? (1u << unit) : 0;
+            unsigned r = rd;
+            for (unsigned c = 0; c < 4; c++) if (wmask >> c & 1) {
+                if (r < 255) reg_u[r] = m;
+                if (r < 255) r++;
+            }
+            continue;
+        }
+        if (op == MXOP_TEXS || op == MXOP_TLDS || op == MXOP_TLD4S) {
+            static const uint8_t rg[8] = {1, 2, 4, 8, 3, 9, 10, 12}, rgba[5] = {7, 11, 13, 14, 15};
+            unsigned off = (unsigned)MXB(ins, 36, 13), rd1 = (unsigned)MXB(ins, 28, 8), sw = (unsigned)MXB(ins, 50, 3);
+            unsigned enc = (unsigned)MXB(ins, 53, 4);
+            int unit = off >= 8 && ((off - 8) & 1) == 0 && (off - 8) / 2 < 32 ? (int)((off - 8) / 2) : -1;
+            int shadow = (op == MXOP_TEXS && (enc == 4 || enc == 5 || enc == 6 || enc == 9)) || (op == MXOP_TLD4S && MXB(ins, 50, 1));
+            int f16 = !MXB(ins, 59, 1);
+            unsigned mask = op == MXOP_TLD4S ? 0xfu : (rd1 == 255 ? rg[sw] : (sw < 5 ? rgba[sw] : 0u));
+            if ((shadow || f16) && unit >= 0) flt_v[unit]++;
+            uint32_t m = (!shadow && !f16 && unit >= 0) ? (1u << unit) : 0;
+            if (f16) {
+                MXI_CLR(rd); MXI_CLR(rd1);
+            } else {
+                unsigned idx = 0;
+                for (unsigned c = 0; c < 4; c++) if (mask >> c & 1) {
+                    unsigned r = idx == 0 ? rd : idx == 1 ? (rd == 255 ? 255 : rd + 1) : idx == 2 ? rd1 : (rd1 == 255 ? 255 : rd1 + 1);
+                    if (r < 255) reg_u[r] = m;
+                    idx++;
+                }
+            }
+            continue;
+        }
+        switch (op) {
+        case MXOP_MOV_reg: if (rd < 255) reg_u[rd] = rb < 255 ? reg_u[rb] : 0; break;
+        case MXOP_MOV_cbuf: case MXOP_MOV_imm: case MXOP_MOV32I: MXI_CLR(rd); break;
+        case MXOP_SEL_reg: if (rd < 255) reg_u[rd] = (ra < 255 ? reg_u[ra] : 0) | (rb < 255 ? reg_u[rb] : 0); break;
+        case MXOP_SEL_cbuf: case MXOP_SEL_imm: case MXOP_SHFL: if (rd < 255) reg_u[rd] = ra < 255 ? reg_u[ra] : 0; break;
+
+        /* Float consumers */
+        case MXOP_FADD_reg: case MXOP_FMUL_reg: case MXOP_FMNMX_reg: case MXOP_FSET_reg: case MXOP_FSWZADD:
+        case MXOP_HADD2_reg: case MXOP_HMUL2_reg: case MXOP_HSET2_reg:
+        case MXOP_DADD_reg: case MXOP_DMUL_reg: case MXOP_DMNMX_reg: case MXOP_DSET_reg:
+            MXI_FLT(ra); MXI_FLT(rb); MXI_CLR(rd); break;
+        case MXOP_FSETP_reg: case MXOP_HSETP2_reg: case MXOP_DSETP_reg:
+            MXI_FLT(ra); MXI_FLT(rb); break;
+        case MXOP_FFMA_reg: case MXOP_FCMP_reg: case MXOP_HFMA2_reg: case MXOP_DFMA_reg:
+            MXI_FLT(ra); MXI_FLT(rb); MXI_FLT(rc); MXI_CLR(rd); break;
+        case MXOP_FFMA_cr: case MXOP_FFMA_rc: case MXOP_FFMA_imm:
+        case MXOP_FCMP_cr: case MXOP_FCMP_rc: case MXOP_FCMP_imm:
+        case MXOP_HFMA2_cr: case MXOP_HFMA2_rc: case MXOP_HFMA2_imm:
+        case MXOP_DFMA_cr: case MXOP_DFMA_rc: case MXOP_DFMA_imm:
+            MXI_FLT(ra); MXI_FLT(rc); MXI_CLR(rd); break;
+        case MXOP_FFMA32I: case MXOP_HFMA2_32I:
+            MXI_FLT(ra); MXI_FLT(rd); MXI_CLR(rd); break;
+        case MXOP_FADD_cbuf: case MXOP_FADD_imm: case MXOP_FADD32I:
+        case MXOP_FMUL_cbuf: case MXOP_FMUL_imm: case MXOP_FMUL32I:
+        case MXOP_FMNMX_cbuf: case MXOP_FMNMX_imm:
+        case MXOP_FSET_cbuf: case MXOP_FSET_imm:
+        case MXOP_FCHK_reg: case MXOP_FCHK_cbuf: case MXOP_FCHK_imm:
+        case MXOP_MUFU:
+        case MXOP_HADD2_cbuf: case MXOP_HADD2_imm: case MXOP_HADD2_32I:
+        case MXOP_HMUL2_cbuf: case MXOP_HMUL2_imm: case MXOP_HMUL2_32I:
+        case MXOP_HSET2_cbuf: case MXOP_HSET2_imm:
+        case MXOP_DADD_cbuf: case MXOP_DADD_imm: case MXOP_DMUL_cbuf: case MXOP_DMUL_imm:
+        case MXOP_DMNMX_cbuf: case MXOP_DMNMX_imm: case MXOP_DSET_cbuf: case MXOP_DSET_imm:
+            MXI_FLT(ra); if (op == MXOP_FCHK_reg) MXI_FLT(rb); MXI_CLR(rd); break;
+        case MXOP_FSETP_cbuf: case MXOP_FSETP_imm: case MXOP_HSETP2_cbuf: case MXOP_HSETP2_imm: case MXOP_DSETP_cbuf: case MXOP_DSETP_imm:
+            MXI_FLT(ra); break;
+        case MXOP_F2I_reg: case MXOP_F2F_reg: case MXOP_RRO_reg:
+            MXI_FLT(rb); MXI_CLR(rd); break;
+        case MXOP_F2I_cbuf: case MXOP_F2I_imm: case MXOP_F2F_cbuf: case MXOP_F2F_imm: case MXOP_RRO_cbuf: case MXOP_RRO_imm:
+            MXI_CLR(rd); break;
+
+        /* Integer consumers */
+        case MXOP_I2F_reg: case MXOP_I2I_reg:
+            MXI_INT(rb); MXI_SGN(rb, (int)MXB(ins, 13, 1)); MXI_CLR(rd); break;
+        case MXOP_FLO_reg: case MXOP_POPC_reg:
+            MXI_INT(rb); MXI_CLR(rd); break;
+        case MXOP_IADD_reg: case MXOP_IMNMX_reg: case MXOP_ISET_reg: case MXOP_IMUL_reg:
+        case MXOP_ISCADD_reg: case MXOP_VADD: case MXOP_VSHL: case MXOP_VSHR:
+        case MXOP_VMNMX: case MXOP_VSET: case MXOP_VABSDIFF: case MXOP_VABSDIFF4: case MXOP_IDP_reg:
+            MXI_INT(ra); MXI_INT(rb);
+            if (op == MXOP_ISET_reg || op == MXOP_IMNMX_reg) { int sg = (int)MXB(ins, 48, 1); MXI_SGN(ra, sg); MXI_SGN(rb, sg); }
+            MXI_CLR(rd); break;
+        case MXOP_ISETP_reg: case MXOP_VSETP:
+            MXI_INT(ra); MXI_INT(rb);
+            if (op == MXOP_ISETP_reg) { int sg = (int)MXB(ins, 48, 1); MXI_SGN(ra, sg); MXI_SGN(rb, sg); }
+            break;
+        case MXOP_SHR_reg: case MXOP_SHL_reg: case MXOP_BFE_reg: case MXOP_LOP_reg:
+            MXI_INT(ra); MXI_INT(rb);
+            if (op == MXOP_SHR_reg || op == MXOP_BFE_reg) MXI_SGN(ra, (int)MXB(ins, 48, 1));
+            if (rd < 255) reg_u[rd] = ra < 255 ? reg_u[ra] : 0;
+            break;
+        case MXOP_IADD3_reg: case MXOP_BFI_reg: case MXOP_XMAD_reg: case MXOP_IMAD_reg: case MXOP_IMADSP_reg:
+        case MXOP_ICMP_reg: case MXOP_LOP3_reg: case MXOP_PRMT_reg:
+        case MXOP_SHF_l_reg: case MXOP_SHF_r_reg: case MXOP_LEA_lo_reg: case MXOP_LEA_hi_reg: case MXOP_VMAD:
+            MXI_INT(ra); MXI_INT(rb); MXI_INT(rc); MXI_CLR(rd); break;
+        case MXOP_IADD3_cbuf: case MXOP_IADD3_imm: case MXOP_BFI_cr: case MXOP_BFI_rc: case MXOP_BFI_imm:
+        case MXOP_XMAD_cr: case MXOP_XMAD_rc: case MXOP_XMAD_imm:
+        case MXOP_IMAD_cr: case MXOP_IMAD_rc: case MXOP_IMAD_imm:
+        case MXOP_IMADSP_cr: case MXOP_IMADSP_rc: case MXOP_IMADSP_imm:
+        case MXOP_ICMP_cr: case MXOP_ICMP_rc: case MXOP_ICMP_imm:
+        case MXOP_LOP3_cbuf: case MXOP_LOP3_imm: case MXOP_PRMT_cr: case MXOP_PRMT_rc: case MXOP_PRMT_imm:
+            MXI_INT(ra); MXI_INT(rc); MXI_CLR(rd); break;
+        case MXOP_IMAD32I:
+            MXI_INT(ra); MXI_INT(rd); MXI_CLR(rd); break;
+        case MXOP_IADD_cbuf: case MXOP_IADD_imm: case MXOP_IADD32I:
+        case MXOP_IMNMX_cbuf: case MXOP_IMNMX_imm:
+        case MXOP_ISET_cbuf: case MXOP_ISET_imm:
+        case MXOP_IMUL_cbuf: case MXOP_IMUL_imm: case MXOP_IMUL32I:
+        case MXOP_ISCADD_cbuf: case MXOP_ISCADD_imm: case MXOP_ISCADD32I:
+        case MXOP_SHF_l_imm: case MXOP_SHF_r_imm:
+        case MXOP_LEA_lo_cbuf: case MXOP_LEA_lo_imm: case MXOP_LEA_hi_cbuf: case MXOP_IDP_imm:
+            MXI_INT(ra);
+            if (op == MXOP_ISET_cbuf || op == MXOP_ISET_imm || op == MXOP_IMNMX_cbuf || op == MXOP_IMNMX_imm) MXI_SGN(ra, (int)MXB(ins, 48, 1));
+            MXI_CLR(rd); break;
+        case MXOP_ISETP_cbuf: case MXOP_ISETP_imm:
+            MXI_INT(ra); MXI_SGN(ra, (int)MXB(ins, 48, 1)); break;
+        case MXOP_SHR_cbuf: case MXOP_SHR_imm: case MXOP_SHL_cbuf: case MXOP_SHL_imm:
+        case MXOP_BFE_cbuf: case MXOP_BFE_imm: case MXOP_LOP_cbuf: case MXOP_LOP_imm: case MXOP_LOP32I:
+            if (op == MXOP_LOP32I) {
+                uint32_t imm = (uint32_t)MXB(ins, 20, 32);
+                if (imm == 0x7fffffffu || imm == 0x80000000u) { MXI_CLR(rd); break; }
+            }
+            MXI_INT(ra);
+            if (op == MXOP_SHR_cbuf || op == MXOP_SHR_imm || op == MXOP_BFE_cbuf || op == MXOP_BFE_imm) MXI_SGN(ra, (int)MXB(ins, 48, 1));
+            if (rd < 255) reg_u[rd] = ra < 255 ? reg_u[ra] : 0;
+            break;
+
+        /* Non-GPR-writing ops */
+        case MXOP_BRA: case MXOP_SYNC: case MXOP_BRK: case MXOP_CONT: case MXOP_BRX:
+        case MXOP_EXIT: case MXOP_KIL: case MXOP_NOP: case MXOP_DEPBAR: case MXOP_MEMBAR:
+        case MXOP_SSY: case MXOP_PBK: case MXOP_PCNT: case MXOP_PEXIT: case MXOP_BAR:
+        case MXOP_AST: case MXOP_STG: case MXOP_STL: case MXOP_STS: case MXOP_STP: case MXOP_ST:
+        case MXOP_SUST: case MXOP_RED: case MXOP_OUT_reg: case MXOP_OUT_cbuf: case MXOP_OUT_imm:
+        case MXOP_PSETP: case MXOP_CSETP: case MXOP_R2P_reg: case MXOP_R2P_cbuf: case MXOP_R2P_imm:
+        case MXOP_CCTL: case MXOP_CCTLL: case MXOP_CCTLT: case MXOP_JMP: case MXOP_JMX:
+        case MXOP_CAL: case MXOP_JCAL: case MXOP_RET: case MXOP_PRET: case MXOP_LONGJMP: case MXOP_PLONGJMP:
+            break;
+        default:
+            MXI_CLR(rd);
+            break;
+        }
+    }
+#undef MXI_VOTE
+#undef MXI_INT
+#undef MXI_FLT
+#undef MXI_SGN
+#undef MXI_CLR
+    uint32_t mask = 0, smask = 0;
+    for (int u = 0; u < 32; u++) {
+        if (int_v[u] > flt_v[u]) {
+            mask |= 1u << u;
+            if (sint_v[u] > uint_v[u]) smask |= 1u << u;
+        }
+    }
+    if (sint_tex) *sint_tex = smask;
+    return mask;
 }

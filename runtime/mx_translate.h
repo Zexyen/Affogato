@@ -75,6 +75,7 @@ typedef struct {
      * +0x73c spacing, +0x740 point mode, +0x744 vertex order; OpenGL enums: GL_TRIANGLES / GL_QUADS / GL_ISOLINES, GL_EQUAL /
      * GL_FRACTIONAL_ODD / GL_FRACTIONAL_EVEN, GL_CW / GL_CCW). The control stage's output vertices come from its program header. */
     uint32_t tess_prim, tess_spacing, tess_point, tess_order;
+    uint32_t gs_prim;                          /* a geometry stage's input primitive, from the draw: 0 points, 1 lines, 2 triangles */
     /* [issue 26] graphics stages: jumps back allowed before the stage is ended (0 = MX_LOOP_MAX of mx_translate.c); a fragment
      * stage ended that way writes magenta, so a picture shows the pixels whose loop ran away. */
     unsigned loopdebug;
@@ -126,6 +127,10 @@ int mx_invariant(void);               /* AG_VK_INVARIANT: gl_Position is invaria
 
 /* Returns 1 on success. out->glsl must be freed by the caller. */
 int mx_translate(const MxIn *in, MxOut *out);
+/* Static scan of Maxwell machine code: returns the bitmask of texture units whose loaded values are consumed
+ * predominantly by integer instructions (for pre-compiling integer-sampler variants ahead of draws). If sint_tex
+ * is non-NULL, receives the subset of units consumed predominantly by signed integer instructions. */
+uint32_t mx_infer_int_tex(const MxIn *in, uint32_t *sint_tex);
 /* Name of the Maxwell opcode of an instruction word (suyu's opcode table). */
 const char *mx_opcode_name(uint64_t insn);
 

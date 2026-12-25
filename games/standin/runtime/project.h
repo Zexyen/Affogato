@@ -3,7 +3,7 @@
 #ifndef PROJECT_H
 #define PROJECT_H
 #define PROJECT_NAME "Affogato"          /* as the player sees it: window titles, messages, shortcuts */
-#define PROJECT_SLUG "affogato"          /* the programs' names (<slug>-launcher, <slug>-game), window and desktop ids */
+#define PROJECT_SLUG "affogato"          /* the programs' names (<slug>-launcher, <slug>-game, if runtime/project_names.h is not told others), window and desktop ids */
 #define PROJECT_ENV "AG"                 /* the players' variables: <PROJECT_ENV>_X is read as AG_X (project_env.h) */
 #define PROJECT_REPO ""                  /* "owner/name" on GitHub whose releases the launcher updates from; empty: it never looks */
 

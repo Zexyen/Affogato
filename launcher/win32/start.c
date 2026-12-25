@@ -2,11 +2,11 @@
  * for it and ends with its exit code, so Steam, Playnite or LaunchBox see the game running until it ends (issue 143;
  * on Linux a symbolic link stands there). */
 #include <windows.h>
-#include "project.h"
+#include "project_names.h"
 
 #define WIDE_(s) L##s
 #define WIDE(s) WIDE_(s)
-#define LAUNCHER L"build\\" WIDE(PROJECT_SLUG) L"-launcher.exe"
+#define LAUNCHER L"build\\" WIDE(PROJECT_LAUNCHER) L".exe"
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show)
 {

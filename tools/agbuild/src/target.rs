@@ -7,8 +7,8 @@ use std::fs;
 use std::path::Path;
 
 /// the program that runs the game, named after the project (project.h)
-pub const GAME: &str = concat!(env!("PROJECT_SLUG"), "-game");
-pub const GAME_EXE: &str = concat!(env!("PROJECT_SLUG"), "-game.exe");
+pub const GAME: &str = env!("PROJECT_PROGRAM");
+pub const GAME_EXE: &str = concat!(env!("PROJECT_PROGRAM"), ".exe");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {

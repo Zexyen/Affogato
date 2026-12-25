@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "project.h"
+#include "project_names.h"
 #include "gfx_options.h"
 #include "game_options.h"          /* GAME_GFX_PRESETS */
 #ifndef L1_LATENCY_DEFAULT
@@ -159,7 +159,7 @@ static const char *const k_default_ini =
 ";   steam: rooms are Steam lobbies and the packets go through Steam's relay: no port forwarding. Needs Steam running and a\r\n"
 ";   64-bit Steamworks library, looked for beside the game and in your Steam libraries. lan: this network, and other copies\r\n"
 ";   on this PC. off: wireless is on, nobody is nearby.\r\n"
-"multiplayer = off\r\n"
+"multiplayer = " GAME_MP_DEFAULT "\r\n"
 "\r\n"
 "; steam_lobby_privacy = friends | public | private      (applies while the game runs)\r\n"
 ";   Who sees and can join a room you host over Steam. private: by an invite or the lobby code only.\r\n"
@@ -177,17 +177,24 @@ static const char *const k_default_ini =
 ";   A host multiplayer = lan also asks directly, for a VPN that carries no broadcasts. " PROJECT_ENV "_LAN_HOST wins.\r\n"
 "lan_host =\r\n"
 "\r\n"
+#if GAME_FPS == 60
 "; frame_rate = 60      (30 .. 960; any integer in this range)\r\n"
 ";   60: 60 fps. 30 .. 59: the runtime paces the game at this value, for a slower PC or a 40 Hz handheld mode.\r\n"
 ";   61 .. 960: the game's frame clock measures real time and the runtime paces the game at this value; cutscenes\r\n"
 ";   run at it too (as cutscene_fps = 60). Frame-locked counters are scaled to real time. Any integer from 30 to 960 can be written here directly.\r\n"
-"frame_rate = 60\r\n"
+#else
+"; frame_rate = 30 .. 960      (applies at the next start)\r\n"
+";   " GAME_STR(GAME_FPS) ": the game as made. Any other number: the game steps by real time at that rate, at the same speed.\r\n"
+#endif
+"frame_rate = " GAME_STR(GAME_FPS) "\r\n"
 "\r\n"
+#if GAME_HAS_CUTSCENE_FPS
 "; cutscene_fps = 30 | 60\r\n"
 ";   30: the game's own 30 fps mode on the title, in menus and in cutscenes, as on the console.\r\n"
 ";   60: those run in its 60 fps mode, as gameplay does (timing stays real time). Movies keep their own rate.\r\n"
 "cutscene_fps = 30\r\n"
 "\r\n"
+#endif
 "; model_lod = game | highest\r\n"
 ";   game: models lose detail with distance and far ones disappear, as on the console. highest: every model with detail\r\n"
 ";   levels stays at its finest and stays drawn far away; weaker GPUs may lose frame rate. Applies while the game runs.\r\n"
@@ -236,20 +243,20 @@ static const char *const k_default_ini =
 ";   across) and FSR 3.1 upscales it to the internal resolution: faster, a little softer.\r\n"
 "; upscaler = ... | dlaa | dlss_quality | dlss_balanced | dlss_performance | dlss_ultra_performance      (experimental, untested)\r\n"
 ";   NVIDIA DLSS in FSR's place at the same scales (dlaa: at the internal resolution). NVIDIA RTX on Windows or Linux,\r\n"
-";   and it needs NVIDIA's DLSS file beside " PROJECT_SLUG "-launcher(.exe), which is not shipped here: the launcher downloads it\r\n"
+";   and it needs NVIDIA's DLSS file beside " PROJECT_LAUNCHER "(.exe), which is not shipped here: the launcher downloads it\r\n"
 ";   from NVIDIA's GitHub once you accept NVIDIA's licence (Settings > Upscaling > Get DLSS), or put your own copy there:\r\n"
 ";   nvngx_dlss.dll on Windows (from a game that has DLSS), or libnvidia-ngx-dlss.so.<version> on Linux (from NVIDIA's\r\n"
 ";   DLSS SDK). Without it, or on another GPU, the FSR 3.1 mode of the same name runs instead.\r\n"
 "; upscaler = ... | fsr4 | fsr4_quality | fsr4_balanced | fsr4_performance | fsr4_ultra_performance      (experimental, untested)\r\n"
 ";   AMD FSR 4 in FSR 3.1's place at the same scales (fsr4: at the internal resolution). AMD Radeon RX 6000 or newer on\r\n"
 ";   Windows with Adrenalin 26.10.1 or newer, and it needs amd_fidelityfx_loader_vk.dll and\r\n"
-";   amd_fidelityfx_upscaler_vk.dll beside " PROJECT_SLUG "-launcher.exe, which are not shipped here: the launcher downloads them\r\n"
+";   amd_fidelityfx_upscaler_vk.dll beside " PROJECT_LAUNCHER ".exe, which are not shipped here: the launcher downloads them\r\n"
 ";   from AMD's GitHub once you accept AMD's licence (Settings > Upscaling > Get FSR 4), or put your own copies there\r\n"
 ";   (FSR SDK 2.4.0 or newer, or a Vulkan game that has FSR 4; the driver's amdxcffx64.dll is for DirectX 12 and does not\r\n"
 ";   work). Without them, or on another GPU, the FSR 3.1 mode of the same name runs instead.\r\n"
 "; upscaler = ... | xess | xess_quality | xess_balanced | xess_performance | xess_ultra_performance      (experimental, untested)\r\n"
 ";   Intel XeSS Super Resolution in FSR 3.1's place at the same scales (xess: at the internal resolution). Windows; best\r\n"
-";   on Intel Arc, slower and softer on other GPUs. It needs libxess.dll beside " PROJECT_SLUG "-launcher.exe, which is not\r\n"
+";   on Intel Arc, slower and softer on other GPUs. It needs libxess.dll beside " PROJECT_LAUNCHER ".exe, which is not\r\n"
 ";   shipped here: the launcher downloads it from Intel's GitHub once you accept Intel's licence (Settings > Upscaling > Get XeSS;\r\n"
 ";   RecompLauncher: the Intel XeSS tick), or put your own copy there (the XeSS SDK's bin/libxess.dll, 2.0 or newer, or\r\n"
 ";   one from a game that has XeSS). Without it, or where XeSS cannot run, the FSR 3.1 mode of the same name runs instead.\r\n"
@@ -275,7 +282,7 @@ static const char *const k_default_ini =
 ";   A generated picture is shown for every real frame of the game, doubling the on-screen frame rate.\r\n"
 ";   Needs a display that shows twice the game's frame rate (e.g. 60 Hz for 30 fps, 120 Hz for 60 fps) or vsync = off.\r\n"
 ";   fsr / dlss (Windows): require a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and vendor DLLs beside\r\n"
-";   " PROJECT_SLUG "-launcher.exe, and add about half a frame of delay. warp (Motion Warp): built in, works on all platforms/GPUs with\r\n"
+";   " PROJECT_LAUNCHER ".exe, and add about half a frame of delay. warp (Motion Warp): built in, works on all platforms/GPUs with\r\n"
 ";   any upscaler (including off and FSR 1), needs no extra files, and adds zero input delay by extrapolating forward.\r\n"
 ";   Menus, movies and anything without a 3D scene are shown as they are. Where it cannot run the game is shown as before\r\n"
 ";   and the log says why. Applies while the game runs.\r\n"
@@ -303,6 +310,8 @@ static const char *const k_default_ini =
 "bc7_textures = on\r\n"
 "\r\n"
 /* [Recomps#1] finding 147 */
+#define SWITCH_INI(id, key, name, note, help) "; " key " = on | off      (at once)\r\n;   " help "\r\n" key " = on\r\n\r\n"
+GAME_SWITCHES(SWITCH_INI)
 "; hdr = auto | off | on      (Vulkan)\r\n"
 ";   auto: while HDR is on for the monitor the game is on (Windows' HDR switch; on Linux a Wayland desktop with HDR on),\r\n"
 ";   the picture goes out as HDR: the game's colours at the brightness below, and the bright parts of the scene (lights,\r\n"
@@ -373,6 +382,17 @@ static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOption
 }
 static int ray_tracing_of(const char *v) { return !_stricmp(v, "path_tracing") || !_stricmp(v, "pt") || !_stricmp(v, "on") || !strcmp(v, "1") ? 1 : !_stricmp(v, "hybrid") || !strcmp(v, "2") ? 2 : 0; }      /* [affogato] GfxOptions.ray_tracing */
 static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "warp") ? 3 : !_stricmp(v, "test") ? 4 : 0; }      /* (on: by frame_generator, below) */      /* [witchtime] GfxOptions.frame_gen (test: AG_FRAMEGEN only, the real frame twice) */
+static int multiplayer_of(const char *v) { return !_stricmp(v, "steam") ? 1 : !_stricmp(v, "lan") ? 2 : 0; }
+static int on_steam_deck(void) {
+    const char *e = getenv("SteamDeck");
+    if (e && !strcmp(e, "1")) return 1;
+    char b[16] = "";
+#ifdef __linux__
+    FILE *f = fopen("/sys/devices/virtual/dmi/id/board_name", "rb");
+    if (f) { b[fread(b, 1, sizeof b - 1, f)] = 0; fclose(f); }
+#endif
+    return !strncmp(b, "Jupiter", 7) || !strncmp(b, "Galileo", 7);      /* LCD, OLED */
+}
 /* [affogato] -1 not asked yet; 1: started in RecompLauncher's Big Picture mode, until a Display mode is picked in the panel */
 static int g_bigpicture = -1;
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
@@ -382,7 +402,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     memset(o, 0, sizeof *o);
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
     o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (AG_TEXTURE_LOD_BIAS still changes the bias) */
-    o->width = 1280; o->height = 720; o->scale = 1.0f; o->shadow_scale = 1.0f; o->volume = 1.0f; o->ao_strength = 0.75f; o->ao_radius = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
+    o->width = 1280; o->height = 720; o->scale = 1.0f; o->shadow_scale = 1.0f; o->volume = 1.0f; o->ao_strength = 0.75f; o->ao_radius = 1.0f; o->present = 5; o->multiplayer = multiplayer_of(GAME_MP_DEFAULT);      /* vsync = auto when the key is missing (track V session 14) */
     opt_path(o->path);
     if (!arg && !getenv("AG_GRAPHICS_CONFIG") && !getenv("AG_CONFIG")) gfx_ini_refresh(o->path);      /* [witchtime] a test's file stays as it is */
     FILE *f = fopen(o->path, "rb");
@@ -390,7 +410,13 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         char b[MAX_PATH];
         snprintf(b, sizeof b, "%s", o->path);
         for (char *p = b + 3; *p; p++) if (*p == '\\' || *p == '/') { *p = 0; CreateDirectoryA(b, NULL); *p = '\\'; }
-        if ((f = fopen(o->path, "wb")) != NULL) { fwrite(k_default_ini, 1, strlen(k_default_ini), f); fclose(f); written = 1; }
+        if ((f = fopen(o->path, "wb")) != NULL) {
+            static const char dk[] = "\nconsole_mode = docked";
+            const char *d = GAME_DECK_HANDHELD && on_steam_deck() ? strstr(k_default_ini, dk) : NULL;
+            if (d) { fwrite(k_default_ini, 1, (size_t)(d - k_default_ini), f); fputs("\nconsole_mode = handheld", f); printf("graphics options: a Steam Deck: console_mode starts as handheld\n"); }
+            d = d ? d + strlen(dk) : k_default_ini;
+            fwrite(d, 1, strlen(d), f); fclose(f); written = 1;
+        }
         f = fopen(o->path, "rb");
     }
     char line[512];
@@ -414,7 +440,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias")) { }      /* [witchtime] keys of older files: not used any more */
         else if (!_stricmp(key, "audio_output")) o->surround = !_stricmp(val, "surround");
         else if (!_stricmp(key, "volume")) { float v = (float)atof(val) / 100.0f; o->volume = v > 2.0f ? 2.0f : v > 0.0f ? v : 0.0f; }
-        else if (!_stricmp(key, "multiplayer")) o->multiplayer = !_stricmp(val, "steam") ? 1 : !_stricmp(val, "lan") ? 2 : 0;
+        else if (!_stricmp(key, "multiplayer")) o->multiplayer = multiplayer_of(val);
         else if (!_stricmp(key, "steam_lobby_privacy")) o->steam_lobby_privacy = !_stricmp(val, "public") ? 1 : !_stricmp(val, "private") ? 2 : 0;
         else if (!_stricmp(key, "steam_appid")) { int v = atoi(val); o->steam_appid = v > 0 ? v : 0; }
         else if (!_stricmp(key, "lan_port")) { int v = atoi(val); o->lan_port = v > 0 && v <= 65535 ? v : 0; }
@@ -438,7 +464,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "frame_generator")) { int k = framegen_of(val); if (k >= 1 && k <= 3) o->frame_gen_kind = k; }
         else if (!_stricmp(key, "aspect")) o->aspect_stretch = !_stricmp(val, "stretch");      /* [Recomps#1] */
         else if (!_stricmp(key, "shader_prepare")) o->shader_prepare = !_stricmp(val, "background") ? 1 : !_stricmp(val, "off") ? 2 : 0;
-        else if (!_stricmp(key, "frame_rate")) { int v = atoi(val); o->frame_rate = v <= 0 ? 60 : v < 30 ? 30 : v > 960 ? 960 : v; }      /* [Recomps#1] arbitrary 30 .. 960 fps */
+        else if (!_stricmp(key, "frame_rate")) { int v = atoi(val); o->frame_rate = v <= 0 ? GAME_FPS : v < 30 ? 30 : v > 960 ? 960 : v; }      /* [Recomps#1] arbitrary 30 .. 960 fps */
         else if (!_stricmp(key, "hdr")) o->hdr = !_stricmp(val, "off") ? 1 : !_stricmp(val, "on") ? 2 : 0;      /* [Recomps#1] finding 147 */
         else if (!_stricmp(key, "hdr_format")) o->hdr_scrgb = !_stricmp(val, "scrgb");
         else if (!_stricmp(key, "hdr_paper_white")) { float v = (float)atof(val); o->hdr_paper_white = v >= 80.0f && v <= 1000.0f ? v : 0.0f; }      /* auto, or a value out of range */
@@ -449,13 +475,19 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "hud_area")) o->hud_centre = !strcmp(val, "16:9");      /* [witchtime] */
         else if (!_stricmp(key, "hud_upscale")) o->hud_upscale = (!_stricmp(val, "4x") || !strcmp(val, "4")) ? 4 : (!_stricmp(val, "2x") || !strcmp(val, "2")) ? 2 : 0;      /* [affogato] */
         else if (!_stricmp(key, "aspect_ratio")) { float a, b; int n = sscanf(val, "%f:%f", &a, &b); o->aspect_ratio = !_stricmp(val, "auto") ? -1.0f : n == 2 && b > 0 ? a / b : n == 1 ? a : 0.0f; }      /* [witchtime] */
-        else unknown++;
+        else {
+            int sw = -1;
+#define SWITCH_KEY(id, k, name, note, help) if (!_stricmp(key, k)) sw = GAME_SWITCH_##id;
+            GAME_SWITCHES(SWITCH_KEY)
+            if (sw < 0) unknown++;
+            else if (!_stricmp(val, "off")) o->switches_off |= 1u << sw; else o->switches_off &= ~(1u << sw);
+        }
     }
     if (f) fclose(f);
-    if (!o->frame_rate) o->frame_rate = 60;
+    if (!o->frame_rate) o->frame_rate = GAME_FPS;
     {   /* AG_FRAME_RATE wins over graphics.ini (30 .. 960) */
         const char *e = getenv("AG_FRAME_RATE");
-        if (e && e[0]) { int v = atoi(e); o->frame_rate = v <= 0 ? 60 : v < 30 ? 30 : v > 960 ? 960 : v; }
+        if (e && e[0]) { int v = atoi(e); o->frame_rate = v <= 0 ? GAME_FPS : v < 30 ? 30 : v > 960 ? 960 : v; }
     }
     if (getenv("AG_UPSCALER")) o->upscaler = upscaler_of(getenv("AG_UPSCALER"));      /* [witchtime] issue 118 */
     if (getenv("AG_COLOR_DEPTH")) o->color_depth16 = atoi(getenv("AG_COLOR_DEPTH")) == 16 || !strcmp(getenv("AG_COLOR_DEPTH"), "alt");      /* [witchtime] from Moon River #152 (alt: TEST, nvn_vk_draw.c rt16_alt) */
@@ -511,7 +543,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
             printf("graphics options: frame_rate=%d (%s): the game's clock measures real time, %s %d fps\n", o->frame_rate,
                    getenv("AG_FRAME_RATE") && getenv("AG_FRAME_RATE")[0] ? "AG_FRAME_RATE" : "graphics.ini",
                    paced ? "paced on a steady tick of" : "uncapped (AG_PACE_120=0), not paced at", o->frame_rate);
-        } else if (o->frame_rate < 60) printf("graphics options: frame_rate=%d: paced on a steady tick of %d fps\n", o->frame_rate, o->frame_rate);
+        } else if (o->frame_rate < 60 && o->frame_rate != GAME_FPS) printf("graphics options: frame_rate=%d: paced on a steady tick of %d fps\n", o->frame_rate, o->frame_rate);
     }
     if (!arg) {      /* which build wrote this log. The runtime's name comes from the release (AG_VERSION, release.yml); the file is the
                       * launcher that last built the game's code here (launcher/src/platform.h BUILT_VERSION): a newer runtime than
@@ -555,7 +587,7 @@ int gfx_pace_rate(void) {
     if (r < 0) {
         const GfxOptions *o = gfx_options();
         const char *e = getenv("AG_PACE_120"), *u = getenv("RECOMPS_UNCAP_FPS");
-        r = o->frame_rate < 60 || (!(e && !atoi(e)) && u && !atoi(u)) ? o->frame_rate : 60;      /* a test's own limiter rate (RECOMPS_UNCAP_FPS) keeps the old way */
+        r = o->frame_rate == GAME_FPS ? 60 : o->frame_rate < 60 || (!(e && !atoi(e)) && u && !atoi(u)) ? o->frame_rate : 60;      /* a test's own limiter rate (RECOMPS_UNCAP_FPS) keeps the old way */
     }
     return r;
 }
@@ -728,7 +760,7 @@ int gfx_option_set(const char *key, const char *val) {
     g_opt.ambient_occlusion = t.ambient_occlusion; g_opt.ao_strength = t.ao_strength; g_opt.ao_radius = t.ao_radius;
     g_opt.model_lod_high = t.model_lod_high; g_opt.effects_reduced = t.effects_reduced; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb;      /* [witchtime] nvn_vk_draw.c reads them at every present */
-    g_opt.multiplayer = t.multiplayer; g_opt.steam_lobby_privacy = t.steam_lobby_privacy;
+    g_opt.multiplayer = t.multiplayer; g_opt.steam_lobby_privacy = t.steam_lobby_privacy; g_opt.switches_off = t.switches_off;
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);
     return 1;

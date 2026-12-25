@@ -694,10 +694,18 @@ impl Fn {
         if m == 0xd53b00e0 {
             return Ok(set(bits(w, 4, 0), true, "0x10ULL"));
         }
-        if m == 0xd53b4400 || m == 0xd53b4420 {
+        // FPCR: only FZ (bit 24, flush to zero) is kept, on the host's MXCSR (runtime.h). Havok needs it: without it
+        // the length of a denormal vector comes out infinite (frsqrte, then the estimate squared overflows).
+        if m == 0xd53b4400 {
+            return Ok(set(bits(w, 4, 0), true, "guest_fpcr()"));
+        }
+        if m == 0xd53b4420 {
             return Ok(set(bits(w, 4, 0), true, "0ULL"));
         }
-        if m == 0xd51b4400 || m == 0xd51b4420 {
+        if m == 0xd51b4400 {
+            return Ok(format!("guest_set_fpcr({});", x(bits(w, 4, 0))));
+        }
+        if m == 0xd51b4420 {
             return Ok(";".into());
         }
         let m2 = w & 0xfffff0ff;
@@ -1492,6 +1500,8 @@ impl Fn {
                         (0, 0, 0x18) => "F_MAXNM",
                         (0, 1, 0x18) => "F_MINNM",
                         (1, 0, 0x1a) => "F_ADDP",
+                        (1, 0, 0x1e) => "F_MAXP",
+                        (1, 1, 0x1e) => "F_MINP",
                         (1, 1, 0x1a) => "F_ABD",
                         (0, 0, 0x1c) => "F_CMEQ",
                         (1, 0, 0x1c) => "F_CMGE",
@@ -1500,7 +1510,7 @@ impl Fn {
                         (0, 1, 0x1f) => "F_RSQRTS",
                         _ => return un("simd-f3"),
                     };
-                    if op == "F_ADDP" && scalar {
+                    if matches!(op, "F_ADDP" | "F_MAXP" | "F_MINP") && scalar {
                         return un("simd-f3");
                     }
                     return Ok(format!("v_f3v({}, {}, {}, {}, {}, {});", v(rd), v(rn), v(rm), op, szb, fcount()));
@@ -1554,6 +1564,9 @@ impl Fn {
                     }
                     if (u, opc) == (0, 0x17) && !scalar {
                         return Ok(format!("v_addp({}, {}, {}, {}, {});", v(rd), v(rn), v(rm), size, q));
+                    }
+                    if matches!(opc, 0x14 | 0x15) && !scalar && size < 3 {
+                        return Ok(format!("v_maxminp({}, {}, {}, {}, {}, {}, {});", v(rd), v(rn), v(rm), size, q, u, opc & 1));
                     }
                     return un("simd-i3");
                 };
@@ -1623,6 +1636,11 @@ impl Fn {
                     (0, 0x0b) => "I1_ABS",
                     (0, 0x09) => "I1_CMEQ0",
                     (0, 0x00) => "I1_REV64",
+                    (0, 0x08) => "I1_CMGT0",
+                    (1, 0x08) => "I1_CMGE0",
+                    (1, 0x09) => "I1_CMLE0",
+                    (0, 0x0a) => "I1_CMLT0",
+                    (1, 0x04) => "I1_CLZ",
                     _ => return un("simd-misc"),
                 };
                 if (op == "I1_NOT" || op == "I1_CNT") && size != 0 {
@@ -1785,6 +1803,12 @@ impl Fn {
                         icount(size)
                     ));
                 }
+            }
+            if bits(w, 15, 12) == 0xa && matches!(size, 1 | 2) && !scalar {
+                // {s,u}mull{2} by element (rt_ext.h v_mull_elem)
+                let (h, l, m) = (bits(w, 11, 11), bits(w, 21, 21), bits(w, 20, 20));
+                let (idx, rm_) = if size == 1 { ((h << 2) | (l << 1) | m, bits(w, 19, 16)) } else { ((h << 1) | l, bits(w, 20, 16)) };
+                return Ok(format!("v_mull_elem({}, {}, vget({}, {}, {}), {}, {}, {});", v(rd), v(rn), v(rm_), size, idx, size, u, q));
             }
             let op = match bits(w, 15, 12) {
                 9 => "F_MUL",

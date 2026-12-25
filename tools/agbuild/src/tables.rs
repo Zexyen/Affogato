@@ -156,7 +156,8 @@ pub fn run(root: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
     }
     let found: Vec<(&str, &[u8])> = imports
         .iter()
-        .filter(|n| n.starts_with("_ZN2nn4util") || n.starts_with("_ZN2nn3hid6NpadId"))
+        // all of nn::hid's data: VibrationNode::DefaultVibrationSampleInterval left at 0 made the game's 5 ms vibration timer a one-shot (no rumble)
+        .filter(|n| n.starts_with("_ZN2nn4util") || n.starts_with("_ZN2nn3hid"))
         .filter_map(|n| {
             syms.get(*n)
                 .filter(|v| 0 < v.1 && v.1 <= 1 << 20)
@@ -400,6 +401,120 @@ impl Sdk<'_> {
         Ok(None)
     }
 
+    /// nnSdk 7.3.2: nvnDeviceGetInteger (from the proc table) calls a getter that is one switch: cmp w20, #bound / b.hi,
+    /// adrp + add table of 32-bit offsets, "mov w0, #preset", br. A case is fixed when it is the shared return (the
+    /// preset) or "mov w0, #imm" followed by the return or a branch to it.
+    fn devinfo_732(&self, out: &mut Vec<i128>) -> Result<bool, String> {
+        let Ok(procs) = crate::nvn_procs::procs(self.d) else { return Ok(false) };
+        let Some(&entry) = procs.get("nvnDeviceGetInteger") else { return Ok(false) };
+        let mut getter = None;
+        for va in (entry..entry + 0x30).step_by(4) {
+            let w = self.ins(va)?;
+            if w >> 26 == 0x25 {
+                getter = Some(va + 4 * sext((w & 0x3ffffff) as i64, 26));
+                break;
+            }
+        }
+        let Some(g) = getter else { return Ok(false) };
+        let (mut bound, mut page, mut table, mut preset, mut br) = (None, None, None, None, None);
+        for va in (g..g + 0x60).step_by(4) {
+            let w = self.ins(va)?;
+            if w & 0xffc0001f == 0x7100001f {
+                bound = Some(((w >> 10) & 0xfff) as i64);
+            } else if w & 0x9f000000 == 0x90000000 {
+                page = Some(adrp_page(va, w));
+            } else if w & 0xffc00000 == 0x91000000 && page.is_some() && table.is_none() && bound.is_some() {
+                table = Some(page.unwrap() + ((w >> 10) & 0xfff) as i64);
+            } else if let (Some((imm, 0)), true) = (mov_imm(w), table.is_some()) {
+                preset = Some(imm);
+            } else if w & 0xfffffc1f == 0xd61f0000 {
+                br = Some(va);
+                break;
+            }
+        }
+        let (Some(bound), Some(table), Some(br)) = (bound, table, br) else { return Ok(false) };
+        // the shared return: the first "ldp x29, x30" after the br
+        let mut epilogue = None;
+        for va in (br + 4..br + 0x20).step_by(4) {
+            if self.ins(va)? & 0xffc07fff == 0xa9407bfd {
+                epilogue = Some(va);
+                break;
+            }
+        }
+        let Some(epilogue) = epilogue else { return Ok(false) };
+        let to_epilogue = |va: i64| -> Result<bool, String> {
+            let w = self.ins(va)?;
+            Ok(va == epilogue || (w >> 26 == 5 && va + 4 * sext((w & 0x3ffffff) as i64, 26) == epilogue))
+        };
+        // the case that answers "*out of the inner getter" (ldr w0, [sp, #imm]): the inner getter is the first call,
+        // one more switch: sub w9, w8, #bias / cmp w9, #bound, table, "mov w8, #preset", br; a case is "mov w8, #imm"
+        // and a branch to the shared store, or the shared store itself (the preset)
+        let mut inner: Option<(i64, i64, i64, Option<i128>, i64)> = None; // bias, bound, table, preset, shared store
+        for va in (g..br).step_by(4) {
+            let w = self.ins(va)?;
+            if w >> 26 != 0x25 {
+                continue;
+            }
+            let f = va + 4 * sext((w & 0x3ffffff) as i64, 26);
+            let (mut ibias, mut ibound, mut ipage, mut itable, mut ipreset, mut ibr) = (0, None, None, None, None, None);
+            for va in (f..f + 0x40).step_by(4) {
+                let w = self.ins(va)?;
+                if w & 0xffc00000 == 0x51000000 {
+                    ibias = ((w >> 10) & 0xfff) as i64;
+                } else if w & 0xffc0001f == 0x7100001f {
+                    ibound = Some(((w >> 10) & 0xfff) as i64);
+                } else if w & 0x9f000000 == 0x90000000 {
+                    ipage = Some(adrp_page(va, w));
+                } else if w & 0xffc00000 == 0x91000000 && ipage.is_some() && itable.is_none() {
+                    itable = Some(ipage.unwrap() + ((w >> 10) & 0xfff) as i64);
+                } else if let (Some((imm, 8)), true) = (mov_imm(w), itable.is_some()) {
+                    ipreset = Some(imm);
+                } else if w & 0xfffffc1f == 0xd61f0000 {
+                    ibr = Some(va);
+                    break;
+                }
+            }
+            if let (Some(ibound), Some(itable), Some(ibr)) = (ibound, itable, ibr) {
+                // the shared store: where the first case's unconditional branch goes
+                let w = self.ins(ibr + 8)?;
+                if w >> 26 == 5 {
+                    inner = Some((ibias, ibound, itable, ipreset, ibr + 8 + 4 * sext((w & 0x3ffffff) as i64, 26)));
+                }
+            }
+            break;
+        }
+        let from_inner = |p: i64| -> Result<i128, String> {
+            let Some((ibias, ibound, itable, ipreset, store)) = inner else { return Ok(-1) };
+            if p - ibias < 0 || p - ibias > ibound {
+                return Ok(0); // the inner getter's own default: it leaves the caller's zero
+            }
+            let t = itable + self.ins(itable + 4 * (p - ibias))? as i32 as i64;
+            if t == store {
+                return Ok(ipreset.unwrap_or(-1));
+            }
+            let next = self.ins(t + 4)?;
+            Ok(match mov_imm(self.ins(t)?) {
+                Some((imm, 8)) if t + 4 == store || (next >> 26 == 5 && t + 4 + 4 * sext((next & 0x3ffffff) as i64, 26) == store) => imm,
+                _ => -1,
+            })
+        };
+        for p in 0..=bound {
+            let t = table + self.ins(table + 4 * p)? as i32 as i64;
+            let v = if t == epilogue {
+                preset.unwrap_or(-1)
+            } else if self.ins(t)? & 0xffc003ff == 0xb94003e0 && to_epilogue(t + 4)? {
+                from_inner(p)?
+            } else {
+                match mov_imm(self.ins(t)?) {
+                    Some((imm, 0)) if to_epilogue(t + 4)? => imm,
+                    _ => -1,
+                }
+            };
+            out.push(v);
+        }
+        Ok(true)
+    }
+
     /// nvnDeviceGetInteger's answer for every pname (-1 = from the live device), and the line the step prints
     fn devinfo(&self) -> Result<(Vec<i128>, Option<String>), String> {
         let mut out = Vec::new();
@@ -460,7 +575,13 @@ impl Sdk<'_> {
                         callers[0]
                     ));
                 }
-                _ => note = Some("nvn_devinfo: nvnDeviceGetInteger not found in this sdk: no fixed answers taken".into()),
+                _ if self.devinfo_732(&mut out) == Ok(true) => {
+                    note = Some("nvn_devinfo: nvnDeviceGetInteger's getter found through the proc table (nnSdk 7.3.2 shape)".into());
+                }
+                _ => {
+                    out.clear();
+                    note = Some("nvn_devinfo: nvnDeviceGetInteger not found in this sdk: no fixed answers taken".into());
+                }
             }
         }
         for p in 0..=(inner.1 + inner.2) {

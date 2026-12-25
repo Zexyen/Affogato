@@ -162,6 +162,15 @@ fn read_config(sdk: &Sdk, roots_file: &Path, log: &mut dyn FnMut(String)) -> Res
                 cfg.roots.push(SDK_BASE + off);
                 cfg.named.insert(SDK_BASE + off, arg(1)?.into());
             }
+            "vtable" => {
+                // every method of the class: its objects are called through their vtable by lifted code
+                let &(vt, size, _) = sdk.syms.get(arg(1)?).ok_or(format!("sdklift: {} is not a symbol of sdk.elf", arg(1)?))?;
+                for off in (0x10..size as i64).step_by(8) {
+                    if let Some(&f) = sdk.code_slots.get(&(SDK_BASE + vt as i64 + off)) {
+                        cfg.roots.push(f);
+                    }
+                }
+            }
             "vmethod" => {
                 let slot = nvn_procs::vtable(&sdk.im.img, arg(1)?)? + i64::from_str_radix(arg(2)?, 16).map_err(|e| e.to_string())?;
                 let f = *sdk

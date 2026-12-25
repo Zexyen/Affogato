@@ -3,7 +3,9 @@
 /* What the renderer knows of the game. These are the defaults, each with what it means: a game has its own in
  * games/<slug>/runtime/game_fx.h, which comes first; it also #defines the name of a function it has (#define game_shadow_map
  * game_shadow_map), so the default here is left out. */
-enum { FX_GRAIN = 1, FX_DOWN };                    /* what game_stage_fx names */
+enum { FX_GRAIN = 1, FX_DOWN,                      /* what game_stage_fx names: the tone map (with the film grain, if any), the bloom's first step */
+       FX_TAA_T0, FX_TAA_T1, FX_DOF };             /* for a game with these passes (from Hotel Luigi): its own temporal anti-aliasing, reading the scene at texture unit 0 / 1;
+                                                    * the depth of field blended onto what that wrote (nvn_vk_fsr.c fsr_dof_target) */
 #if __has_include("game_fx.h")
 #include "game_fx.h"
 #endif
@@ -17,6 +19,18 @@ static int game_stage_fx(uint64_t h) {
     (void)h;
     return 0;
 }
+#endif
+
+/* What HDR output (hdr_output) does to the tone map's GLSL: nvn_vk_m4.c's hdr_stage_text knows PlatinumGames' tone map; a game
+ * with another one #defines game_hdr_stage_text and has static void game_hdr_stage_text(char **glsl, uint32_t var): var & 0xffff
+ * is the display's peak over paper white in eighths. */
+
+/* A change the game wants made to one of its own stages: game_stage_patch(fx) is 0 for none, else its number for a stage
+ * game_stage_fx names, asked at every draw (it may follow an option), and game_stage_patch_text rewrites the stage's GLSL
+ * (malloc'd) for that number. Hotel Luigi's temporal anti-aliasing passes the scene through while an upscaler runs. */
+#ifndef game_stage_patch
+static int game_stage_patch(int fx) { (void)fx; return 0; }
+static void game_stage_patch_text(int patch, char **glsl) { (void)patch; (void)glsl; }
 #endif
 
 /* The game's screen-door dither, if it has one: the fragment texture unit at which its fading objects' stages read a 64 x 64
@@ -39,6 +53,13 @@ static int game_stage_fx(uint64_t h) {
 #define GAME_RS_FLOOR 0.25f
 #endif
 
+/* 1: the whole 3D scene is drawn at the window texture's size, its other buffers (normals, masks) included: at an upscaler's quality
+ * mode every image of that size but the window's own is the scene's. 0: of that size, only HDR colour and depth are, and what is
+ * drawn with that depth (nvn_vk_draw.c vt->post). */
+#ifndef GAME_SCENE_FULL_SIZE
+#define GAME_SCENE_FULL_SIZE 0
+#endif
+
 /* shadow_scale (nvn_vk_draw.c rs_wants): 1 when a depth target of this NVN format, texture target (1 2D, 4 2D array, 8 cube, 9 cube
  * array), size and layer count is a shadow map of the game, drawn without a colour target (AG_VK_RTLOG=1 lists every target). The row shows once
  * GAME_HAS_SHADOW_SCALE is set in game_options.h. */
@@ -52,6 +73,13 @@ static int game_shadow_map(int format, int target, int w, int h, int layers) {
  * 1/h): those are scaled with the map (nvn_vk_draw.c shadow_ubo_ref). 0: the filter asks the texture itself, or takes no size. */
 #ifndef GAME_SHADOW_TEXEL_CBS
 #define GAME_SHADOW_TEXEL_CBS 0
+#endif
+
+/* The stages (nvn_vk_draw.c stage_fnv, 208 bytes each) with which the game copies one D16 shadow map onto another by a full-screen
+ * strip into an R16 view: one image copy takes the draw's place, instead of two copies through a buffer and a pass (twin_fast_copy). 0: none. */
+#ifndef GAME_SHADOW_COPY_VS
+#define GAME_SHADOW_COPY_VS 0u
+#define GAME_SHADOW_COPY_FS 0u
 #endif
 
 /* The game's bloom at a resolution scale above 1.0, two cures; measure which one it needs (a small light far away, 2160p):
@@ -91,6 +119,38 @@ static int game_shadow_map(int format, int target, int w, int h, int layers) {
  * compiled without HDR, and the scene's alpha is put back after the upscaler (Moon River #43). */
 #ifndef GAME_SCENE_LDR
 #define GAME_SCENE_LDR 0
+#endif
+
+/* 1: the depth of field's stage (FX_DOF) draws onto the upscaler's picture when that is larger than the scene (nvn_vk_fsr.c
+ * fsr_dof_target): blended onto the small scene after the upscaler ran, it would not be in the picture. */
+#ifndef GAME_UPSCALED_DOF
+#define GAME_UPSCALED_DOF 0
+#endif
+
+/* 1: the game places several textures over the same memory and expects a write through one to show in the others:
+ * their images are kept in step, and images nothing used for a while are freed */
+#ifndef GAME_TEX_ALIASES
+#define GAME_TEX_ALIASES 0
+#endif
+/* 1: a draw that samples a target it is drawn into sees what the draws before it wrote there (a barrier, which ends the pass), and
+ * one that only reads its depth buffer has it in the read-only layout. 0: such a target stays in the general layout for the pass. */
+#ifndef GAME_FEEDBACK_SYNC
+#define GAME_FEEDBACK_SYNC 0
+#endif
+/* 1: the game's fragment stages read integer textures (light grids, packed G-buffers): each is also made ahead for the integer
+ * samplers its code looks like it needs (mx_infer_int_tex). 0: only when a draw binds such a texture. */
+#ifndef GAME_INT_TEX_AHEAD
+#define GAME_INT_TEX_AHEAD 0
+#endif
+/* What nvnQueueFinish waits for (vk_finish): -1 the GPU, when it still has something to bring back into the game's memory; 0 not for
+ * counter reports (SAMPLES_PASSED) and what compute wrote, in a game that waits for a fence before it reads them; 1 always. */
+#ifndef GAME_FINISH_WAIT
+#define GAME_FINISH_WAIT -1
+#endif
+/* 1: the game hands over all its shader programs before its first frame and has no containers to prepare them from: the first
+ * start shows the "Preparing shaders" screen while they are made. */
+#ifndef GAME_BOOT_SHADERS
+#define GAME_BOOT_SHADERS 0
 #endif
 
 /* Ambient occlusion (nvn_vk_ao.c, for a game without its own): drawn with FSR's scene and camera, so those have to be found first.

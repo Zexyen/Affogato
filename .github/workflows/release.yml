@@ -185,11 +185,11 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/sdl3" -DAG_VERSION="$VERSION"
           cmake --build build/launcher
           # only $ORIGIN: the libSDL3.so.0 shipped beside it, which libaffogato.so then shares
-          patchelf --set-rpath '$ORIGIN' build/$SLUG-launcher
+          patchelf --set-rpath '$ORIGIN' build/$LAUNCHER
 
       - name: The launcher's build runner (tests/build_runner_test.cpp)
         run: |
-          c++ -std=c++17 -I"$AG/launcher/src" -I"$GAME/runtime" -I"$RUNNER_TEMP/sdl3/include" '-DAG_SHARED_DIR=""' '-DAG_UI_DIR="launcher/ui"' \
+          c++ -std=c++17 -I"$AG/launcher/src" -I"$AG/runtime" -I"$GAME/runtime" -I"$RUNNER_TEMP/sdl3/include" '-DAG_SHARED_DIR=""' '-DAG_UI_DIR="launcher/ui"' \
             "$AG"/tests/build_runner_test.cpp "$AG"/launcher/src/{build_runner,config,platform}.cpp -L"$RUNNER_TEMP/sdl3/lib" -lSDL3 -Wl,-rpath,"$RUNNER_TEMP/sdl3/lib" \
             -o "$RUNNER_TEMP/build_runner_test"
           "$RUNNER_TEMP/build_runner_test" "$(mktemp -d)"
@@ -252,12 +252,12 @@ jobs:
           git archive HEAD | tar -x -C "dist/$name"
           [ "$AG" = . ] || git -C "$AG" archive --prefix="$AG/" HEAD | tar -x -C "dist/$name"
           (cd "dist/$name" && rm -rf $TRIM)
-          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside $SLUG-launcher
-          cp build/$SLUG-launcher "dist/$name/build/"
+          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside $LAUNCHER
+          cp build/$LAUNCHER "dist/$name/build/"
           cp $AG/tools/agbuild/target/release/agbuild "dist/$name/build/"
           cp -L "$RUNNER_TEMP/sdl3/lib/libSDL3.so.0" "dist/$name/build/"
           cp "$RUNNER_TEMP/renhdrum/librenhdrum.so" "dist/$name/build/"
-          strip "dist/$name/build/$SLUG-launcher" "dist/$name/build/libSDL3.so.0"
+          strip "dist/$name/build/$LAUNCHER" "dist/$name/build/libSDL3.so.0"
           cp -a prebuilt "dist/$name/prebuilt"
           cp -a deps/llvm "dist/$name/deps/llvm"
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "dist/$name/licenses/SDL3.txt"
@@ -265,11 +265,11 @@ jobs:
           cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "dist/$name/licenses/FFmpeg-LGPL-2.1.txt"
           cp "$RUNNER_TEMP/glslang/LICENSE.txt" "dist/$name/licenses/glslang.txt"
           cp deps/llvm/LICENSE.TXT "dist/$name/licenses/LLVM.txt"
-          ln -s build/$SLUG-launcher "dist/$name/$SLUG-launcher"
+          ln -s build/$LAUNCHER "dist/$name/$LAUNCHER"
           # what makes the folder an AppDir too (the AppImage step), in the tarball as well, so both are the same folder
-          cp build/launcher/linux/AppRun build/launcher/linux/$SLUG-launcher.desktop "dist/$name/"
-          cp "$UI/img/icon.png" "dist/$name/$SLUG-launcher.png"
-          LD_LIBRARY_PATH= ldd "dist/$name/build/$SLUG-launcher" | tee /dev/stderr | grep -q "dist/$name/build/libSDL3.so.0"
+          cp build/launcher/linux/AppRun build/launcher/linux/$LAUNCHER.desktop "dist/$name/"
+          cp "$UI/img/icon.png" "dist/$name/$LAUNCHER.png"
+          LD_LIBRARY_PATH= ldd "dist/$name/build/$LAUNCHER" | tee /dev/stderr | grep -q "dist/$name/build/libSDL3.so.0"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
           ls -la dist
@@ -291,9 +291,9 @@ jobs:
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$app" --appimage-extract >/dev/null)
           x="$RUNNER_TEMP/squashfs-root"
           diff <(cd "dist/$name" && find . ! -name .DirIcon | sort) <(cd "$x" && find . ! -name .DirIcon | sort)
-          test -f "$x/recomplauncher.json" && test -x "$x/AppRun" && test -x "$x/build/$SLUG-launcher" && test -x "$x/build/agbuild"
+          test -f "$x/recomplauncher.json" && test -x "$x/AppRun" && test -x "$x/build/$LAUNCHER" && test -x "$x/build/agbuild"
           test -x "$x/deps/llvm/bin/clang" && "$x/deps/llvm/bin/clang" --version
-          LD_LIBRARY_PATH= ldd "$x/build/$SLUG-launcher" | grep -q "$x/build/libSDL3.so.0"
+          LD_LIBRARY_PATH= ldd "$x/build/$LAUNCHER" | grep -q "$x/build/libSDL3.so.0"
           (cd dist && sha256sum "$app" > "$app.sha256")
           ls -la dist
 
@@ -487,7 +487,7 @@ jobs:
             -DSDL3_DIR="$RUNNER_TEMP/sdl3/lib/cmake/SDL3" -DFREETYPE_LIBRARY="$RUNNER_TEMP/freetype/lib/libfreetype.a" \
             -DFREETYPE_INCLUDE_DIRS="$RUNNER_TEMP/freetype/include/freetype2" -DAG_VERSION="$VERSION"
           cmake --build build/launcher
-          ls -la build/$SLUG-launcher.exe $SLUG-launcher.exe
+          ls -la build/$LAUNCHER.exe $LAUNCHER.exe
 
       # agbuild twice: for this runner (it builds the Windows runtime below) and for Windows (what players run)
       - name: agbuild
@@ -552,7 +552,7 @@ jobs:
           export AGBUILD_GLSLANG_LIBS="-DAG_HAVE_SPVOPT -Wl,--start-group $(echo "$RUNNER_TEMP"/glslang/lib/*.a) $(echo "$RUNNER_TEMP"/spirv-tools/lib/*.a) -Wl,--end-group -static -lc++"
           AG_VERSION="$VERSION" $AG/tools/agbuild/target/release/agbuild runtime --out prebuilt --target windows
           llvm-strip prebuilt/ag_glslang.dll
-          llvm-readobj --coff-imports prebuilt/$SLUG-game.exe | grep 'Name:' | sort -u
+          llvm-readobj --coff-imports prebuilt/$PROGRAM.exe | grep 'Name:' | sort -u
           ls -la prebuilt
 
       - name: Package
@@ -563,11 +563,11 @@ jobs:
           git archive HEAD | tar -x -C "$p"
           [ "$AG" = . ] || git -C "$AG" archive --prefix="$AG/" HEAD | tar -x -C "$p"
           (cd "$p" && rm -rf $TRIM)
-          test -f "$p/recomplauncher.json"            # RecompLauncher reads it at the archive's top, beside $SLUG-launcher.exe
-          cp $SLUG-launcher.exe "$p/"
-          cp build/$SLUG-launcher.exe "$RUNNER_TEMP/sdl3/bin/SDL3.dll" "$RUNNER_TEMP/libusb/bin/libusb-1.0.dll" "$RUNNER_TEMP/renhdrum/renhdrum.dll" "$p/build/"
+          test -f "$p/recomplauncher.json"            # RecompLauncher reads it at the archive's top, beside $LAUNCHER.exe
+          cp $LAUNCHER.exe "$p/"
+          cp build/$LAUNCHER.exe "$RUNNER_TEMP/sdl3/bin/SDL3.dll" "$RUNNER_TEMP/libusb/bin/libusb-1.0.dll" "$RUNNER_TEMP/renhdrum/renhdrum.dll" "$p/build/"
           cp $AG/tools/agbuild/target/x86_64-pc-windows-gnullvm/release/agbuild.exe "$p/build/"
-          llvm-strip "$p/build/$SLUG-launcher.exe" "$p/build/SDL3.dll" "$p/build/libusb-1.0.dll" "$p/$SLUG-launcher.exe"
+          llvm-strip "$p/build/$LAUNCHER.exe" "$p/build/SDL3.dll" "$p/build/libusb-1.0.dll" "$p/$LAUNCHER.exe"
           cp -a prebuilt "$p/prebuilt"
           cp -a "$RUNNER_TEMP/llvm-win" "$p/deps/llvm"
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "$p/licenses/SDL3.txt"
@@ -659,7 +659,7 @@ jobs:
           cmake -S "$AG/launcher" -B build/launcher -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DAG_VERSION="$VERSION"
           cmake --build build/launcher
-          otool -L build/$SLUG-launcher
+          otool -L build/$LAUNCHER
           codesign --verify --verbose "build/$APP.app"
 
       # RenHDrum (DualSense HD Rumble translation, MIT OR Apache-2.0), loaded at run time when present
@@ -677,12 +677,12 @@ jobs:
           git archive HEAD | tar -x -C "dist/$name"
           [ "$AG" = . ] || git -C "$AG" archive --prefix="$AG/" HEAD | tar -x -C "dist/$name"
           (cd "dist/$name" && rm -rf $TRIM)
-          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside $SLUG-launcher
-          cp build/$SLUG-launcher $AG/tools/agbuild/target/release/agbuild "$RUNNER_TEMP/renhdrum/librenhdrum.dylib" "dist/$name/build/"
+          test -f "dist/$name/recomplauncher.json"    # RecompLauncher reads it at the archive's top, beside $LAUNCHER
+          cp build/$LAUNCHER $AG/tools/agbuild/target/release/agbuild "$RUNNER_TEMP/renhdrum/librenhdrum.dylib" "dist/$name/build/"
           cp -R "build/$APP.app" "dist/$name/build/"
           cp build/launcher/_deps/rmlui-src/LICENSE.txt "dist/$name/licenses/RmlUi.txt"
           cp "$AG/runtime/third_party/LICENSE-RenHDrum-MIT.txt" "dist/$name/licenses/RenHDrum-MIT.txt"
-          ln -s build/$SLUG-launcher "dist/$name/$SLUG-launcher"
+          ln -s build/$LAUNCHER "dist/$name/$LAUNCHER"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -la dist
 

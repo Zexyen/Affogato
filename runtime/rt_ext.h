@@ -57,6 +57,30 @@ static inline void v_qxtn(V128 *d, const V128 *n, int es, int q, int u) {
     *d = r;
 }
 
+/* {S,U}MAXP / {S,U}MINP: max / min of adjacent pairs, n's then m's. */
+static inline void v_maxminp(V128 *d, const V128 *n, const V128 *m, int es, int q, int u, int mn) {
+    V128 r; vzero(&r);
+    int half = (q ? 16 : 8) >> es >> 1;
+    for (int i = 0; i < 2 * half; i++) {
+        const V128 *s = i < half ? n : m;
+        uint64_t x = vget(s, es, 2 * (i % half)), y = vget(s, es, 2 * (i % half) + 1);
+        int lt = u ? x < y : vsext(x, es) < vsext(y, es);
+        vset(&r, es, i, lt == mn ? x : y);
+    }
+    *d = r;
+}
+
+/* {S,U}MULL{2} by element: y is the selected element of m; es = source element size (1..2), products twice as wide. */
+static inline void v_mull_elem(V128 *d, const V128 *n, uint64_t y, int es, int u, int q) {
+    V128 r;
+    int cnt = 8 >> es;
+    for (int i = 0; i < cnt; i++) {
+        uint64_t x = vget(n, es, i + q * cnt);
+        vset(&r, es + 1, i, u ? x * y : (uint64_t)(vsext(x, es) * vsext(y, es)));
+    }
+    *d = r;
+}
+
 /* SRSHR/URSHR: rounding shift right by sh (1..element bits); count elements (the rest of the register is zeroed). */
 static inline void v_rshr(V128 *d, const V128 *n, int sh, int es, int u, int count) {
     V128 r; vzero(&r);

@@ -5,8 +5,8 @@
 	<key>CFBundleName</key><string>@AG_NAME@</string>
 	<key>CFBundleDisplayName</key><string>@AG_NAME@</string>
 	<key>CFBundleIdentifier</key><string>@AG_SLUG@</string>
-	<key>CFBundleExecutable</key><string>@AG_SLUG@-launcher</string>
-	<key>CFBundleIconFile</key><string>@AG_SLUG@-launcher</string>
+	<key>CFBundleExecutable</key><string>@AG_LAUNCHER@</string>
+	<key>CFBundleIconFile</key><string>@AG_LAUNCHER@</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>@AG_VERSION@</string>
 	<key>CFBundleVersion</key><string>@AG_VERSION@</string>

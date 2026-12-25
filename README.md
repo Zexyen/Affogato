@@ -32,7 +32,7 @@ The game folder, `games/<slug>/` in the game's repository, holds everything that
 
 | In `games/<slug>/` | What |
 |---|---|
-| `runtime/project.h` | The names (`PROJECT_NAME`, `PROJECT_SLUG`, `PROJECT_ENV`, `PROJECT_REPO`) and what the game has beyond the defaults: languages, native heights, optional settings rows (`GAME_HAS_*`, `runtime/game_options.h`), local play (`GAME_MP_*`, `runtime/mp_game.h`) |
+| `runtime/project.h` | The names (`PROJECT_NAME`, `PROJECT_SLUG`, `PROJECT_ENV`, `PROJECT_REPO`; `PROJECT_LAUNCHER` and `PROJECT_PROGRAM` when the programs are not called `<slug>-launcher` and `<slug>-game`) and what the game has beyond the defaults: languages, native heights, its own frame rate (`GAME_FPS`), optional settings rows (`GAME_HAS_*`, `runtime/game_options.h`), on / off settings of its own (`GAME_SWITCHES`), local play (`GAME_MP_*`, `runtime/mp_game.h`) |
 | `agbuild/mod.rs` | The dump it accepts (sizes, SHA-256, build IDs), the addresses the lifter sends to host functions (`HOST_OVERRIDES`), instruction patches (`patches`), its runtime sources and exports. Compiled into `agbuild` as `crate::game` |
 | `lifter/` | Which SDK functions are lifted (`sdklift_*.txt`) and the counters scaled above 60 fps (`fps_counters.txt`) |
 | `runtime/game_shim_eh.c` | The game library's own code: the `h_<name>` host versions of game functions, and what it exports to the runtime |
@@ -43,7 +43,7 @@ These are optional. A header is found when it is there, defines what it changes,
 
 | In `games/<slug>/` | What | Defaults |
 |---|---|---|
-| `runtime/game_fx.h` | What the renderer knows of the game: its tonemap (`FX_GRAIN`) and bloom downsample (`FX_DOWN`) stages, dither, shadow maps, bloom, scene format (`GAME_RT16_SCENE`: the scene kept in 16 bits), camera cuts, ambient occlusion, object matrices | `runtime/nvn_vk_game_fx.h` |
+| `runtime/game_fx.h` | What the renderer knows of the game: its tonemap (`FX_GRAIN`) and bloom downsample (`FX_DOWN`) stages, dither, shadow maps, bloom, scene format (`GAME_RT16_SCENE`: the scene kept in 16 bits), camera cuts, ambient occlusion, object matrices, its own HDR tonemap (`game_hdr_stage_text`), changes to its own stages (`game_stage_patch`) | `runtime/nvn_vk_game_fx.h` |
 | `runtime/game_2d.h` | How the game's flat draws (HUD, full-screen passes, page and menu art) are placed in a picture that is not 16:9 | `runtime/nvn_vk_draw.c` |
 | `runtime/game_rt.h` | Vulkan hardware ray tracing / path tracing hooks (pre-pass, G-buffer normal decode, shadow maps, deferred lights, materials) | `runtime/nvn_vk_game_rt.h` |
 | `runtime/game_keys.h` | The actions, default keys and mouse camera of keyboard and mouse | `runtime/nnpad_sdl.c` |
@@ -53,6 +53,11 @@ These are optional. A header is found when it is there, defines what it changes,
 | `launcher/launcher.ico` | The icon of the Windows programs | `launcher/win32/launcher.ico` |
 
 `GAME_COMMANDS` in `project.h` names a function of the game that takes further `<slug>-game <main.elf> --command`s.
+
+For a game that needs more than that, `project.h` also has: `GAME_NNSDK` (`docs/SDK_VERSIONING.md`), `GAME_IMPORTS` (a
+function that registers the game's own SDK imports), `GAME_IMAGE_OPTIONS` (one that writes settings into the loaded program),
+`GAME_PROMPT_TEXTURES` (`prompts.c` paints in the textures' own memory, `runtime/prompts.h`), `GAME_PAD_BIND_IN_PLAY` and
+`PROJECT_APPIMAGE_DIR` (`runtime/project_names.h`).
 
 ## Starting a game
 
@@ -69,7 +74,7 @@ These are optional. A header is found when it is there, defines what it changes,
 ## Moving to a newer version
 
 ```
-git -C affogato fetch --tags && git -C affogato checkout v0.11.0
+git -C affogato fetch --tags && git -C affogato checkout v0.12.0
 ```
 
 Change the version in the game's `.github/workflows/release.yml` with it, build, play, and commit both. While Affogato is at
@@ -86,7 +91,7 @@ on: { push: { tags: ['v*'] }, workflow_dispatch: }
 permissions: { contents: write }
 jobs:
   release:
-    uses: Zexyen/Affogato/.github/workflows/release.yml@v0.10.0   # the version affogato/ is at
+    uses: Zexyen/Affogato/.github/workflows/release.yml@v0.11.0   # the version affogato/ is at
 ```
 
 ## RecompLauncher

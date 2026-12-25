@@ -43,7 +43,7 @@
 #include <string.h>
 #include <windows.h>
 #include <mmsystem.h>
-#include "project.h"
+#include "project_names.h"
 #include "runtime.h"
 #include "hostrt.h"
 #include "gfx_options.h"
@@ -455,9 +455,9 @@ static void open_default_audio_out(Ctx *c, uint64_t handle, uint64_t event, uint
             const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe, *vol = getenv("AG_VOLUME");
 #ifndef _WIN32
             base = strrchr(exe, '/') ? strrchr(exe, '/') + 1 : exe;      /* Linux: affogato-game, a / path */
-            int percent = vol ? atoi(vol) : !strcmp(base, PROJECT_SLUG "-game") ? 100 : 0;
+            int percent = vol ? atoi(vol) : !strcmp(base, PROJECT_PROGRAM) ? 100 : 0;
 #else
-            int percent = vol ? atoi(vol) : !_stricmp(base, PROJECT_SLUG "-game.exe") ? 100 : 0;   /* [Recomps#1] our exe is audible */
+            int percent = vol ? atoi(vol) : !_stricmp(base, PROJECT_PROGRAM ".exe") ? 100 : 0;   /* [Recomps#1] our exe is audible */
 #endif
             if (percent < 0) percent = 0;
             if (percent > 100) percent = 100;

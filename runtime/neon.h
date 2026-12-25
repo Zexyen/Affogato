@@ -98,8 +98,11 @@ static inline int64_t vsext(uint64_t x, int sz) {
 /* AArch64 FMAX/FMIN propagate NaN; the NM variants return the number: exact versions in fpexact.h (fp_maxmin32 / 64). */
 
 enum { F_ADD, F_SUB, F_MUL, F_DIV, F_MLA, F_MLS, F_MAX, F_MIN, F_MAXNM, F_MINNM, F_ABD,
-       F_CMEQ, F_CMGE, F_CMGT, F_RECPS, F_RSQRTS, F_ADDP };
+       F_CMEQ, F_CMGE, F_CMGT, F_RECPS, F_RSQRTS, F_ADDP, F_MAXP, F_MINP };
 
+/* frecps / frsqrts: infinity x zero is not an invalid operation there, the step is 2.0 / 1.5 (Arm ARM FPRecipStepFused,
+ * FPRSqrtStepFused). Havok's 1 / x of an infinite x (frecpe 0, then the step) is 0 that way, not NaN. */
+#define FP_INF_ZERO(a, b) ((isinf(a) && (b) == 0) || ((a) == 0 && isinf(b)))
 static inline float f3s(int op, float acc, float a, float b, uint32_t *mask, int *is_mask) {
     switch (op) {
     case F_ADD: return a + b;
@@ -113,8 +116,8 @@ static inline float f3s(int op, float acc, float a, float b, uint32_t *mask, int
     case F_MAXNM: return fp_maxmin32(a, b, 0, 1);
     case F_MINNM: return fp_maxmin32(a, b, 1, 1);
     case F_ABD: return fabsf(a - b);
-    case F_RECPS: return fmaf(-a, b, 2.0f);
-    case F_RSQRTS: return fmaf(-a, b, 3.0f) / 2.0f;
+    case F_RECPS: return FP_INF_ZERO(a, b) ? 2.0f : fmaf(-a, b, 2.0f);
+    case F_RSQRTS: return FP_INF_ZERO(a, b) ? 1.5f : fmaf(-a, b, 3.0f) / 2.0f;
     case F_CMEQ: *is_mask = 1; *mask = a == b ? ~0u : 0; return 0;
     case F_CMGE: *is_mask = 1; *mask = a >= b ? ~0u : 0; return 0;
     case F_CMGT: *is_mask = 1; *mask = a > b ? ~0u : 0; return 0;
@@ -134,8 +137,8 @@ static inline double f3d(int op, double acc, double a, double b, uint64_t *mask,
     case F_MAXNM: return fp_maxmin64(a, b, 0, 1);
     case F_MINNM: return fp_maxmin64(a, b, 1, 1);
     case F_ABD: return fabs(a - b);
-    case F_RECPS: return fma(-a, b, 2.0);
-    case F_RSQRTS: return fma(-a, b, 3.0) / 2.0;
+    case F_RECPS: return FP_INF_ZERO(a, b) ? 2.0 : fma(-a, b, 2.0);
+    case F_RSQRTS: return FP_INF_ZERO(a, b) ? 1.5 : fma(-a, b, 3.0) / 2.0;
     case F_CMEQ: *is_mask = 1; *mask = a == b ? ~0ull : 0; return 0;
     case F_CMGE: *is_mask = 1; *mask = a >= b ? ~0ull : 0; return 0;
     case F_CMGT: *is_mask = 1; *mask = a > b ? ~0ull : 0; return 0;
@@ -163,6 +166,23 @@ static inline void v_f3v(V128 *d, const V128 *pn, const V128 *pm, int op, int db
         *d = r;
         return;
     }
+    if (op == F_MAXP || op == F_MINP) {       /* FMAXP / FMINP: max / min of adjacent pairs, n's then m's */
+        int mn = op == F_MINP;
+        if (dbl) {
+            r.df[0] = fp_maxmin64(a.df[0], a.df[1], mn, 0);
+            if (n == 2) r.df[1] = fp_maxmin64(b.df[0], b.df[1], mn, 0);
+        } else if (n == 2) {
+            r.f[0] = fp_maxmin32(a.f[0], a.f[1], mn, 0);
+            r.f[1] = fp_maxmin32(b.f[0], b.f[1], mn, 0);
+        } else {
+            r.f[0] = fp_maxmin32(a.f[0], a.f[1], mn, 0);
+            r.f[1] = fp_maxmin32(a.f[2], a.f[3], mn, 0);
+            r.f[2] = fp_maxmin32(b.f[0], b.f[1], mn, 0);
+            r.f[3] = fp_maxmin32(b.f[2], b.f[3], mn, 0);
+        }
+        *d = r;
+        return;
+    }
     if (dbl) {
         if (op >= F_MAX && op <= F_MINNM) {
             int is_min = (op == F_MIN || op == F_MINNM), num = (op >= F_MAXNM);
@@ -171,11 +191,15 @@ static inline void v_f3v(V128 *d, const V128 *pn, const V128 *pm, int op, int db
             *d = r;
             return;
         }
-        if (n == 1) {
+        if (n == 1 || op == F_RECPS || op == F_RSQRTS) {
             uint64_t m = 0; int is_mask = 0;
             double acc0 = (op == F_MLA || op == F_MLS) ? d->df[0] : 0.0;
-            double v = f3d(op, acc0, a.df[0], b.df[0], &m, &is_mask);
-            if (is_mask) r.d[0] = m; else r.df[0] = fnan64(v);
+            double v0 = f3d(op, acc0, a.df[0], b.df[0], &m, &is_mask);
+            if (is_mask) r.d[0] = m; else r.df[0] = fnan64(v0);
+            if (n == 2) {
+                double v1 = f3d(op, 0.0, a.df[1], b.df[1], &m, &is_mask);
+                r.df[1] = fnan64(v1);
+            }
             *d = r;
             return;
         }
@@ -189,8 +213,6 @@ static inline void v_f3v(V128 *d, const V128 *pn, const V128 *pm, int op, int db
         case F_MLA: { v_f64x2 vc; memcpy(&vc, d, 16); vr = fnan64x2(v_fma2(va, vb, vc)); memcpy(&r, &vr, 16); break; }
         case F_MLS: { v_f64x2 vc; memcpy(&vc, d, 16); vr = fnan64x2(v_fma2(-va, vb, vc)); memcpy(&r, &vr, 16); break; }
         case F_ABD: vr = v_fabs64x2(va - vb); memcpy(&r, &vr, 16); break;
-        case F_RECPS: vr = fnan64x2(v_fma2(-va, vb, (v_f64x2){2.0, 2.0})); memcpy(&r, &vr, 16); break;
-        case F_RSQRTS: vr = fnan64x2(v_fma2(-va, vb, (v_f64x2){3.0, 3.0}) * (v_f64x2){0.5, 0.5}); memcpy(&r, &vr, 16); break;
         case F_CMEQ: { v_u64x2 m = (v_u64x2)(va == vb); memcpy(&r, &m, 16); break; }
         case F_CMGE: { v_u64x2 m = (v_u64x2)(va >= vb); memcpy(&r, &m, 16); break; }
         case F_CMGT: { v_u64x2 m = (v_u64x2)(va > vb); memcpy(&r, &m, 16); break; }
@@ -217,12 +239,16 @@ static inline void v_f3v(V128 *d, const V128 *pn, const V128 *pm, int op, int db
         *d = r;
         return;
     }
-    if (n == 2 && (op == F_MLA || op == F_MLS || op == F_RECPS || op == F_RSQRTS)) {
+    if (op == F_RECPS || op == F_RSQRTS || (n == 2 && (op == F_MLA || op == F_MLS))) {
         uint32_t m = 0; int is_mask = 0;
         float acc0 = (op == F_MLA || op == F_MLS) ? d->f[0] : 0.0f;
         float acc1 = (op == F_MLA || op == F_MLS) ? d->f[1] : 0.0f;
         r.f[0] = fnan32(f3s(op, acc0, a.f[0], b.f[0], &m, &is_mask));
         r.f[1] = fnan32(f3s(op, acc1, a.f[1], b.f[1], &m, &is_mask));
+        if (n == 4) {
+            r.f[2] = fnan32(f3s(op, 0.0f, a.f[2], b.f[2], &m, &is_mask));
+            r.f[3] = fnan32(f3s(op, 0.0f, a.f[3], b.f[3], &m, &is_mask));
+        }
         *d = r;
         return;
     }
@@ -236,8 +262,6 @@ static inline void v_f3v(V128 *d, const V128 *pn, const V128 *pm, int op, int db
     case F_MLA: { v_f32x4 vc; memcpy(&vc, d, 16); vr = fnan32x4(v_fma4(va, vb, vc)); memcpy(&r, &vr, 16); break; }
     case F_MLS: { v_f32x4 vc; memcpy(&vc, d, 16); vr = fnan32x4(v_fma4(-va, vb, vc)); memcpy(&r, &vr, 16); break; }
     case F_ABD: vr = v_fabs32x4(va - vb); memcpy(&r, &vr, 16); break;
-    case F_RECPS: vr = fnan32x4(v_fma4(-va, vb, (v_f32x4){2.0f, 2.0f, 2.0f, 2.0f})); memcpy(&r, &vr, 16); break;
-    case F_RSQRTS: vr = fnan32x4(v_fma4(-va, vb, (v_f32x4){3.0f, 3.0f, 3.0f, 3.0f}) * (v_f32x4){0.5f, 0.5f, 0.5f, 0.5f}); memcpy(&r, &vr, 16); break;
     case F_CMEQ: { v_u32x4 m = (v_u32x4)(va == vb); memcpy(&r, &m, 16); break; }
     case F_CMGE: { v_u32x4 m = (v_u32x4)(va >= vb); memcpy(&r, &m, 16); break; }
     case F_CMGT: { v_u32x4 m = (v_u32x4)(va > vb); memcpy(&r, &m, 16); break; }
@@ -394,14 +418,20 @@ static inline void v_i3v(V128 *d, const V128 *pn, const V128 *pm, int op, int sz
 }
 #undef V_I3_BODY
 
-enum { I1_NOT, I1_NEG, I1_ABS, I1_CMEQ0, I1_REV64, I1_CNT };
+enum { I1_NOT, I1_NEG, I1_ABS, I1_CMEQ0, I1_REV64, I1_CNT, I1_CMGT0, I1_CMGE0, I1_CMLE0, I1_CMLT0, I1_CLZ };
 
 #define V_I1_BODY(UT, ST, SH) do { \
     UT va, vr = {0}; \
     memcpy(&va, &a, 16); \
-    if (op == I1_NEG) vr = 0 - va; \
-    else if (op == I1_CMEQ0) vr = (UT)(va == 0); \
-    else { UT s = (UT)((ST)va >> (SH)); vr = (va ^ s) - s; } \
+    switch (op) { \
+    case I1_NEG: vr = 0 - va; break; \
+    case I1_CMEQ0: vr = (UT)(va == 0); break; \
+    case I1_CMGT0: vr = (UT)((ST)va > 0); break; \
+    case I1_CMGE0: vr = (UT)((ST)va >= 0); break; \
+    case I1_CMLE0: vr = (UT)((ST)va <= 0); break; \
+    case I1_CMLT0: vr = (UT)((ST)va < 0); break; \
+    default: { UT s = (UT)((ST)va >> (SH)); vr = (va ^ s) - s; break; } \
+    } \
     memcpy(&r, &vr, 16); \
 } while (0)
 
@@ -443,6 +473,15 @@ static inline void v_i1v(V128 *d, const V128 *pn, int op, int sz, int n) {
         x = (x + (x >> 4)) & (uint8_t)0x0f;
         memcpy(&r, &x, 16);
         if (!full) r.d[1] = 0;
+        *d = r;
+        return;
+    }
+    if (op == I1_CLZ) {
+        r.d[0] = 0; r.d[1] = 0;
+        for (int i = 0; i < n; i++) {
+            uint64_t x = vget(&a, sz, i);
+            vset(&r, sz, i, x ? (uint64_t)(__builtin_clzll(x) - (64 - (8 << sz))) : (uint64_t)(8 << sz));
+        }
         *d = r;
         return;
     }

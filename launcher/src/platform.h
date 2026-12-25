@@ -4,7 +4,7 @@
 #pragma once
 #include <string>
 #include <vector>
-#include "project.h"   // the project's names (games/<slug>/runtime): window titles, file names, the repository to update from
+#include "project_names.h"   // the project's names (games/<slug>/runtime): window titles, file names, the repository to update from
 
 #ifdef _WIN32
 #define AG_EXE ".exe"
@@ -13,7 +13,7 @@
 #endif
 // the files the build makes in build/ (tools/agbuild/src/target.rs)
 #define BUILT_VERSION "built_version"    // in build/: the launcher release that last finished a build
-inline const char* const GAME_EXE = PROJECT_SLUG "-game" AG_EXE;
+inline const char* const GAME_EXE = PROJECT_PROGRAM AG_EXE;
 #ifdef _WIN32
 inline const char* const GAME_LIB = "game.dll";
 #elif defined(__APPLE__)

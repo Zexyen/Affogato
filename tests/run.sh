@@ -69,6 +69,11 @@ if printf '#include <SDL3/SDL.h>\n' | "$CC" -fsyntax-only -x c - 2>/dev/null; th
 else
     skip kb_rebind "no SDL3 headers"; skip renhdrum "no SDL3 headers"
 fi
+run='"$B" "$D"' t game_defaults "${POSIX[@]}" -Wno-unused runtime/plat_posix.c "${LIBS[@]}"
+run='sh tests/apprun_test.sh' t apprun -c -x c /dev/null
+t neon_more -lm
+t mx_patch_attr runtime/mx_translate.c
+t mx_infer_int_tex runtime/mx_translate.c
 t project_env
 t scene_step
 t step_whole

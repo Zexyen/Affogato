@@ -1,7 +1,8 @@
 /* [witchtime] The lifted code's fmaf (neon.h F_MLA / F_MLS / F_RECPS / F_RSQRTS, the lifter's FMADD family), defined in the game
  * library by game_shim.c so that those calls stay out of the C library: on a CPU without FMA3 (before Intel Haswell and
  * AMD Piledriver) the C library's fmaf is software, and the UCRT's took most of the game thread (issue 155: 6 fps on an
- * Ivy Bridge). Only game_shim.c includes this: the lifted files do not, so nobody's game compiles again for it.
+ * Ivy Bridge). Only game_shim.c and the game's host code (Hotel Luigi's lm3_imports.c) include this: the lifted files do not, so nobody's
+ * game compiles again for it.
  *
  * Self-test (CI runs it via tests/run.sh): clang -O1 -DSOFT_FMAF_TEST -x c runtime/soft_fmaf.h -o t && ./t */
 #ifndef AG_SOFT_FMAF_H
@@ -30,6 +31,23 @@ static float ag_fmaf_soft(float x, float y, float z) {
     return (float)r;
 }
 
+/* Four at once, for host code that stands in for lifted NEON (the CPU skinning job of Hotel Luigi's lm3_imports.c): a * b + c as
+ * _mm_fmadd_ps gives it. The double sums of all four lanes; only when one of them is half way between two floats (or
+ * not finite, whose low bits can look the same) does the scalar function above decide, lane by lane. */
+static inline __attribute__((always_inline)) __m128 ag_fmadd_ps_soft(__m128 a, __m128 b, __m128 c) {
+    __m128d lo = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(a), _mm_cvtps_pd(b)), _mm_cvtps_pd(c));
+    __m128d hi = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(a, a)), _mm_cvtps_pd(_mm_movehl_ps(b, b))), _mm_cvtps_pd(_mm_movehl_ps(c, c)));
+    const __m128i low = _mm_set_epi32(0, 0x1fffffff, 0, 0x1fffffff), half = _mm_set_epi32(-1, 0x10000000, -1, 0x10000000);
+    __m128i tie = _mm_or_si128(_mm_cmpeq_epi32(_mm_and_si128(_mm_castpd_si128(lo), low), half), _mm_cmpeq_epi32(_mm_and_si128(_mm_castpd_si128(hi), low), half));
+    if (__builtin_expect(_mm_movemask_epi8(tie), 0)) {
+        float x[4], y[4], z[4];
+        _mm_storeu_ps(x, a); _mm_storeu_ps(y, b); _mm_storeu_ps(z, c);
+        for (int i = 0; i < 4; i++) x[i] = ag_fmaf_soft(x[i], y[i], z[i]);
+        return _mm_loadu_ps(x);
+    }
+    return _mm_movelh_ps(_mm_cvtpd_ps(lo), _mm_cvtpd_ps(hi));
+}
+
 /* the instruction itself (not __builtin_fmaf, which may compile to a call of fmaf: of this file's user) */
 __attribute__((target("fma"))) static float ag_fmaf_hw(float x, float y, float z) {
     return _mm_cvtss_f32(_mm_fmadd_ss(_mm_set_ss(x), _mm_set_ss(y), _mm_set_ss(z)));
@@ -49,9 +67,11 @@ static uint64_t rng_s = 0x9e3779b97f4a7c15ull;
 static uint32_t rng(void) { rng_s ^= rng_s << 13; rng_s ^= rng_s >> 7; rng_s ^= rng_s << 17; return (uint32_t)(rng_s >> 16); }
 static float bits(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static int same(float a, float b) { return a != a ? b != b : memcmp(&a, &b, 4) == 0; }
+__attribute__((target("fma"))) static __m128 ag_fmadd_ps_hw(__m128 a, __m128 b, __m128 c) { return _mm_fmadd_ps(a, b, c); }
 int main(void) {
     if (!ag_has_fma3()) { puts("soft_fmaf: no FMA3 here, nothing to compare with"); return 0; }
     long bad = 0, n = 0;
+    float vx[4], vy[4], vz[4];
     for (long i = 0; i < 10000000 && bad < 10; i++, n++) {
         float x = bits(rng()), y = bits(rng()), z = bits(rng());
         switch (i & 7) {    /* random bits rarely cancel or tie: steer most cases to where the second rounding matters */
@@ -68,6 +88,13 @@ int main(void) {
         }
         float s = ag_fmaf_soft(x, y, z), h = ag_fmaf_hw(x, y, z);
         if (!same(s, h)) { bad++; printf("soft_fmaf: fmaf(%a, %a, %a) = %a, the instruction gives %a\n", x, y, z, s, h); }
+        vx[i & 3] = x; vy[i & 3] = y; vz[i & 3] = z;
+        if ((i & 3) == 3) {     /* the same cases four at a time through ag_fmadd_ps_soft */
+            float vs[4], vh[4];
+            _mm_storeu_ps(vs, ag_fmadd_ps_soft(_mm_loadu_ps(vx), _mm_loadu_ps(vy), _mm_loadu_ps(vz)));
+            _mm_storeu_ps(vh, ag_fmadd_ps_hw(_mm_loadu_ps(vx), _mm_loadu_ps(vy), _mm_loadu_ps(vz)));
+            for (int k = 0; k < 4; k++) if (!same(vs[k], vh[k])) { bad++; printf("soft_fmaf: four at once: fmaf(%a, %a, %a) = %a, the instruction gives %a\n", vx[k], vy[k], vz[k], vs[k], vh[k]); }
+        }
     }
     printf("soft_fmaf: %ld cases, %ld differ\n", n, bad);
     return bad != 0;

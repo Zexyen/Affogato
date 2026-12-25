@@ -68,6 +68,9 @@ fn refs(ws: &[u32], lo: i64, hi: i64) -> Vec<(Kind, i64)> {
             out.push((Kind::Got, page[&((w >> 5) & 31)] + ((w >> 10) & 0xfff) as i64 * 8));
         } else if w & 0xffe0001f == 0x52800017 {
             out.push((Kind::Count, ((w >> 5) & 0xffff) as i64 + 1));
+        } else if w & 0xffff03e0 == 0x320003e0 {
+            // nnSdk 7.3.2: count - 1 is a run of ones, "orr wN, wzr, #mask"
+            out.push((Kind::Count, 1i64 << (((w >> 10) & 0x3f) + 1)));
         }
     }
     out
@@ -122,7 +125,7 @@ pub fn procs(d: &[u8]) -> Result<BTreeMap<String, i64>, String> {
             }
         }
     }
-    Err("sdk.elf: no NVN proc table found (not nnSdk 13.3.2?)".into())
+    Err("sdk.elf: no NVN proc table found (not nnSdk 7.3.2 or 13.3.2?)".into())
 }
 
 /// `agbuild nvn-procs`: "addr <offset> <name>" per name (every entry point when none is given), for games/<slug>/lifter/sdklift_roots.txt

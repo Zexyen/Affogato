@@ -1676,8 +1676,11 @@ mod tests {
         let (exefs, romfs) = (t.join("exefs"), t.join("romfs"));
         fs::create_dir_all(&exefs).unwrap();
         fs::create_dir_all(&romfs).unwrap();
-        for f in ["main", "main.elf", "sdk.elf", "subsdk0.elf"] {
+        for f in ["main", "main.elf", "sdk.elf"] {
             fs::write(exefs.join(f), b"x").unwrap();
+        }
+        for n in REQUIRED {
+            fs::write(exefs.join(format!("{}.elf", n)), b"x").unwrap();
         }
         let romfs_check = ROMFS_FILES.first().map(|(p, _, _)| *p).unwrap_or("root_000.pkz");
         let rp = romfs.join(romfs_check);

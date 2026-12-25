@@ -51,8 +51,19 @@ fn own_name(options: &str, key: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// the braces of setting_defs() as JSON: { } are lists, a name (nullptr, a macro) is null, GAME_LANGUAGES(...) its pairs, GAME_MOUSE_CAMERA_DEFAULT its string
-fn rows(app: &str, languages: &str, mouse_default: &str) -> Vec<Value> {
+/// GAME_SWITCHES's X(ID, "key", "name", "note", "help") as setting_defs()'s rows (its SWITCH_OPTION)
+fn switches(options: &str) -> String {
+    let list = macro_body(options, "GAME_SWITCHES");
+    let rows = list.split("X(").skip(1).map(|x| {
+        let s: Vec<&str> = x.split('"').skip(1).step_by(2).collect();
+        format!("[\"{}\",\"{}\",\"{}\",[[\"on\",\"On\"],[\"off\",\"Off\"]],4],", s[0], s[1], s[2])
+    });
+    rows.collect()
+}
+
+/// the braces of setting_defs() as JSON: { } are lists, a macro of the game's is its value, another name (nullptr) is null
+fn rows(app: &str, options: &str) -> Vec<Value> {
+    let define = |name: &str| options.lines().find_map(|l| l.strip_prefix(&format!("#define {name} "))).unwrap().split_whitespace().next().unwrap();
     let table = between(app, "std::vector<SettingDef> d = {", "\n\t};");
     let (mut out, mut it) = (String::from("["), table.chars().peekable());
     while let Some(c) = it.next() {
@@ -82,9 +93,17 @@ fn rows(app: &str, languages: &str, mouse_default: &str) -> Vec<Value> {
                 }
                 if name == "GAME_LANGUAGES" {
                     while it.next() != Some(')') {}
-                    out += languages;
-                } else if name == "GAME_MOUSE_CAMERA_DEFAULT" {
-                    out += mouse_default;
+                    out += &languages(options);
+                } else if name == "GAME_SWITCHES" {
+                    while it.next() != Some(')') {}
+                    out += &switches(options);
+                } else if name == "GAME_STR" {
+                    it.next();
+                    let name: String = std::iter::from_fn(|| it.next_if(|c| *c != ')')).collect();
+                    it.next();
+                    out += &format!("\"{}\"", define(&name));
+                } else if name == "GAME_MOUSE_CAMERA_DEFAULT" || name == "GAME_MP_DEFAULT" {
+                    out += define(&name);
                 } else {
                     out += "null";
                 }
@@ -150,8 +169,7 @@ fn settings_are_the_launchers() {
     let app = read("launcher/src/app.cpp");
     let project = std::fs::read_to_string(Path::new(env!("AG_GAME_DIR")).join("runtime/project.h")).unwrap();
     let options = project + &read("runtime/game_options.h") + &read("runtime/mp_game.h");
-    let mouse_default = options.lines().find_map(|l| l.strip_prefix("#define GAME_MOUSE_CAMERA_DEFAULT ")).unwrap();
-    let defs = rows(&app, &languages(&options), mouse_default);
+    let defs = rows(&app, &options);
     let manifest: Value = serde_json::from_str(&read("recomplauncher.json")).unwrap();
     let (graphics, controllers) = (read("config/graphics.ini"), read("config/controllers.ini"));
     let mut seen = BTreeSet::new();

@@ -1973,6 +1973,14 @@ static void rt_light(VStage *fs) {
     H.lights_frame++;
 }
 
+static void rt_shadow_copy(Tex *from, Tex *to) {      /* a copy of a shadow map takes its source's light */
+    if (!rt_on() || !from || !to || from == to) return;
+    RtLight *src = rt_light_of(from, 0);
+    if (!src) return;
+    RtLight *dst = rt_light_of(to, 1);
+    src->alive = F.frame;                          /* the still part of a light's shadow: drawn once, copied every frame */
+    if (dst) { if (memcmp(dst->vp, src->vp, 64)) { memcpy(dst->vp, src->vp, 64); dst->near_ok = 0; } dst->src = from; }
+}
 static void rt_draw(VStage *fs, int potential) {
     g_rt_mask_view = VK_NULL_HANDLE; H.mat_pending = NULL;
     if (!rt_on()) return;
@@ -1988,12 +1996,7 @@ static void rt_draw(VStage *fs, int potential) {
     if (R.ncol == 1 && !R.depth.tex && c) {
         Tex *src_t = NULL;
         if (game_rt_is_shadow_copy(fs, c, &src_t) && src_t) {
-            RtLight *src = rt_light_of(src_t, 0);
-            if (src) {
-                RtLight *dst = rt_light_of(c, 1);
-                src->alive = F.frame;
-                if (dst) { if (memcmp(dst->vp, src->vp, 64)) { memcpy(dst->vp, src->vp, 64); dst->near_ok = 0; } dst->src = src_t; }
-            }
+            rt_shadow_copy(src_t, c);
             return;
         }
     }

@@ -38,7 +38,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <time.h>
-#include "project.h"
+#include "project_names.h"
 #include "gfx_options.h"
 #include "game_options.h"               /* the game's: its languages, which rows it has */
 #include "nnpad.h"
@@ -113,7 +113,7 @@ static const Row k_rows[] = {
      {"1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"}, {"1280 \xC3\x97 720", "1600 \xC3\x97 900", "1920 \xC3\x97 1080", "2560 \xC3\x97 1440", "3840 \xC3\x97 2160"}, PG_DISPLAY},
     {"vsync", "Vertical sync", "Auto: locked to a multiple of the target rate, else the program's own clock. Off: no waiting, tearing allowed. On: the swapchain's FIFO.", "AG_VK_PRESENT", "auto", A_VSYNC, 0,
      {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}, PG_DISPLAY},
-    {"frame_rate", "Frame rate", "Target frame rate (30 to 960 fps; any integer can be set in graphics.ini). Applies at the next start.", "AG_FRAME_RATE", "60", A_RESTART, 0,
+    {"frame_rate", "Frame rate", "Target frame rate (30 to 960 fps; any integer can be set in graphics.ini). Applies at the next start.", "AG_FRAME_RATE", GAME_STR(GAME_FPS), A_RESTART, 0,
      {"30", "40", "60", "90", "120", "144", "165", "180", "240", "360", "480", "720", "960"},
      {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "180 fps", "240 fps", "360 fps", "480 fps", "720 fps", "960 fps"}, PG_DISPLAY},
     {"cutscene_fps", "Cutscene frame rate", "30 fps as on the console, or 60 fps when frame rate is 60. Above 60 fps cutscenes match the target frame rate.", "AG_CUTSCENE_FPS", "30", A_CUT, 0,
@@ -147,7 +147,7 @@ static const Row k_rows[] = {
      {"docked", "handheld"}, {"Docked", "Handheld"}, PG_GRAPHICS},
     {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces direct lighting with ray-traced light, bounce GI and reflections; Hybrid adds RT occlusion, shadows, GI and reflections. Press F6 to cycle live. Applies at the next start.", "AG_RAY_TRACING", "off", A_RESTART, 0,
      {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}, PG_GRAPHICS},
-    {"upscaler", "Upscaling", "TAA and FSR 1: built in and light, for any GPU; FSR 1 works on single frames. FSR 3.1, DLSS, FSR 4 and XeSS (experimental) smooth edges over frames and upscale a scene drawn smaller. DLAA / DLSS (Windows, Linux), FSR 4 and XeSS (Windows) need their vendor's files beside " PROJECT_SLUG "-launcher (see the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "AG_UPSCALER", "off", A_SCALE, 0,
+    {"upscaler", "Upscaling", "TAA and FSR 1: built in and light, for any GPU; FSR 1 works on single frames. FSR 3.1, DLSS, FSR 4 and XeSS (experimental) smooth edges over frames and upscale a scene drawn smaller. DLAA / DLSS (Windows, Linux), FSR 4 and XeSS (Windows) need their vendor's files beside " PROJECT_LAUNCHER " (see the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "AG_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
       "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",
       "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance",
@@ -158,9 +158,9 @@ static const Row k_rows[] = {
       "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance"}, PG_GRAPHICS},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
     {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 1, FSR 3, DLSS, FSR 4, XeSS or TAA alike). Needs Upscaling on. High values can show bright outlines and more noise.", "AG_SHARPNESS", "0", A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
-    {"frame_generation", "Frame generation", "Experimental. Doubles the on-screen frame rate (needs 2x display refresh, e.g. 60 Hz for 30 fps / 120 Hz for 60 fps, or vsync off). Motion Warp is built in (all platforms, any upscaler, 0 added latency). FSR and DLSS (Windows) need a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and their DLLs beside " PROJECT_SLUG "-launcher.exe.", "AG_FRAMEGEN", "off", A_LIVE, 0,
+    {"frame_generation", "Frame generation", "Experimental. Doubles the on-screen frame rate (needs 2x display refresh, e.g. 60 Hz for 30 fps / 120 Hz for 60 fps, or vsync off). Motion Warp is built in (all platforms, any upscaler, 0 added latency). FSR and DLSS (Windows) need a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and their DLLs beside " PROJECT_LAUNCHER ".exe.", "AG_FRAMEGEN", "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fg.c) */
-    {"frame_generator", "Frame generation: type", "Motion Warp: built-in lightweight extrapolation (works on all GPUs/platforms with any upscaler, including FSR 1 and Off, no extra files). FSR / DLSS (Windows): vendor DLLs beside " PROJECT_SLUG "-launcher.exe (Get FSR 4 and Get DLSS in the launcher's Upscaling settings).", NULL, "fsr", A_LIVE, 0,
+    {"frame_generator", "Frame generation: type", "Motion Warp: built-in lightweight extrapolation (works on all GPUs/platforms with any upscaler, including FSR 1 and Off, no extra files). FSR / DLSS (Windows): vendor DLLs beside " PROJECT_LAUNCHER ".exe (Get FSR 4 and Get DLSS in the launcher's Upscaling settings).", NULL, "fsr", A_LIVE, 0,
      {"fsr", "dlss", "warp"}, {"FSR", "DLSS", "Motion Warp"}, PG_GRAPHICS},
     {"frame_generation_hud", "Frame generation: HUD", "On: the generator also gets each frame without the HUD, so health bars and prompts stay sharp on generated pictures. Off: the finished frame only (the HUD can smear). Try Off if the HUD flickers.", "AG_FG_HUD", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
@@ -218,10 +218,12 @@ static const Row k_rows[] = {
      {"stereo", "surround"}, {"Stereo", "Surround (5.1)"}, PG_GENERAL},
     {"volume", "Volume", "The game's loudness. 100 % is the game's own level; above it the loudest passages can distort.", NULL, "100", A_LIVE, 0,
      {"0", "25", "50", "75", "100", "125", "150", "175", "200"}, {"Muted", "25 %", "50 %", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %"}, PG_GENERAL},
+#define SWITCH_ROW(id, key, name, note, help) {key, name, help, NULL, "on", A_LIVE, 0, {"on", "off"}, {"On", "Off"}, PG_GENERAL},
+    GAME_SWITCHES(SWITCH_ROW)
     /* ---- Multiplayer: there with the game's GAME_MULTIPLAYER (games/<slug>/runtime/project.h) ---- */
     {"mp_status", "Status", "What the connection does now. Rooms are made and joined in the game itself: open its " GAME_MP_WHERE ".", NULL, "", A_MP_STATUS, 0,
      {"status"}, {""}, PG_MP},
-    {"multiplayer", "Play over", "The game's " GAME_MP_WHERE " with other players. Steam: rooms are Steam lobbies, no port forwarding; Steam must be running. LAN: this network. Off: nobody is nearby.", "AG_MULTIPLAYER", "off", A_MP_LIVE, 0,
+    {"multiplayer", "Play over", "The game's " GAME_MP_WHERE " with other players. Steam: rooms are Steam lobbies, no port forwarding; Steam must be running. LAN: this network. Off: nobody is nearby.", "AG_MULTIPLAYER", GAME_MP_DEFAULT, A_MP_LIVE, 0,
      {"off", "steam", "lan"}, {"Off", "Steam", "LAN"}, PG_MP},
     {"steam_lobby_privacy", "Steam lobby privacy", "Who sees and can join a room you host over Steam. A private room is joined by an invite or its lobby code.", NULL, "friends", A_MP_LIVE, 0,
      {"friends", "public", "private"}, {"Friends only", "Public", "Private"}, PG_MP},

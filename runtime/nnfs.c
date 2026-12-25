@@ -740,6 +740,16 @@ static void fs_MountSaveDataReadOnly(Ctx *c) {            /* (const char *name, 
     trace_printf("     fs mount save data read-only \"%s\" app=%016llx -> %s (%x)\n", STR(0), (unsigned long long)A1, dir, r);
     RET(r);
 }
+/* Luigi's Mansion 3 asks this at boot and again after the user selector's EnsureSaveData. Save data that was ensured but never
+ * committed into (the game was closed, or its first save failed) is an empty folder; told at boot that such save data
+ * exists, the game loads nothing from it and then returns to its title screen at every A. So the first question of a run
+ * removes an empty folder: no save data yet, as on the first start.
+ * (RemoveDirectory fails on a folder with anything in it, which is the test.) */
+static void fs_IsUserSaveDataExisting(Ctx *c) {
+    static volatile LONG asked;
+    if (InterlockedExchange(&asked, 1) == 0) { char dir[MAX_PATH]; save_dir(dir, "save"); RemoveDirectoryA(dir); }
+    RET(save_exists());
+}
 static void fs_Commit(Ctx *c) {                          /* (const char *mount name) */
     const char *name = STR(0);
     char journal[MAX_PATH], marker[MAX_PATH];
@@ -958,6 +968,25 @@ static void fs_DeleteFile(Ctx *c) {
     fs_unlock();
     RET(r);
 }
+/* RenameFile(old, new): the file as the game sees it is copied to the new name in the journal, then deleted under the old
+ * one as DeleteFile does. shortcut: a copy, not a move (save files are small) */
+static void fs_RenameFile(Ctx *c) {
+    char rel[MAX_PATH], path[MAX_PATH], nrel[MAX_PATH], npath[MAX_PATH], w[MAX_PATH], cm[MAX_PATH];
+    Mount *m, *nm;
+    fs_lock();
+    uint32_t r = split_path(STR(0), &m, rel);
+    if (!r && m->kind == MK_ROM) r = RESULT_PERMISSION_DENIED;
+    if (!r && (!view_path(m, rel, path) || is_dir(path))) r = RESULT_PATH_NOT_FOUND;
+    if (!r) r = create_target(STR(1), &nm, nrel, npath);
+    if (!r && !CopyFileA(path, npath, FALSE)) r = RESULT_GENERIC_FAILURE;
+    if (!r) {
+        join(w, m->work, rel); join(cm, m->root, rel);
+        if (exists(w)) DeleteFileA(w);
+        if (exists(cm)) tomb_add(m, rel);
+    }
+    fs_unlock();
+    RET(r);
+}
 static void fs_CreateDirectory(Ctx *c) {
     char rel[MAX_PATH], path[MAX_PATH];
     Mount *m;
@@ -1105,6 +1134,10 @@ void acc_ListOpenUsers(Ctx *c) {
 }
 static void acc_TryOpenPreselectedUser(Ctx *c) { wr64(A0, 1); wr64(A0 + 8, 0); wr64(A0 + 16, 0); InterlockedExchange(&g_acc_user_open, 1); RET(1); }
 static void acc_GetUserId(Ctx *c) { wr64(A0, 1); wr64(A0 + 8, 0); RET(0); }
+/* nnSdk 7.3.2 (Luigi's Mansion 3): the user list of the console = the one local user */
+static void acc_ListAllUsers(Ctx *c) { int n = (int)A2 > 0; wr32(A0, (uint32_t)n); if (n) { wr64(A1, 1); wr64(A1 + 8, 0); } RET(0); }   /* (int *count, Uid *out, int max) */
+static void acc_GetUserCount(Ctx *c) { wr32(A0, 1); RET(0); }
+static void acc_GetUserExistence(Ctx *c) { *(uint8_t *)(uintptr_t)A0 = rd64(A1) == 1 && rd64(A1 + 8) == 0; RET(0); }                                          /* (bool *, const Uid &) */
 /* [witchtime] the program switch of the picture book (issue 115): Bayonetta 3 pushes its open user before ExecuteProgram, program 1
  * pops it at its start (or asks the user selector, or opens the user by its id): always the one local user */
 static void acc_open_handle(uint64_t h) { wr64(h, 1); wr64(h + 8, 0); wr64(h + 16, 0); InterlockedExchange(&g_acc_user_open, 1); }
@@ -1162,12 +1195,14 @@ static const ImportDef fs_imports[] = {
      * FlushFile, SetFileSize */
     {FS("8MountRomEPKc"), fs_MountRom}, {FS("18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE"), fs_IsSaveDataExisting},
     {FS("21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE"), fs_MountSaveDataReadOnly},
+    {FS("18IsSaveDataExistingERKNS_7account3UidE"), fs_IsUserSaveDataExisting},      /* nnSdk 7.3.2: (Uid) of this program */
     {FS("9FlushFileENS0_10FileHandleE"), fs_FlushFile}, {FS("11SetFileSizeENS0_10FileHandleEl"), fs_SetFileSize},
     {FS("14CommitSaveDataEPKc"), fs_Commit},       /* [Recomps#1] SDK 3.6.0: CommitSaveData(mount name) = Commit(mount name) for a save-data mount */
     {FS("8OpenFileEPNS0_10FileHandleEPKci"), fs_OpenFile}, {FS("9CloseFileENS0_10FileHandleE"), fs_CloseFile},
     {FS("8ReadFileENS0_10FileHandleElPvm"), fs_ReadFile}, {FS("8ReadFileEPmNS0_10FileHandleElPvm"), fs_ReadFileCount},
     {FS("9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE"), fs_WriteFile}, {FS("11GetFileSizeEPlNS0_10FileHandleE"), fs_GetFileSize},
     {FS("10CreateFileEPKcl"), fs_CreateFile}, {FS("10DeleteFileEPKc"), fs_DeleteFile},
+    {FS("15CreateDirectoryEPKc"), fs_CreateDirectory}, {FS("10RenameFileEPKcS2_"), fs_RenameFile}, {FS("6CommitEPKc"), fs_Commit},      /* nnSdk 7.3.2 (Luigi's Mansion 3) */
     {FS("12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc"), fs_GetEntryType}, {FS("13OpenDirectoryEPNS0_15DirectoryHandleEPKci"), fs_OpenDirectory},
     {AC("10InitializeEv"), fs_ok},
     {AC("22TryOpenPreselectedUserEPNS0_10UserHandleE"), acc_TryOpenPreselectedUser},
@@ -1175,6 +1210,8 @@ static const ImportDef fs_imports[] = {
     {AC("13PushOpenUsersEv"), keep}, {AC("12PopOpenUsersEPiPNS0_10UserHandleEi"), acc_PopOpenUsers},                                  /* [witchtime] */
     {AC("8OpenUserEPNS0_10UserHandleERKNS0_3UidE"), acc_OpenUser},
     {AC("16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE"), acc_ShowUserSelector},
+    {AC("12ListAllUsersEPiPNS0_3UidEi"), acc_ListAllUsers}, {AC("12GetUserCountEPi"), acc_GetUserCount},
+    {AC("17GetLastOpenedUserEPNS0_3UidE"), acc_GetUserId}, {AC("16GetUserExistenceEPbRKNS0_3UidE"), acc_GetUserExistence},
     {AC("9GetUserIdEPNS0_3UidERKNS0_10UserHandleE"), acc_GetUserId}, {AC("11GetNicknameEPNS0_8NicknameERKNS0_3UidE"), acc_GetNickname},
     {AC("36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE"), acc_unavailable},
     {AC("12AsyncContextC1Ev"), keep}, {AC("12AsyncContextD1Ev"), keep},

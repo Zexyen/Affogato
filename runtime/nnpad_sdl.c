@@ -13,7 +13,7 @@
 #include <math.h>
 #include <windows.h>
 #include <SDL3/SDL.h>
-#include "project.h"
+#include "project_names.h"
 #include "game_options.h"
 #include "nnpad.h"
 #include "nnpad_renhdrum.h"
@@ -171,8 +171,8 @@ static const char *const k_ini_head =
 "; controllers.ini: pads and keyboard for the native build (read by nnpad_sdl.c; reloaded within a second of being saved).\r\n"
 "; Lines starting with ; or # are comments. Names are not case sensitive. Delete this file to get it written again.\r\n"
 ";\r\n"
-"; Find out what SDL sees:       " PROJECT_SLUG "-game --pad-test       (devices, GUIDs, live button names)\r\n"
-"; Map a pad by pressing keys:   " PROJECT_SLUG "-game --pad-map 1      (player 1; writes a [device <GUID>] section below)\r\n"
+"; Find out what SDL sees:       " PROJECT_PROGRAM " --pad-test       (devices, GUIDs, live button names)\r\n"
+"; Map a pad by pressing keys:   " PROJECT_PROGRAM " --pad-map 1      (player 1; writes a [device <GUID>] section below)\r\n"
 ";\r\n"
 "; Pro Controller buttons: A B X Y STICK_L STICK_R L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN\r\n"
 "; Sources on a pad SDL has a mapping for: south east west north back guide start leftstick rightstick leftshoulder\r\n"
@@ -444,6 +444,20 @@ static uint16_t parse_pad_mask(const char *val, int *valid) {
     if (valid) *valid = any;
     return mask;
 }
+/* Hotel Luigi up to v0.4.5 kept its layout in [general]: the physical button of each game button, in g_pro's order. "game" and
+ * a line that is no permutation change nothing; [controller]'s lines, read later, win. */
+static void pad_map_old(Cfg *c, const char *val) {
+    uint16_t m[16]; unsigned seen = 0;
+    for (int i = 0; i < 16; i++) {
+        char t[16]; size_t n = strcspn(val, ",");
+        snprintf(t, sizeof t, "%.*s", (int)n, val + strspn(val, " \t"));
+        int b = parse_pro_btn(t);
+        if (b < 0 || b >= 16) return;
+        seen |= 1u << b; m[i] = (uint16_t)(1u << b);
+        val += n; if (*val == ',') val++;
+    }
+    if (seen == 0xffffu) memcpy(c->pad_map, m, sizeof m);
+}
 void nnpad_vk_name(int vk, char *out, size_t n) {
     if (!out || !n) return;
     vk &= 0xff;
@@ -594,6 +608,7 @@ static void cfg_parse(Cfg *c, char *text) {
         else if (sect == 1 && !_stricmp(key, "swap_confirm")) c->menu_swap = GAME_HAS_SWAP_CONFIRM && !_stricmp(val, "on");
         else if (sect == 1 && !_stricmp(key, "mash_assist")) c->mash_assist = parse_bool(val);
         else if (sect == 1 && !_stricmp(key, "xbox_buttons")) c->xbox_coloured = !_stricmp(val, "coloured");
+        else if (sect == 1 && !_stricmp(key, "bind_controls")) pad_map_old(c, val);
         else if (sect == 1 && !_stricmp(key, "ignore")) { if (c->nignore < 16) snprintf(c->ignore[c->nignore++], sizeof c->ignore[0], "%s", val); }
         else if (sect == 1) {
             for (int i = 0; i < KB_N; i++) if (!_stricmp(key, g_kbn[i])) say("nn::pad: [general] \"%s = %s\" belongs under [keyboard], ignored\n", key, val);
@@ -2952,6 +2967,12 @@ int nnpad_selftest(const NnHidHooks *h) {
                   c2.pad_map[6] == 1 << 8 && c2.pad_map[8] == 1 << 6 && c2.pnone[1],
                   "a file without [keyboard] keeps its own [players] and remapped [controller], each once");
             check(c2.nignore == 2 && !strcmp(c2.ignore[0], "03000000aa") && !strcmp(c2.ignore[1], "03000000bb"), "[general] ignore = <GUID>: one device a line");
+            char old[] = "[general]\nbind_controls = B,A,X,Y,STICK_L,STICK_R,L,R,ZL,ZR,PLUS,MINUS,LEFT,UP,RIGHT,DOWN\n[controller]\nX = Y\n",
+                 twice[] = "[general]\nbind_controls = B,B,X,Y,STICK_L,STICK_R,L,R,ZL,ZR,PLUS,MINUS,LEFT,UP,RIGHT,DOWN\n";
+            cfg_defaults(&c2); cfg_parse(&c2, old);
+            ok = c2.pad_map[0] == 1 << 1 && c2.pad_map[1] == 1 << 0 && c2.pad_map[2] == 1 << 3 && c2.pad_map[15] == 1 << 15;
+            cfg_defaults(&c2); cfg_parse(&c2, twice);
+            check(ok && c2.pad_map[0] == 1 << 0 && c2.pad_map[1] == 1 << 1, "an old bind_controls line is the button layout until [controller] says otherwise; one that is no permutation counts for nothing");
             free(t2); DeleteFileA(p2);
         }
         Sleep(1100);

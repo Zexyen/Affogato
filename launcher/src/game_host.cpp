@@ -22,7 +22,7 @@ namespace {
 std::string program_dir(int program) { return program ? "/program" + std::to_string(program) : ""; }
 std::string main_elf(const Paths& paths, int program = 0) { return paths.repo + "/targets" + program_dir(program) + "/exefs/main.elf"; }
 std::string program_build(const Paths& paths, int program) { return paths.build + program_dir(program); }
-std::string game_log(const Paths& paths) { return paths.logs + "/" PROJECT_SLUG "-game.log"; }
+std::string game_log(const Paths& paths) { return paths.logs + "/" PROJECT_PROGRAM ".log"; }
 
 // the last runs' logs stay beside the new one: affogato-game.1.log is the run before, up to .4
 void keep_old_logs(const std::string& log)
@@ -167,7 +167,7 @@ GameStart prepare_game(const Paths& paths, int program, bool after_switch)
 	{
 		g.host = dlopen(lib.c_str(), RTLD_NOW | RTLD_GLOBAL);
 		if (!g.host)
-			std::fprintf(stderr, "launcher: %s; starting " PROJECT_SLUG "-game instead\n", dlerror());
+			std::fprintf(stderr, "launcher: %s; starting " PROJECT_PROGRAM " instead\n", dlerror());
 	}
 	g.in_process = g.host && dlsym(g.host, "ag_host_main") && dlsym(g.host, "plat_exit_hook");
 	return g;

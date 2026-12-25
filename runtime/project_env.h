@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "project.h"
+#include "project_names.h"
 #ifndef _WIN32
 extern char **environ;
 #endif
