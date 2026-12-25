@@ -7952,16 +7952,16 @@ static void vk_flush(void *arg) { (void)arg; if (V.alive) cmd_submit(NULL, NULL)
  * every frame. By the time this job runs, the batches before it are replayed: what they read from the game's memory is
  * in the ring or in kept buffers, and the game may write its buffers again. The wait itself is only owed when the GPU
  * still has something to bring back into the game's memory (a read-back, a counter report, a GPU copy).
- * AG_VK_FINISH_WAIT=1: always wait, as before; =0: not for counter reports either (Hotel Luigi #128: its game waits for a
- * fence before it reads its SAMPLES_PASSED counts, and they land before that wait returns; the drain cost it a frame's
- * overlap. A game that reads them right after the finish needs the wait). */
+ * AG_VK_FINISH_WAIT (GAME_FINISH_WAIT) 1: always wait, as before; 0: not for counter reports or a compute buffer's read-back
+ * either (Hotel Luigi #128: its game waits for a fence before it reads them, and they land before that wait returns; the
+ * drain cost it a frame's overlap). A game that reads them right after the finish needs the wait. */
 static void vk_finish(void *arg) {
     static int mode = -2;
     (void)arg;
     if (!V.alive) return;
-    if (mode == -2) { const char *e = getenv("AG_VK_FINISH_WAIT"); mode = e && e[0] ? atoi(e) : -1; }
+    if (mode == -2) { const char *e = getenv("AG_VK_FINISH_WAIT"); mode = e && e[0] ? atoi(e) : GAME_FINISH_WAIT; }
     int owed = mode > 0 || g_ngcp || g_cb_live;      /* not g_cb_nkept: a kept compute buffer lands when the game touches its range (cb_kept_land) */
-    for (int i = 0; i < NSLOT && !owed; i++) owed = g_lr_nev[i] || g_cbrb_nev[i] || (mode && g_oq_nev[i]);
+    for (int i = 0; i < NSLOT && !owed; i++) owed = g_lr_nev[i] || (mode && (g_cbrb_nev[i] || g_oq_nev[i]));
     if (owed) cmd_wait_all();
     else { if (!mode) oq_poll(); cmd_submit(NULL, NULL); }
 }

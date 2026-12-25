@@ -142,6 +142,11 @@ static int game_shadow_map(int format, int target, int w, int h, int layers) {
 #ifndef GAME_INT_TEX_AHEAD
 #define GAME_INT_TEX_AHEAD 0
 #endif
+/* What nvnQueueFinish waits for (vk_finish): -1 the GPU, when it still has something to bring back into the game's memory; 0 not for
+ * counter reports (SAMPLES_PASSED) and what compute wrote, in a game that waits for a fence before it reads them; 1 always. */
+#ifndef GAME_FINISH_WAIT
+#define GAME_FINISH_WAIT -1
+#endif
 /* 1: the game hands over all its shader programs before its first frame and has no containers to prepare them from: the first
  * start shows the "Preparing shaders" screen while they are made. */
 #ifndef GAME_BOOT_SHADERS
