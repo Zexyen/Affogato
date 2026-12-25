@@ -2,7 +2,7 @@
 Type=Application
 Name=@AG_NAME@
 Comment=A Nintendo Switch game, recompiled for PC from your own dump
-Exec=@AG_SLUG@-launcher
-Icon=@AG_SLUG@-launcher
+Exec=@AG_LAUNCHER@
+Icon=@AG_LAUNCHER@
 Categories=Game;
 Terminal=false

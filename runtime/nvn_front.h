@@ -51,6 +51,9 @@ typedef struct Tex {
     uint8_t hdr_tm;                        /* HDR: the tone map's target, made in 16-bit floating point (nvn_vk_draw.c hdr_tm_target) */
     uint8_t rs_scene;                      /* (nvn_vk_draw.c rs_scene_target) drawn with the scene's depth, so its image keeps the scene's scale */
     uint8_t rs_max1;                       /* (rs_bloom_keep) a level of the bloom pyramid: at the game's size above 1.0 */
+    long long over_frame; uint64_t over_gen; struct Tex **over; int nover, over_cap;      /* nvn_vk_draw.c alias_sync: the larger textures over this one's memory, looked up once a frame (or when a VTex is made) */
+    struct Tex *mem_next;                  /* nvn_gl.c: the live textures at the same storage address (g_live_mem), newest first */
+    struct Tex *live_next, *live_prev;     /* nvn_gl.c: the textures not finalized (tex_initialize retires the ones whose storage a new texture takes) */
     long long ahead_seen;                  /* session 8 (nvn_vk_draw.c tex_ahead): 1 + the frame the render thread first saw this record; -1 = looked at, not taken */
     int8_t prompt_atlas;                   /* dynamic button prompt atlas id (prompts.h), 0 = normal texture */
     uint64_t prompt_key;                   /* prompts_state_key() at the last upload */
@@ -59,7 +62,7 @@ Tex *nvn_front_tex_first(void);            /* the newest texture record; ->all_n
 typedef struct { Tex *tex; View view; } TexPoolEnt;
 typedef struct { int count; TexPoolEnt *e; uint64_t mempool, offset; } TexPool;
 typedef struct { int count; SamplerParams *e; uint8_t *used; uint64_t mempool, offset; } SamplerPool;
-typedef struct { char *text; int len, state, nbuf; GLuint gl; uint8_t map[16]; uint32_t storage, storage_w, glsl_ssbo_w, local[3], smem_bytes, lmem_bytes, glsl_images, glsl_images_w, glsl_images_r; uint16_t glsl_img_key[8], glsl_img_fmt[8]; const uint8_t *code; int code_len, dumped, glsl_state, glsl_alpha; GLuint glsl; uint32_t glsl_cbufs, glsl_ssbos, glsl_dep, glsl_tex, glsl_key[4], ctl[8], tess[4], rs_flips, code_fnv; const uint8_t *fx_code; int fx, nograin, rtsh, rt_gen; uint32_t hdr, iout; void *vk; } Stage;   /* state: 0 none, 1 text ready, 2 compiled, 3 rejected, 4 machine code only; vk: the Vulkan back end's last variant of this stage; rs_flips, fx_code, fx, nograin, hdr, iout, rtsh, rt_gen: vstage_get, stage_fx, nvn_vk_rt.c; code_fnv: stage_fnv (nvn_vk_draw.c) */
+typedef struct { char *text; int len, state, nbuf; GLuint gl; uint8_t map[16]; uint32_t storage, storage_w, glsl_ssbo_w, local[3], smem_bytes, lmem_bytes, glsl_images, glsl_images_w, glsl_images_r; uint16_t glsl_img_key[8], glsl_img_fmt[8]; const uint8_t *code; int code_len, dumped, glsl_state, glsl_alpha; GLuint glsl; uint32_t glsl_cbufs, glsl_ssbos, glsl_dep, glsl_tex, glsl_key[4], ctl[8], tess[4], rs_flips, code_fnv; const uint8_t *fx_code; int fx, nograin, patch, rtsh, rt_gen; uint32_t hdr, iout; void *vk; } Stage;   /* state: 0 none, 1 text ready, 2 compiled, 3 rejected, 4 machine code only; vk: the Vulkan back end's last variant of this stage; rs_flips, fx_code, fx, nograin, patch, hdr, iout, rtsh, rt_gen: vstage_get, stage_fx, nvn_vk_rt.c; code_fnv: stage_fnv (nvn_vk_draw.c) */
 typedef struct { Stage st[6]; int serial, sample_shading, label_dirty; volatile LONG dead; uint64_t guest; } Prog;
 typedef struct { uint8_t op, nargs; uint16_t next_scan; uint32_t size; uint64_t a[]; } Cmd; /* args, then optional blob; next_scan in 8-byte units */
 _Static_assert(sizeof(Cmd) == 8, "command arguments must be aligned");
@@ -134,6 +137,11 @@ uint8_t *nvn_front_list(uint64_t handle, size_t *len);                      /* l
 void nvn_front_batch_begin(void);                                           /* a new submitted batch: texture memory is looked at again once */
 void nvn_front_barrier_texmem(void);                                        /* nvnCommandBufferBarrier bit 0x10 */
 int nvn_front_tex_layers(const Tex *t);
+int nvn_front_tex_over(const Tex *t, Tex **out, int max);                   /* nvn_gl.c: live textures with an image at t's storage address, of t's format and at least t's size (writes up to max, returns total count) */
+Tex *nvn_front_tex_same(const Tex *t);                                      /* nvn_gl.c: another live texture with a back-end image over exactly t's storage and of t's layout */
+Tex *nvn_front_tex_same_vk(const Tex *t, void *vk);                         /* nvn_gl.c: another live texture over t's storage that currently points to vk */
+int nvn_front_tex_sharing(const Tex *t, void *vk, Tex **out, int max);      /* nvn_gl.c: all live textures over t's storage pointing to vk (writes up to max, returns total count) */
+int nvn_front_tex_overlapping(const Tex *t, Tex **out, int max);            /* nvn_gl.c: the other live textures over t's storage that have a back-end image */
 int nvn_front_tex_levels(const Tex *t);                                     /* levels the host image has (builder levels clamped to the size) */
 /* 1 when the guest memory of the texture must be read (again): first use, or written since the last look. `commit` = the
  * caller uploads now (the texture's hash and stamps are then updated). gen: the back end's count of its own writes into

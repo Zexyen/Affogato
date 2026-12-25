@@ -25,10 +25,13 @@ fn main() {
     let h = game.join("runtime/project.h");
     println!("cargo:rerun-if-changed={}", h.display());
     let text = fs::read_to_string(&h).unwrap();
+    let name = |k: &str| text.lines().find_map(|l| l.strip_prefix(&format!("#define {} \"", k))?.split('"').next());
     for k in ["PROJECT_NAME", "PROJECT_SLUG", "PROJECT_ENV"] {
-        let v = text.lines().find_map(|l| l.strip_prefix(&format!("#define {} \"", k))?.split('"').next());
-        println!("cargo:rustc-env={}={}", k, v.unwrap_or_else(|| panic!("{}: no {}", h.display(), k)));
+        println!("cargo:rustc-env={}={}", k, name(k).unwrap_or_else(|| panic!("{}: no {}", h.display(), k)));
     }
+    // runtime/project_names.h has the same default
+    let program = name("PROJECT_PROGRAM").map_or_else(|| format!("{}-game", name("PROJECT_SLUG").unwrap()), str::to_string);
+    println!("cargo:rustc-env=PROJECT_PROGRAM={}", program);
 
     // `agbuild textures` converts with the runtime's own decoder and BC7 encoder, so the pack holds the blocks the game would make.
     println!("cargo:rerun-if-changed=../../runtime/tex_decode.c");

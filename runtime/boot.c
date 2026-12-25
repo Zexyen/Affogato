@@ -292,12 +292,22 @@ static int b3_main(int argc, char **argv) {
 #ifdef __APPLE__
     { void plat_guest_space(char **argv); plat_guest_space(argv); }      /* [witchtime] plat_posix.c: the game's addresses, before anything else takes them */
 #endif
+    {   /* [Hotel Luigi] started by hand without AG_ROMFS and no ../romfs: the romfs folder beside main.elf's (targets/romfs), or a
+         * message. The game stopped with a segmentation fault in nnMain without its files. */
+        const char *e = getenv("AG_ROMFS"), *sl = strrchr(g_elf, '/');
+        char rom[1024];
+        snprintf(rom, sizeof rom, "%.*s../romfs", sl ? (int)(sl - g_elf + 1) : 0, g_elf);
+        if (!(e && e[0]) && GetFileAttributesA("../romfs") == INVALID_FILE_ATTRIBUTES) {
+            if (GetFileAttributesA(rom) != INVALID_FILE_ATTRIBUTES) { _putenv_s("AG_ROMFS", rom); printf("romfs: %s (beside main.elf's folder; AG_ROMFS not set)\n", rom); }
+            else if (argc > 1) { fprintf(stderr, PROJECT_PROGRAM ": the game's files (romfs) were not found: no AG_ROMFS, no ../romfs, no %s\n", rom); return 1; }
+        }
+    }
     if (argc <= 1) {    /* started by hand with no path (issues #17, #20): say how it is started instead of "cannot open main.elf" */
         FILE *f = fopen(g_elf, "rb");
         if (!f) {
-            fprintf(stderr, PROJECT_SLUG "-game: no main.elf given. Start the game with the launcher (" PROJECT_SLUG "-launcher, its Play button): it passes\n"
+            fprintf(stderr, PROJECT_PROGRAM ": no main.elf given. Start the game with the launcher (" PROJECT_LAUNCHER ", its Play button): it passes\n"
                             "the path of targets/exefs/main.elf and the game's folders and settings. By hand, as the launcher does, from build/run:\n"
-                            "  AG_ROMFS=<" PROJECT_NAME " folder>/targets/romfs ../" PROJECT_SLUG "-game ../../targets/exefs/main.elf\n");
+                            "  AG_ROMFS=<" PROJECT_NAME " folder>/targets/romfs ../" PROJECT_PROGRAM " ../../targets/exefs/main.elf\n");
             return 1;
         }
         fclose(f);
@@ -349,6 +359,9 @@ static int b3_main(int argc, char **argv) {
     register_unwind_imports();               /* installs the unwinder the C++ runtime calls on a throw */
     { void register_r2_imports(void); register_r2_imports(); }   /* [Recomps#1] R2: our SDK 3.6.0 imports (r2_imports.c); register_sdk2 below only fills gaps */
     { void register_b3_imports(void); register_b3_imports(); }   /* [witchtime] Bayonetta 3's SDK 13.3.2 imports (b3_imports.c) */
+#ifdef GAME_IMPORTS                          /* project.h: void f(void) that registers the game's own handlers (register_imports), over the ones above */
+    { void GAME_IMPORTS(void); GAME_IMPORTS(); }
+#endif
     { void program_switch_take(void); program_switch_take(); }   /* [witchtime] a launch parameter left by the other program (issue 115) */
     register_sdk2_imports();                 /* SDK families (lifted sdk.elf code + offline service answers): fills only; after the C runtime because its self-test needs every handler */
     { void audit_startup(void); audit_startup(); }   /* hostrt.c: fake audit / AG_STRICT (plan\FAKE_AUDIT.md) */
@@ -356,6 +369,9 @@ static int b3_main(int argc, char **argv) {
     if (argc > 2 && !strncmp(argv[2], "--", 2)) { int GAME_COMMANDS(int, char **); return GAME_COMMANDS(argc, argv); }
 #endif
     display_init();
+#ifdef GAME_IMAGE_OPTIONS                    /* project.h: void f(void) that writes the options' constants into main's image; after the window, so RECOMPS_ASPECT is known with aspect_ratio = auto */
+    { void GAME_IMAGE_OPTIONS(void); GAME_IMAGE_OPTIONS(); }
+#endif
     int seconds = argc > 2 ? atoi(argv[2]) : 0;      /* no number = no time limit (a player's launch); tests pass theirs */
 #ifdef __APPLE__
     /* [witchtime] macOS: this thread, the program's first, is the only one the window's events can be read on: it reads

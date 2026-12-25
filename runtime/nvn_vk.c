@@ -38,7 +38,7 @@
 #endif
 #define VKF_WIN32(X)
 #endif
-#include "project.h"
+#include "project_names.h"
 #include "nvn_front.h"
 #include "gfx_options.h"
 #include "nvn_reflex.h"                                   /* Reflex (AG_REFLEX=1): the sleep, the markers, the report */

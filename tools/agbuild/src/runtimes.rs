@@ -212,15 +212,27 @@ fn fetch_vendor(root: &Path, v: Vendor, say: &mut dyn FnMut(&str)) -> Result<(),
 }
 
 /// The name of a file of `f`'s kind that is not the pinned one: `f` itself in another version, or on Linux any
-/// libnvidia-ngx-dlss.so.<version> (runtime/nvn_vk_dlss.c dlss_file takes any).
+/// libnvidia-ngx-dlss.so.<version> (runtime/nvn_vk_dlss.c dlss_file takes any). In `root`'s build/ too, beside the game's
+/// program, where the game takes the player's own as well (dlss_find, fsr4_find): every file of that kind there is theirs.
 fn other_version(root: &Path, f: &File, pinned: &dyn Fn(&File) -> bool) -> Option<String> {
+    let build = root.join("build");
     if let Some(i) = f.2.find(".so.") {
         let stem = &f.2[..i + 3];
-        return fs::read_dir(root)
-            .ok()?
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .find(|n| n.starts_with(stem) && (n != f.2 || !pinned(f)));
+        for (dir, shown) in [(root, ""), (build.as_path(), "build/")] {
+            let other = fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .find(|n| n.starts_with(stem) && (!shown.is_empty() || n != f.2 || !pinned(f)));
+            if let Some(n) = other {
+                return Some(format!("{}{}", shown, n));
+            }
+        }
+        return None;
+    }
+    if build.join(f.2).exists() {
+        return Some(format!("build/{}", f.2));
     }
     (root.join(f.2).exists() && !pinned(f)).then(|| f.2.to_string())
 }
@@ -332,6 +344,21 @@ mod tests {
         }
         #[cfg(target_os = "linux")]
         fs::write(dir.join("libnvidia-ngx-dlss.so.1.2.3"), b"the player's own, another version").unwrap();
+        let mut lines = Vec::new();
+        assert!(fetch(&dir, &[Vendor::Nvidia, Vendor::Amd, Vendor::Intel], &mut |l| lines.push(l.to_string())).is_ok());
+        assert!(lines.iter().all(|l| !l.contains("downloading")), "{:?}", lines);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn players_own_copy_in_build_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("ag-runtimes-build-test-{}", std::process::id()));
+        fs::create_dir_all(dir.join("build")).unwrap();
+        for v in [Vendor::Nvidia, Vendor::Amd, Vendor::Intel] {
+            if let Some(f) = v.files().iter().find(|f| !f.2.starts_with("LICENSE")) {
+                fs::write(dir.join("build").join(f.2), b"the player's own, beside the game").unwrap();
+            }
+        }
         let mut lines = Vec::new();
         assert!(fetch(&dir, &[Vendor::Nvidia, Vendor::Amd, Vendor::Intel], &mut |l| lines.push(l.to_string())).is_ok());
         assert!(lines.iter().all(|l| !l.contains("downloading")), "{:?}", lines);

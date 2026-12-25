@@ -196,6 +196,7 @@ static void c_fputs(Ctx *c) {
     if (s && n <= 40) {
         size_t len = strlen(s);
         printf("game message (fputs, caller 0x%llx): %.300s%s", (unsigned long long)c->import_from, s, len && s[len - 1] == '\n' ? "" : "\n");
+        if (strstr(s, "OODLE") && n == 1) printf("game message: this is the game's Oodle decoder: an error here means a file of the game's data (or of a mod) is damaged; check the dump\n");
         if (n == 40) printf("game message: 40 shown, later ones are not\n");
         fflush(stdout);
     }

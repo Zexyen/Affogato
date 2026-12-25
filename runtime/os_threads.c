@@ -31,6 +31,7 @@ typedef struct Obj {
     CRITICAL_SECTION cs;
     CONDITION_VARIABLE cv;
     int signaled, autoclear;                 /* events */
+    LONG timer_gen;                          /* timer events: the running timer thread's generation */
     int count, max;                          /* semaphores */
     uint64_t *buf, cap, len, head;           /* message queues */
     HANDLE thread;                           /* threads */
@@ -673,8 +674,111 @@ static void os_GenerateRandomBytes(Ctx *c) {
     }
 }
 
+/* ---------------------------------------------------------------- timer events (nn::os::TimerEventType)
+ * An event a host thread signals: once after `first`, then every `interval` (0 = one shot). Starting again or stopping
+ * retires the running thread through the generation count.
+ * shortcut: the period is slept, not scheduled against a clock, so it drifts by the wake-up latency; upgrade to absolute
+ * deadlines if a game times something by counting these. */
+typedef struct { uint64_t key; int64_t first, interval; LONG gen; } TimerRun;
+static DWORD WINAPI timer_run(void *p) {
+    TimerRun r = *(TimerRun *)p;
+    free(p);
+    Obj *o = obj(r.key);
+    sleep_ns(r.first);
+    while (o->timer_gen == r.gen) {
+        os_signal_event(r.key);
+        if (r.interval <= 0) break;
+        sleep_ns(r.interval);
+    }
+    return 0;
+}
+static void tev_init(Ctx *c) { obj_reset(A0); Obj *o = obj(A0); o->signaled = 0; o->autoclear = A1 == 1; }
+static void tev_start(uint64_t key, int64_t first, int64_t interval) {
+    TimerRun *r = malloc(sizeof *r);
+    r->key = key; r->first = first; r->interval = interval; r->gen = InterlockedIncrement(&obj(key)->timer_gen);
+    HANDLE h = CreateThread(NULL, 0, timer_run, r, 0, NULL);
+    if (h) CloseHandle(h);
+}
+static void tev_start_periodic(Ctx *c) { tev_start(A0, (int64_t)A1, (int64_t)A2); }
+static void tev_start_oneshot(Ctx *c) { tev_start(A0, (int64_t)A1, 0); }
+static void tev_stop(Ctx *c) { InterlockedIncrement(&obj(A0)->timer_gen); }
+
+/* ---------------------------------------------------------------- message queues (nn::os::MessageQueueType)
+ * A ring of 64-bit messages in the buffer the game gives; the host state hangs off the first 8 bytes of the guest object. */
+typedef struct { CRITICAL_SECTION cs; CONDITION_VARIABLE not_empty, not_full; uint64_t *buf; uint64_t cap, head, count; } MsgQ;
+static MsgQ *mq(uint64_t key) { return (MsgQ *)(uintptr_t)rd64(key); }
+static void mq_init(Ctx *c) {
+    MsgQ *q = calloc(1, sizeof *q);
+    InitializeCriticalSection(&q->cs);
+    InitializeConditionVariable(&q->not_empty);
+    InitializeConditionVariable(&q->not_full);
+    q->buf = (uint64_t *)(uintptr_t)A1; q->cap = A2;
+    wr64(A0, (uint64_t)(uintptr_t)q);
+}
+static void mq_fini(Ctx *c) { MsgQ *q = mq(A0); wr64(A0, 0); if (q) { DeleteCriticalSection(&q->cs); free(q); } }
+static int mq_put(MsgQ *q, uint64_t v, int front, int wait) {
+    EnterCriticalSection(&q->cs);
+    while (q->count == q->cap) {
+        if (!wait) { LeaveCriticalSection(&q->cs); return 0; }
+        SleepConditionVariableCS(&q->not_full, &q->cs, INFINITE);
+    }
+    if (front) { q->head = (q->head + q->cap - 1) % q->cap; q->buf[q->head] = v; }
+    else q->buf[(q->head + q->count) % q->cap] = v;
+    q->count++;
+    WakeConditionVariable(&q->not_empty);
+    LeaveCriticalSection(&q->cs);
+    return 1;
+}
+static int mq_get(MsgQ *q, uint64_t out, int wait) {
+    EnterCriticalSection(&q->cs);
+    while (!q->count) {
+        if (!wait) { LeaveCriticalSection(&q->cs); return 0; }
+        SleepConditionVariableCS(&q->not_empty, &q->cs, INFINITE);
+    }
+    wr64(out, q->buf[q->head]);
+    q->head = (q->head + 1) % q->cap; q->count--;
+    WakeConditionVariable(&q->not_full);
+    LeaveCriticalSection(&q->cs);
+    return 1;
+}
+static void mq_send(Ctx *c) { mq_put(mq(A0), A1, 0, 1); }
+static void mq_trysend(Ctx *c) { RET(mq_put(mq(A0), A1, 0, 0)); }
+static void mq_jam(Ctx *c) { mq_put(mq(A0), A1, 1, 1); }
+static void mq_tryjam(Ctx *c) { RET(mq_put(mq(A0), A1, 1, 0)); }
+static void mq_recv(Ctx *c) { mq_get(mq(A1), A0, 1); }
+static void mq_tryrecv(Ctx *c) { RET(mq_get(mq(A1), A0, 1 - 1)); }
+
+static void os_ConvertToTick(Ctx *c) { RET((uint64_t)((double)(int64_t)A0 * (double)TICK_HZ / 1e9)); }
+static void os_ChangeThreadPriority(Ctx *c) {         /* (ThreadType*, int): kept and applied as StartThread does */
+    Obj *o = thread_obj(A0);
+    o->priority = (int)A1;
+    if (o->thread) SetThreadPriority(o->thread, host_priority(o->priority));
+}
+static void os_GetThreadCoreMask(Ctx *c) {            /* (int *idealCore, Bit64 *affinityMask, const ThreadType*) */
+    Obj *o = thread_obj(A2);
+    if (A0) wr32(A0, (uint32_t)o->ideal_core);
+    if (A1) wr64(A1, o->core_mask);
+}
+
 #define OS(n) "_ZN2nn2os" n
 static const ImportDef thread_imports[] = {
+    /* nnSdk 7.3.2 (Luigi's Mansion 3): timer events, message queues, the C names (nnos*) of the functions above */
+    {OS("20InitializeTimerEventEPNS0_14TimerEventTypeENS0_14EventClearModeE"), tev_init}, {OS("18FinalizeTimerEventEPNS0_14TimerEventTypeE"), tev_stop},
+    {OS("23StartPeriodicTimerEventEPNS0_14TimerEventTypeENS_8TimeSpanES3_"), tev_start_periodic},
+    {OS("22StartOneShotTimerEventEPNS0_14TimerEventTypeENS_8TimeSpanE"), tev_start_oneshot}, {OS("14StopTimerEventEPNS0_14TimerEventTypeE"), tev_stop},
+    {OS("14WaitTimerEventEPNS0_14TimerEventTypeE"), ev_wait}, {OS("17TryWaitTimerEventEPNS0_14TimerEventTypeE"), ev_trywait},
+    {OS("22InitializeMessageQueueEPNS0_16MessageQueueTypeEPmm"), mq_init}, {OS("20FinalizeMessageQueueEPNS0_16MessageQueueTypeE"), mq_fini},
+    {OS("16SendMessageQueueEPNS0_16MessageQueueTypeEm"), mq_send}, {OS("19TrySendMessageQueueEPNS0_16MessageQueueTypeEm"), mq_trysend},
+    {OS("15JamMessageQueueEPNS0_16MessageQueueTypeEm"), mq_jam}, {OS("18TryJamMessageQueueEPNS0_16MessageQueueTypeEm"), mq_tryjam},
+    {OS("19ReceiveMessageQueueEPmPNS0_16MessageQueueTypeE"), mq_recv}, {OS("22TryReceiveMessageQueueEPmPNS0_16MessageQueueTypeE"), mq_tryrecv},
+    {OS("13ConvertToTickENS_8TimeSpanE"), os_ConvertToTick},
+    {OS("20ChangeThreadPriorityEPNS0_10ThreadTypeEi"), os_ChangeThreadPriority}, {OS("17GetThreadPriorityEPKNS0_10ThreadTypeE"), os_GetThreadCurrentPriority},
+    {OS("17TryWaitLightEventEPNS0_14LightEventTypeE"), ev_trywait}, {OS("20TimedWaitSystemEventEPNS0_15SystemEventTypeENS_8TimeSpanE"), ev_timedwait},
+    {"nnosCreateThread", os_CreateThread}, {"nnosStartThread", os_StartThread}, {"nnosWaitThread", os_WaitThread}, {"nnosDestroyThread", os_DestroyThread},
+    {"nnosGetCurrentThread", os_GetCurrentThread}, {"nnosSetThreadNamePointer", os_SetThreadName}, {"nnosSleepThread", os_SleepThread},
+    {"nnosSetThreadCoreMask", os_SetThreadCoreMask}, {"nnosGetThreadCoreMask", os_GetThreadCoreMask}, {"nnosGetThreadPriority", os_GetThreadCurrentPriority},
+    {"nnosInitializeMutex", mtx_init}, {"nnosFinalizeMutex", nothing}, {"nnosLockMutex", mtx_lock}, {"nnosUnlockMutex", mtx_unlock},
+    {"nnosInitializeEvent", ev_init}, {"nnosFinalizeEvent", nothing}, {"nnosSignalEvent", ev_signal}, {"nnosWaitEvent", ev_wait},
     {OS("12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi"), os_CreateThread},
     {OS("12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mii"), os_CreateThreadOnCore},
     {OS("20GetCurrentCoreNumberEv"), os_GetCurrentCoreNumber},

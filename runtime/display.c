@@ -5,7 +5,7 @@
 #include <string.h>
 #include <windows.h>
 #include <math.h>
-#include "project.h"
+#include "game_options.h"
 #include "runtime.h"
 #include "hostrt.h"
 #include "gfx_options.h"
@@ -261,7 +261,7 @@ static void pace_options(void) {
     printf("display: pacing: %s %d Hz%s; a finished frame is presented %s%s%c", g_pace_want ? "locked to the display when its refresh rate is k x" : "our own clock at",
            g_pace_hz, g_pace_want ? " within 1.1 % (vsync = display / auto), else our own clock" : " (vsync = clock)", g_hold_on ? "at the next tick (steady cadence)" : "as soon as it is ready",
            g_pace_hz > 60 ? "; frame_rate above 60: the game is released on these ticks and its interval 0 is one tick, the guest's vsync event stays at 60 Hz"
-           : g_pace_hz < 60 ? "; frame_rate below 60: the game and the guest's vsync event run on these ticks" : "", 10);
+           : g_pace_hz < 60 && GAME_FPS == 60 ? "; frame_rate below 60: the game and the guest's vsync event run on these ticks" : "", 10);
 }
 /* [witchtime] vsync changed in the PC menu (pcmenu.c): the pacing is chosen again (nvn_vk makes the swapchain again for the present
  * mode). A display lock is let go when it is no longer wanted; one is taken while the game runs only if none was tried yet. */
@@ -463,7 +463,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     char exe[MAX_PATH] = "";
     GetModuleFileNameA(NULL, exe, sizeof exe);
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe, *show = getenv("AG_SHOW");
-    int visible = show ? atoi(show) != 0 : !_stricmp(base, PROJECT_SLUG "-game.exe");   /* [Recomps#1] our exe: on screen (AG_SHOW=0 hides) */
+    int visible = show ? atoi(show) != 0 : !_stricmp(base, PROJECT_PROGRAM ".exe");   /* [Recomps#1] our exe: on screen (AG_SHOW=0 hides) */
     snprintf(g_title, sizeof g_title, "%s", getenv("AG_TITLE") ? getenv("AG_TITLE") : PROJECT_NAME);   /* [witchtime] window title */
     if (visible)
         g_hwnd = CreateWindowExA(go->window_mode == 2 ? WS_EX_TOPMOST : 0, wc.lpszClassName, g_title, style | WS_VISIBLE, px, py, r.right - r.left,
@@ -963,7 +963,7 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
             }
             {   /* [Recomps#1] the guest's vsync event at 60 per second whatever the tick rate above 60 (its VSync Count Thread counts them) */
                 static LONG64 sig60 = -1;
-                LONG64 c60 = g_pace_hz > 60 ? n * 60 / g_pace_hz : n;
+                LONG64 c60 = g_pace_hz > (GAME_FPS < 60 ? 0 : 60) ? n * 60 / g_pace_hz : n;
                 if (g_vsync_event && c60 != sig60) { os_signal_event(g_vsync_event); InterlockedIncrement64(&g_vsync_signals); }
                 sig60 = c60;
             }
@@ -1033,7 +1033,10 @@ void display_init(void) {
 
 /* Called after every presented frame (nvn_gl.c has already put it in the window): holds the caller to 60 Hz. */
 static volatile LONG g_interval = 1;         /* nvnWindowSetPresentInterval: display refreshes per presented frame (0 = do not wait) */
-void display_set_interval(int n) { InterlockedExchange(&g_interval, n < 0 ? 0 : n > 5 ? 5 : n); }
+void display_set_interval(int n) {
+    if (GAME_FPS < 60 && n > 1 && gfx_options()->frame_rate > GAME_FPS) n = 1;      /* the game's own wait for its rate */
+    InterlockedExchange(&g_interval, n < 0 ? 0 : n > 5 ? 5 : n);
+}
 int display_interval(void) { return (int)g_interval; }
 /* [Recomps#1] the interval the pacing uses: above 60 fps the lifted frame-rate patch asks for 0 (do not wait) at every
  * present; when display.c paces at frame_rate (g_pace_base > 60) that is one of its ticks */
@@ -1602,6 +1605,7 @@ void display_report(FILE *out) {
 /* ---- nn::vi: one display, one layer; the native window is an opaque token for NVN */
 static uint8_t g_display_token[16], g_layer_token[16], g_native_window_token[16];
 static void vi_OpenDefaultDisplay(Ctx *c) { wr64(A0, (uint64_t)(uintptr_t)g_display_token); RET(0); }
+static void vi_GetDisplayVsyncEvent(Ctx *c) { os_init_event(A0, 1); g_vsync_event = A0; RET(0); }      /* nnSdk 7.3.2 */
 static void vi_CreateLayer(Ctx *c) { wr64(A0, (uint64_t)(uintptr_t)g_layer_token); RET(0); }
 static void vi_GetNativeWindow(Ctx *c) { wr64(A0, (uint64_t)(uintptr_t)g_native_window_token); RET(0); }
 static void nothing(Ctx *c) { (void)c; }
@@ -1609,6 +1613,7 @@ static void nothing(Ctx *c) { (void)c; }
 static const ImportDef vi_imports[] = {
     {"_ZN2nn2vi10InitializeEv", nothing},
     {"_ZN2nn2vi18OpenDefaultDisplayEPPNS0_7DisplayE", vi_OpenDefaultDisplay},
+    {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", vi_GetDisplayVsyncEvent},
     {"_ZN2nn2vi11CreateLayerEPPNS0_5LayerEPNS0_7DisplayE", vi_CreateLayer},
     {"_ZN2nn2vi15GetNativeWindowEPPvPNS0_5LayerE", vi_GetNativeWindow},
 };

@@ -47,6 +47,7 @@
 #include "hostrt.h"
 #include "mx_translate.h"
 #include "gfx_options.h"
+#include "game_options.h"
 #include "nvn_front.h"
 #include "tex_decode.h"
 #include "tex_pack.h"
@@ -2525,7 +2526,7 @@ static uint8_t *list_lookup(uint64_t h, size_t *len) {
 /* Render thread, once per frame: drop lists not submitted for a while (NVN has no call that frees a command handle). */
 static void list_collect(void) {
     int fps = gfx_options()->frame_rate;
-    LONG64 ttl = fps > 60 ? (LONG64)fps * 2 : 120;      /* two seconds, as 120 frames are at 60 fps */
+    LONG64 ttl = fps > GAME_FPS ? (LONG64)fps * 120 / GAME_FPS : 120;      /* the time 120 frames take at the game's own rate */
     AcquireSRWLockExclusive(&g_list_lock);
     for (int i = 0; i < g_list_count; i++) {
         List *l = &g_lists[i];
@@ -4736,6 +4737,96 @@ static void texb_get_depth(Ctx *c) { RET(TB->depth); }
 static void texb_get_levels(Ctx *c) { RET(TB->levels); }
 static void texb_get_samples(Ctx *c) { RET(TB->samples); }
 
+/* The textures not finalized, newest first. Luigi's Mansion 3 almost never finalizes one (13641 initializations and 3
+ * finalizations on the way to its menu) and keeps thousands over the same pool memory, a texture per size of its dynamic
+ * resolution: the back end drops the images of the ones over a texture's memory that are not in use (nvn_vk_draw.c vt_get2,
+ * through nvn_front_tex_overlapping). The records stay: retiring a texture because another took its memory made the game
+ * hang after the title screen (it still used the first). */
+static CRITICAL_SECTION g_live_lock;
+static volatile LONG g_live_ready;
+static Tex *g_live_tex;
+/* [lm3] the same textures by storage address: nvn_front_tex_over / _same are asked for every target every frame, and a walk
+ * of the whole list (13,000 records) was 70 % of the render thread's time at the menu (lprof, 2026-11-12) */
+#define LIVE_MEM_N 4096
+static Tex *g_live_mem[LIVE_MEM_N];
+static Tex **live_mem_slot(const uint8_t *mem) { return &g_live_mem[(((uintptr_t)mem >> 12) ^ ((uintptr_t)mem >> 24)) & (LIVE_MEM_N - 1)]; }
+static void live_lock(void) {
+    if (InterlockedCompareExchange(&g_live_ready, 1, 0) == 0) { InitializeCriticalSection(&g_live_lock); InterlockedExchange(&g_live_ready, 2); }
+    while (g_live_ready != 2) Sleep(0);
+    EnterCriticalSection(&g_live_lock);
+}
+static void live_unlink(Tex *t) {                      /* under the lock; a texture already out is left alone */
+    if (t->live_prev) t->live_prev->live_next = t->live_next; else if (g_live_tex == t) g_live_tex = t->live_next; else return;
+    if (t->live_next) t->live_next->live_prev = t->live_prev;
+    t->live_next = t->live_prev = NULL;
+    for (Tex **p = live_mem_slot(t->mem); *p; p = &(*p)->mem_next) if (*p == t) { *p = t->mem_next; break; }
+    t->mem_next = NULL;
+}
+int nvn_front_tex_over(const Tex *t, Tex **out, int max) {
+    int n = 0;
+    if (!t->mem) return 0;
+    live_lock();
+    for (Tex *o = *live_mem_slot(t->mem); o; o = o->mem_next)
+        if (o != t && o->vk && o->vk != t->vk && o->mem == t->mem && o->b.format == t->b.format && o->b.target == t->b.target && o->b.samples == t->b.samples &&
+            o->b.width >= t->b.width && o->b.height >= t->b.height) {
+            if (n < max) out[n] = o;
+            n++;
+        }
+    LeaveCriticalSection(&g_live_lock);
+    return n;
+}
+Tex *nvn_front_tex_same(const Tex *t) {
+    Tex *r = NULL;
+    if (!t->mem) return NULL;
+    live_lock();
+    for (Tex *o = *live_mem_slot(t->mem); o && !r; o = o->mem_next)
+        if (o != t && o->vk && o->mem == t->mem && o->b.format == t->b.format && o->b.width == t->b.width && o->b.height == t->b.height && o->b.depth == t->b.depth &&
+            o->b.levels == t->b.levels && o->b.target == t->b.target && o->b.samples == t->b.samples) r = o;
+    LeaveCriticalSection(&g_live_lock);
+    return r;
+}
+Tex *nvn_front_tex_same_vk(const Tex *t, void *vk) {
+    Tex *r = NULL;
+    if (!t || !t->mem || !vk) return NULL;
+    live_lock();
+    for (Tex *o = *live_mem_slot(t->mem); o && !r; o = o->mem_next)
+        if (o != t && o->vk == vk) r = o;
+    LeaveCriticalSection(&g_live_lock);
+    return r;
+}
+int nvn_front_tex_sharing(const Tex *t, void *vk, Tex **out, int max) {
+    int n = 0;
+    if (!t || !vk) return 0;
+    if (!t->mem) {
+        if (!t->dead && t->vk == vk) { if (n < max) out[n] = (Tex *)t; n++; }
+        return n;
+    }
+    live_lock();
+    for (Tex *o = *live_mem_slot(t->mem); o; o = o->mem_next)
+        if (o->vk == vk) { if (n < max) out[n] = o; n++; }
+    LeaveCriticalSection(&g_live_lock);
+    return n;
+}
+int nvn_front_tex_overlapping(const Tex *t, Tex **out, int max) {
+    int n = 0;
+    if (!t->mem) return 0;
+    live_lock();
+    for (Tex *o = g_live_tex; o && n < max; o = o->live_next)
+        if (o != t && o->vk && o->mem && o->mem < t->mem + t->storage && t->mem < o->mem + o->storage) out[n++] = o;
+    LeaveCriticalSection(&g_live_lock);
+    return n;
+}
+static void tex_retire(Tex *t, uint64_t header) {      /* header: the NVNtexture to clear (0: its bytes are no longer this texture's) */
+    gl_barrier();
+    live_lock(); live_unlink(t); LeaveCriticalSection(&g_live_lock);
+    if (InterlockedExchange(&t->dead, 1)) return;
+#if GAME_PROMPT_TEXTURES
+    prompts_texture_gone(t->mem);
+#endif
+    InterlockedIncrement(&g_tex_dead_gen);              /* nvn_gl_memory_written's index drops it */
+    if (header) { wr32(header + 8, 0); nvn_label_drop(header); }
+    defer_free(K_TEX, t);
+}
 static void tex_initialize(Ctx *c) {                   /* (texture, builder) */
     Tex *t = hnew(A0, K_TEX, sizeof *t);
     t->guest = A0;                                 /* before the SDK call below, which leaves its result in x0 */
@@ -4753,18 +4844,18 @@ static void tex_initialize(Ctx *c) {                   /* (texture, builder) */
         uint64_t real = nvn_sdk_texture_storage_size(c, &r);
         if (real) t->storage = (size_t)real;
     }
+    live_lock(); t->live_next = g_live_tex; if (g_live_tex) g_live_tex->live_prev = t; g_live_tex = t;
+    if (t->mem) { Tex **p = live_mem_slot(t->mem); t->mem_next = *p; *p = t; }
+    LeaveCriticalSection(&g_live_lock);
     do { t->all_next = g_all_tex; } while (InterlockedCompareExchangePointer((void *volatile *)&g_all_tex, t, t->all_next) != t->all_next);
+#if GAME_PROMPT_TEXTURES
+    { TexLayout L; tex_lay(&t->b, &L); prompts_texture(t->mem, t->limit, &L); }
+#endif
     RET(1);
 }
 static void tex_finalize(Ctx *c) {
-    gl_barrier();
     Tex *t = hobj(A0, K_TEX);
-    if (!t) return;
-    InterlockedExchange(&t->dead, 1);
-    InterlockedIncrement(&g_tex_dead_gen);              /* nvn_gl_memory_written's index drops it */
-    wr32(A0 + 8, 0);
-    nvn_label_drop(A0);
-    defer_free(K_TEX, t);
+    if (t) tex_retire(t, A0);
 }
 #define TEXGET(name, expr) static void name(Ctx *c) { Tex *t = hobj(A0, K_TEX); RET(t ? (expr) : 0); }
 TEXGET(tex_get_flags, t->b.flags)
@@ -4813,6 +4904,22 @@ static void tex_write_texels(Ctx *c) {                 /* (texture, view, region
     gl_run(g_rb->write_texels, &j);
 }
 static void tex_flush_texels(Ctx *c) { Tex *t = hobj(A0, K_TEX); if (t) t->dirty = 1; }
+/* nnmovie_mf.c (the SDK decoder's native-texture mode): the size and byte order of the game's texture, 1 = RGBA,
+ * 2 = BGRA, 0 = not an 8-bit four-channel 2D texture; with px (rows of *w * 4 bytes) the whole picture is written into it */
+int nvn_gl_movie_picture(uint64_t texture, const void *px, int *w, int *h) {
+    Tex *t = hobj(texture, K_TEX);
+    int f = t && !t->dead && t->b.target == 1 ? t->b.format : 0;
+    int order = f == 0x25 || f == 0x37 || f == 0x38 ? 1 : f >= 0x99 && f <= 0x9c ? 2 : 0;
+    if (!order) return 0;
+    *w = t->b.width; *h = t->b.height;
+    if (px) {
+        WriteJob j;
+        memset(&j, 0, sizeof j);
+        j.tex = t; j.data = px; j.region[3] = *w; j.region[4] = *h; j.region[5] = 1;
+        gl_run(g_rb->write_texels, &j);
+    }
+    return order;
+}
 
 #define TV ((View *)P(A0))
 static void view_defaults(Ctx *c) { memset(P(A0), 0, sizeof(View)); TV->set = 0x80; }

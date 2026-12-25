@@ -496,6 +496,20 @@ void report_and_exit(int code) {
     ExitProcess((UINT)code);
 }
 
+/* who asked: the guest functions on the host stack of the trapping thread, and host frames (lifted SDK code is in
+ * game.so: addr2line). Printed before the exception is raised, which loses the frames. */
+static void trap_stack(void) {
+#ifndef _WIN32
+    void *pcs[96]; int backtrace(void **, int);
+    int n = backtrace(pcs, 96);
+    uint64_t last = 0;
+    for (int i = 2; i < n; i++) {
+        uint64_t g = guest_function_of((uint64_t)(uintptr_t)pcs[i]);
+        if (g && g != last) printf("  f_%llx\n", (unsigned long long)g); else if (!g && i < 12) printf("  host %p\n", pcs[i]);
+        if (g) last = g;
+    }
+#endif
+}
 void guest_trap(const char *what, uint64_t addr) {
     printf("\nGUEST TRAP: %s (0x%llx)\n", what, (unsigned long long)addr);
     trace_printf("GUEST TRAP: %s (0x%llx)\n", what, (unsigned long long)addr);
@@ -505,10 +519,15 @@ void guest_trap(const char *what, uint64_t addr) {
 void guest_unimpl(uint64_t pc, uint32_t insn, const char *what) {
     printf("\nUNTRANSLATED INSTRUCTION at 0x%llx: %08x (%s)\n", (unsigned long long)pc, insn, what);
     trace_printf("UNTRANSLATED INSTRUCTION at 0x%llx: %08x (%s)\n", (unsigned long long)pc, insn, what);
+    trap_stack();
     RaiseException(0xE0000002, 0, 0, NULL);
     report_and_exit(3);
 }
-void guest_svc(Ctx *c, uint32_t number) { (void)c; guest_trap("svc (direct kernel call)", number); }
+void guest_svc(Ctx *c, uint32_t number) {
+    printf("\nsvc 0x%x in f_%llx, lr=%llx, x0=%llx x1=%llx\n", number, (unsigned long long)c->fn, (unsigned long long)c->x[30], (unsigned long long)c->x[0], (unsigned long long)c->x[1]);
+    trap_stack();
+    guest_trap("svc (direct kernel call)", number);
+}
 
 /* [issue 368] a fault on a thread inside a guarded call (nvn_vk_m4.c cpf_hook) goes back to that call: the hook does not
  * return when it takes the fault; otherwise the crash report goes on */
@@ -570,6 +589,26 @@ static void stack_signal(int sig) {
     }
     b[n++] = '\n';
     if (write(1, b, (size_t)n) < 0) {}
+    /* a thread inside lifted code (a loop that does not end): the registers a callee keeps, and the memory around
+     * the pointers among x19..x22, as 32-bit words (floats show as their bits) */
+    if (c && c->x[29] >= c->x[31] && c->x[29] - c->x[31] < (8u << 20)) {
+        n = snprintf(b, sizeof b, "  x19..x28");
+        for (int i = 19; i <= 28; i++) n += snprintf(b + n, sizeof b - (size_t)n, " %llx", (unsigned long long)c->x[i]);
+        n += snprintf(b + n, sizeof b - (size_t)n, "\n  v8..v21 lanes 0,1 as floats:");
+        for (int i = 8; i <= 21; i++) n += snprintf(b + n, sizeof b - (size_t)n, " %g,%g", (double)c->v[i].f[0], (double)c->v[i].f[1]);
+        b[n++] = '\n';
+        if (write(1, b, (size_t)n) < 0) {}
+        for (int i = 19; i <= 22; i++) {
+            MEMORY_BASIC_INFORMATION mi;
+            uint64_t p = c->x[i] & ~3ULL, lo = p - 0xc0, hi = p + 0xc0;
+            if (p < 0x10000 || !VirtualQuery((void *)(uintptr_t)lo, &mi, sizeof mi) || mi.State != MEM_COMMIT || mi.Protect == PAGE_NOACCESS ||
+                (uint64_t)(uintptr_t)mi.BaseAddress + mi.RegionSize < hi) continue;
+            n = snprintf(b, sizeof b, "  x%d-0xc0:", i);
+            for (uint64_t a = lo; a < hi; a += 4) n += snprintf(b + n, sizeof b - (size_t)n, "%s%08x", a == p ? " | " : " ", *(const uint32_t *)(uintptr_t)a);
+            b[n++] = '\n';
+            if (write(1, b, (size_t)n) < 0) {}
+        }
+    }
     g_stack_done = 1;
 }
 static void stacks_signal(int sig) {

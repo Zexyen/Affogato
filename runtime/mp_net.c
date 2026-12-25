@@ -25,7 +25,7 @@
 #include <sys/stat.h>
 #endif
 
-#include "project.h"
+#include "project_names.h"
 #include "mp_net.h"
 #include "mp_game.h"
 #include "steam_flat.h"
@@ -41,14 +41,14 @@ _Static_assert(GAME_MP_MAX_CONSOLES >= 2 && GAME_MP_MAX_CONSOLES <= MP_LDN_MAX_N
 #define MP_STEAM_CH_CTL 0
 #define MP_STEAM_CH_UDP 1
 
-#define MP_STEAM_GAME_KEY "ag_game"
+#define MP_STEAM_GAME_KEY GAME_MP_KEYS "game"
 #define MP_STEAM_GAME_VAL GAME_MP_ID
-#define MP_STEAM_VER_KEY  "ag_ver"
+#define MP_STEAM_VER_KEY  GAME_MP_KEYS "ver"
 #define MP_STEAM_VER_VAL  "1"
-#define MP_STEAM_HOST_KEY "ag_host"
-#define MP_STEAM_NAME_KEY "ag_name"
-#define MP_STEAM_INFO_KEY "ag_b64"
-#define MP_STEAM_NODE_KEY "ag_nodes"
+#define MP_STEAM_HOST_KEY GAME_MP_KEYS "host"
+#define MP_STEAM_NAME_KEY GAME_MP_KEYS "name"
+#define MP_STEAM_INFO_KEY GAME_MP_KEYS "b64"
+#define MP_STEAM_NODE_KEY GAME_MP_KEYS "nodes"
 
 enum {
     MP_PKT_UDP      = 1,

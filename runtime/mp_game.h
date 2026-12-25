@@ -2,7 +2,7 @@
  * The defaults: a game sets its own in games/<slug>/runtime/project.h. The transport is mp_net.c. */
 #ifndef MP_GAME_H
 #define MP_GAME_H
-#include "project.h"
+#include "project_names.h"
 
 /* 1 = the game's local play works over runtime/mp_net.c: the Multiplayer page and rows are there and the multiplayer option
  * counts. 0 = wireless is on and nobody is ever nearby, whatever the option or AG_MULTIPLAYER say. */
@@ -10,9 +10,17 @@
 #define GAME_MULTIPLAYER 0
 #endif
 
+/* What the multiplayer option is until the player changes it: "off", "steam" or "lan". */
+#ifndef GAME_MP_DEFAULT
+#define GAME_MP_DEFAULT "off"
+#endif
+
 /* Rooms are found by these: another game, or a version of this one that cannot play with it, needs others. */
 #ifndef GAME_MP_ID
-#define GAME_MP_ID           "standin_100"      /* the lobbies' "ag_game" value: game and version */
+#define GAME_MP_ID           "standin_100"      /* the lobbies' "game" value: game and version */
+#endif
+#ifndef GAME_MP_KEYS
+#define GAME_MP_KEYS         "ag_"              /* the start of every lobby data key */
 #endif
 #ifndef GAME_MP_MAGIC
 #define GAME_MP_MAGIC        "AGMP"             /* the first 4 bytes of every packet */

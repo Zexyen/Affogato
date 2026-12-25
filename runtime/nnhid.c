@@ -16,6 +16,8 @@
 #include "hostrt.h"
 #include "nnpad.h"
 #include "mouse_spin.h"
+#include "game_options.h"
+#include "prompts.h"
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -657,6 +659,14 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
     if (sdl_on()) {
         NnPadState ps;
         if (nnpad_get((int)id, &ps)) {
+#if GAME_PAD_BIND_IN_PLAY
+            static uint8_t bound[8];                          /* changes with no button held: a held one keeps its meaning */
+            NnPadState raw;
+            if (nnpad_get_raw((int)id, &raw)) {
+                if (!(raw.buttons & 0xffff)) bound[id] = g_pad_test || prompts_in_play();
+                if (!bound[id]) ps.buttons = raw.buttons;
+            }
+#endif
             wired = ps.wired;
             if (devices_live()) {
                 if (ps.buttons || abs(ps.lx) > STICK_MAX / 2 || abs(ps.ly) > STICK_MAX / 2 || abs(ps.rx) > STICK_MAX / 2 || abs(ps.ry) > STICK_MAX / 2) prompts_used = 0;   /* a drifting stick is not use */
@@ -685,7 +695,12 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
         wired = !g_x[slot].wireless;
     }
     if (id == 0) {                                            /* which device player 1 uses now: button prompts follow it (nnpad_button_prompts) */
-        if (prompts_used >= 0 && prompts_used != g_used) { g_used = prompts_used; nnpad_prompts_used(g_used); }
+        int changed = prompts_used >= 0 && prompts_used != g_used;
+        if (changed) { g_used = prompts_used; nnpad_prompts_used(g_used); }
+#if GAME_PROMPT_TEXTURES
+        static int polls;
+        if (!g_pad_test && (changed || !(++polls & 15))) prompts_tick();
+#endif
         if (!g_pad_test) game_mash_assist = nnpad_mash_assist();
     }
     if (id == 0) record_or_replay(&buttons, &lx, &ly);

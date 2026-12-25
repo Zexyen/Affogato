@@ -35,7 +35,7 @@ Do not leave these as optional follow-ups unless the user explicitly opts out of
 ## 1. Set the Game's Identity
 
 - `README.md`, "Starting a game", has the steps: the submodule, the copied `games/standin`, `recomplauncher.json` and `config/`.
-- `games/<slug>/runtime/project.h`: `PROJECT_NAME`, `PROJECT_SLUG` (the programs become `<slug>-launcher` and `<slug>-game`, and the window, desktop and app ids follow), `PROJECT_ENV` (the players' variables) and `PROJECT_REPO` (where the launcher finds updates). `NAME` in `games/<slug>/agbuild/mod.rs` is the folder's name.
+- `games/<slug>/runtime/project.h`: `PROJECT_NAME`, `PROJECT_SLUG` (the programs become `<slug>-launcher` and `<slug>-game`, and the window, desktop and app ids follow; a game already released under other program names keeps them with `PROJECT_LAUNCHER` and `PROJECT_PROGRAM`), `PROJECT_ENV` (the players' variables) and `PROJECT_REPO` (where the launcher finds updates). `NAME` in `games/<slug>/agbuild/mod.rs` is the folder's name.
 - With local play, the game's own `GAME_MP_ID`, `GAME_MP_MAGIC` and `GAME_MP_CODE_PREFIX` in `project.h` (`docs/MULTIPLAYER.md`): two projects with the same ones see each other's rooms.
 - `recomplauncher.json` (RecompLauncher's manifest, in every release): `name`, `repo`, the dump's and update's labels, the game's Title IDs (`check.ids`, placeholders until then), the program, AppImage and `{data}` paths, and the prepare label. RecompLauncher installs and updates the game by it.
 - `.github/workflows/release.yml` as in `README.md`, "Releases".

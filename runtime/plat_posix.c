@@ -903,13 +903,29 @@ FILE *plat_fopen(const char *path, const char *mode) {
     return fopen(plat_path(path, p, sizeof p), mode);
 }
 #define PATH(var, in) char var##_buf[4096]; const char *var = plat_path((in), var##_buf, sizeof var##_buf)
-BOOL CreateDirectoryA(LPCSTR path, SECURITY_ATTRIBUTES *sa) { (void)sa; PATH(p, path); return mkdir(p, 0755) == 0; }
-BOOL RemoveDirectoryA(LPCSTR path) { PATH(p, path); return rmdir(p) == 0; }
-BOOL DeleteFileA(LPCSTR path) { PATH(p, path); return unlink(p) == 0; }
+static DWORD err_from_errno(int e) {
+    switch (e) {
+    case ENOENT: return ERROR_FILE_NOT_FOUND;
+    case ENOTDIR: return ERROR_PATH_NOT_FOUND;
+    case EACCES: case EPERM: return ERROR_ACCESS_DENIED;
+    case EEXIST: return ERROR_ALREADY_EXISTS;
+    default: return (DWORD)e;
+    }
+}
+static __thread DWORD t_last_error;
+#undef GetLastError
+DWORD GetLastError(void) { return t_last_error ? t_last_error : err_from_errno(errno); }
+static void fail_errno(void) { t_last_error = err_from_errno(errno); }
+/* a failure is the last error, as on Windows ([Hotel Luigi]: an older error of the thread hid ERROR_ALREADY_EXISTS, nn::fs::EnsureSaveData
+ * then failed with save data present, and Luigi's Mansion 3 went back to its title screen at every A once a save existed) */
+static BOOL sys_ok(int r) { if (r) fail_errno(); return r == 0; }
+BOOL CreateDirectoryA(LPCSTR path, SECURITY_ATTRIBUTES *sa) { (void)sa; PATH(p, path); return sys_ok(mkdir(p, 0755)); }
+BOOL RemoveDirectoryA(LPCSTR path) { PATH(p, path); return sys_ok(rmdir(p)); }
+BOOL DeleteFileA(LPCSTR path) { PATH(p, path); return sys_ok(unlink(p)); }
 BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) {
     PATH(a, from); PATH(b, to);
-    if (!(flags & MOVEFILE_REPLACE_EXISTING) && access(b, F_OK) == 0) { errno = EEXIST; return FALSE; }
-    return rename(a, b) == 0;
+    if (!(flags & MOVEFILE_REPLACE_EXISTING) && access(b, F_OK) == 0) { errno = EEXIST; return sys_ok(-1); }
+    return sys_ok(rename(a, b));
 }
 static void ft_from(FILETIME *ft, struct timespec ts) {
     uint64_t t = (uint64_t)ts.tv_sec * 10000000 + (uint64_t)ts.tv_nsec / 100 + 116444736000000000ull;
@@ -939,19 +955,6 @@ char *_fullpath(char *out, const char *path, size_t n) {
 }
 
 /* ---------------------------------------------------------------- file handles */
-static DWORD err_from_errno(int e) {
-    switch (e) {
-    case ENOENT: return ERROR_FILE_NOT_FOUND;
-    case ENOTDIR: return ERROR_PATH_NOT_FOUND;
-    case EACCES: case EPERM: return ERROR_ACCESS_DENIED;
-    case EEXIST: return ERROR_ALREADY_EXISTS;
-    default: return (DWORD)e;
-    }
-}
-static __thread DWORD t_last_error;
-#undef GetLastError
-DWORD GetLastError(void) { return t_last_error ? t_last_error : err_from_errno(errno); }
-static void fail_errno(void) { t_last_error = err_from_errno(errno); }
 static void ok_error(void) { t_last_error = 0; errno = 0; }
 
 HANDLE CreateFileA(LPCSTR path, DWORD acc, DWORD share, SECURITY_ATTRIBUTES *sa, DWORD disposition, DWORD flags, HANDLE tmpl) {

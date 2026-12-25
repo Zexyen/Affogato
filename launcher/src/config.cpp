@@ -143,10 +143,18 @@ Paths Paths::find(int argc, char** argv)
 	std::error_code ec;
 	p.data = std::filesystem::absolute(p.data, ec).string();    // the game runs in build/run
 	std::replace(p.data.begin(), p.data.end(), '\\', '/');
+	if (std::filesystem::equivalent(p.data, p.repo, ec))
+	{                                            // an older launcher that updated its AppImage names the folder this one plays from (AppRun.in)
+		p.data.clear();
+		unset_env("AG_DATA");
+		return p;
+	}
 	p.config = p.data + "/config";
 	p.logs = p.data + "/logs";
 	p.cache = p.data + "/cache";
 	p.userdata = p.data + "/userdata";
+	if (const std::string old = p.data + "/build/userdata"; !file_exists(p.userdata) && file_exists(old))
+		p.userdata = old;                          // Hotel Luigi up to v0.4.5 had its whole build under --data
 	for (const std::string& d : {p.config, p.logs, p.cache})    // nothing is copied in from build/ or config/ (RecompLauncher's rule): its save backups carry saves over
 		std::filesystem::create_directories(d, ec);
 	set_env("AG_DATA", p.data, true);           // the game's settings files (runtime) and the mods step's mods.ini (agbuild)

@@ -1,6 +1,6 @@
 # Adapting Affogato to Different `nnSdk` Versions
 
-Affogato's defaults (`games/<slug>/lifter/sdklift_roots.txt`, `runtime/nvn_sdk.c`, `tools/agbuild/src/tables.rs`, and `tools/agbuild/src/nvn_procs.rs`) are calibrated against **nnSdk 13.3.2 (NVN API 55.12)**, with fallback support for older SDK 3.6.0 switch patterns in `tables.rs`.
+Affogato's defaults (`games/<slug>/lifter/sdklift_roots.txt`, `runtime/nvn_sdk.c`, `tools/agbuild/src/tables.rs`, and `tools/agbuild/src/nvn_procs.rs`) are calibrated against **nnSdk 13.3.2 (NVN API 55.12)**, with fallback support for older SDK 3.6.0 switch patterns in `tables.rs`. A game built with **nnSdk 7.3.2** (Luigi's Mansion 3) says `#define GAME_NNSDK 732` in its `project.h`, which gives `runtime/nvn_sdk.c` that version's layouts.
 
 Because Switch titles ship with a wide range of `nnSdk` versions (from 1.x through 20.x+), porting a new game usually requires checking — and sometimes adapting — the SDK boundary described below.
 
@@ -103,6 +103,8 @@ Supported directives in `sdklift_roots.txt`:
 ### Layer 4: NVN Struct & Device Model Layouts (`runtime/nvn_sdk.c`)
 
 `runtime/nvn_sdk.c` constructs minimal fake `NVNdevice`, `NVNtextureBuilder`, and `NVNtexture` structs in memory before calling into the lifted NVN texture-storage functions (`nvnTextureBuilderGetStorageSize`, `GetStorageAlignment`, `GetStorageClass`, `GetSparseTileLayout`, etc.).
+
+The layouts of 13.3.2 (the default) and 7.3.2 are there, chosen by `GAME_NNSDK`; another version goes beside them in the same way.
 
 **These struct offsets are the single most common source of breakage across NVN versions.** Compare the comments in `runtime/nvn_sdk.c` against your `sdk.elf`'s disassembly of `nvnDeviceInitialize`, `nvnTextureBuilderSet*`, and `nvnTextureInitialize`:
 

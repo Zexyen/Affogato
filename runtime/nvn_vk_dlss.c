@@ -147,9 +147,9 @@ static void ngx_log(const char *msg, int level, int feature) {      /* NVSDK_NGX
 static int dlss_setup(void) {                      /* render thread, once */
     if (V.props.vendorID != 0x10de) { dlss_off("this is not an NVIDIA GPU", 0); return 0; }
 #ifdef _WIN32
-    if (!dlss_find()) { dlss_off("no nvngx_dlss.dll beside " PROJECT_SLUG "-launcher.exe (Get DLSS in the launcher's Upscaling settings, or copy it there from a game that has DLSS, then start again)", 0); return 0; }
+    if (!dlss_find()) { dlss_off("no nvngx_dlss.dll beside " PROJECT_LAUNCHER ".exe (Get DLSS in the launcher's Upscaling settings, or copy it there from a game that has DLSS, then start again)", 0); return 0; }
 #else
-    if (!dlss_find()) { dlss_off("no libnvidia-ngx-dlss.so.<version> beside " PROJECT_SLUG "-launcher (Get DLSS in the launcher's Upscaling settings, or copy it there from NVIDIA's DLSS SDK, then start again)", 0); return 0; }
+    if (!dlss_find()) { dlss_off("no libnvidia-ngx-dlss.so.<version> beside " PROJECT_LAUNCHER " (Get DLSS in the launcher's Upscaling settings, or copy it there from NVIDIA's DLSS SDK, then start again)", 0); return 0; }
 #endif
     if (!DL.ext || !D.has_push || !D.f12.bufferDeviceAddress) { dlss_off("the device lacks an extension NGX needs", 0); return 0; }
     DL.core = dlss_core();

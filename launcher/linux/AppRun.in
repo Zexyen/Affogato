@@ -2,23 +2,33 @@
 # AppRun of the @AG_NAME@ AppImage (.github/workflows/release.yml): starts this folder's launcher. @AG_NAME@ builds the
 # game from the player's dump into its own folder, which an AppImage run as one file (mounted read-only) cannot write to,
 # so run as one file it copies itself once into a folder @AG_NAME@ beside the AppImage (or in ~/.local/share when that
-# folder is read-only) and plays from there, offline too. RecompLauncher unpacks it when it installs it (APPIMAGE unset).
+# folder is read-only) and plays from there, offline too. A game whose AppImages always kept their files in a folder of
+# ~/.local/share names it in its project.h (PROJECT_APPIMAGE_DIR): the program joins the build, settings and saves there.
+# RecompLauncher unpacks the AppImage when it installs it (APPIMAGE unset).
 here="$(dirname "$(readlink -f "$0")")"
+home="@AG_APPIMAGE_DIR@"
 if [ -n "$APPIMAGE" ]; then
 	# shortcut: a folder made by an older AppImage is used as it is, the launcher's own update check brings it up to date
+	share="${XDG_DATA_HOME:-$HOME/.local/share}"
 	dir="$(dirname "$APPIMAGE")/@AG_NAME@"
-	[ -w "$(dirname "$APPIMAGE")" ] || dir="${XDG_DATA_HOME:-$HOME/.local/share}/@AG_NAME@"
-	if [ ! -x "$dir/build/@AG_SLUG@-launcher" ]; then
-		if [ -e "$dir" ]; then
+	[ -w "$(dirname "$APPIMAGE")" ] || dir="$share/@AG_NAME@"
+	[ -z "$home" ] || dir="$share/$home"
+	if [ ! -x "$dir/build/@AG_LAUNCHER@" ]; then
+		if [ -e "$dir" ] && [ -z "$home" ]; then
 			msg="@AG_NAME@ plays from a folder beside the AppImage, and $dir is already there without it. Move that folder aside and start the AppImage again."
 		else
 			rm -rf "$dir.part"
-			mkdir -p "$(dirname "$dir")" && cp -a "$here/." "$dir.part" && mv "$dir.part" "$dir" ||
+			mkdir -p "$share" "$(dirname "$dir")" && cp -a "$here/." "$dir.part" &&
+				if [ -e "$dir" ]; then     # the player's settings stay; the launcher comes last, as it is what says the copy is whole
+					for f in "$dir"/config/*; do rm -f "$dir.part/config/$(basename "$f")"; done
+					mv "$dir.part/build/@AG_LAUNCHER@" "$dir.part/launcher.new" && cp -a "$dir.part/." "$dir" &&
+						mv "$dir/launcher.new" "$dir/build/@AG_LAUNCHER@" && rm -rf "$dir.part"
+				else mv "$dir.part" "$dir"; fi ||
 				msg="@AG_NAME@ could not copy itself into $dir, the folder it builds the game in. Check the free space there, or use this release's .tar.gz."
 		fi
 		if [ -n "$msg" ]; then
 			rm -rf "$dir.part"
-			echo "@AG_SLUG@-launcher: $msg" >&2
+			echo "@AG_LAUNCHER@: $msg" >&2
 			zenity --error --title="@AG_NAME@" --text="$msg" 2>/dev/null || kdialog --title "@AG_NAME@" --error "$msg" 2>/dev/null ||
 				notify-send "@AG_NAME@" "$msg" 2>/dev/null
 			exit 1
@@ -26,4 +36,4 @@ if [ -n "$APPIMAGE" ]; then
 	fi
 	here="$dir"
 fi
-exec "$here/build/@AG_SLUG@-launcher" "$@"
+exec "$here/build/@AG_LAUNCHER@" "$@"

@@ -5,7 +5,7 @@
 #ifndef GAME_OPTIONS_H
 #define GAME_OPTIONS_H
 #include <string.h>
-#include "project.h"
+#include "project_names.h"
 #include "mp_game.h"
 
 /* The languages the game takes (its control data, or what its language tables accept): the nn::settings code and the name
@@ -15,6 +15,33 @@
 #define GAME_LANGUAGES(X) \
     X("en-US", "English") X("fr", "French") X("de", "German") X("it", "Italian") X("es", "Spanish") X("ja", "Japanese") \
     X("ko", "Korean") X("zh-Hans", "Chinese (Simp.)") X("zh-Hant", "Chinese (Trad.)") X("ru", "Russian")
+#endif
+
+/* The game's own frames a second: what frame_rate is until the player changes it. Below 60 the game itself waits two or more
+ * refreshes a frame (nvnWindowSetPresentInterval); a frame_rate above GAME_FPS takes that wait away, and the game must then
+ * step by real time (its hooks: game_shim_eh.c, GAME_IMAGE_OPTIONS). */
+#ifndef GAME_FPS
+#define GAME_FPS 60
+#endif
+#define GAME_STR_(x) #x
+#define GAME_STR(x) GAME_STR_(x)
+/* 0 = no Cutscene frame rate row, for a game that has one rate everywhere. */
+#ifndef GAME_HAS_CUTSCENE_FPS
+#define GAME_HAS_CUTSCENE_FPS 1
+#endif
+
+/* Things of the game the player can turn off: X(ID, "key", "Name", "the launcher's note", "the panel's help"). Each is a key of
+ * graphics.ini, on by default, with a row under General in the panel and the launcher; the game's hooks ask
+ * game_switch(GAME_SWITCH_ID) (gfx_options.h), which follows the player while the game runs. At most 32. */
+#ifndef GAME_SWITCHES
+#define GAME_SWITCHES(X)
+#endif
+#define GAME_SWITCH_ID_(id, key, name, note, help) GAME_SWITCH_##id,
+enum { GAME_SWITCHES(GAME_SWITCH_ID_) GAME_SWITCH_COUNT };
+
+/* 1 = the first start on a Steam Deck writes console_mode = handheld: the game's own picture there is 1280x720 and cheaper. */
+#ifndef GAME_DECK_HANDHELD
+#define GAME_DECK_HANDHELD 0
 #endif
 
 /* The height the game's 3D scene has at resolution_scale 1.0, docked and handheld: the Internal resolution row shows
@@ -50,6 +77,17 @@
 #define GAME_HAS_EFFECTS 0
 #endif
 
+/* What AG_VK_FLASHLOG is when it is not set (nvn_vk_flash.c): 0 = no search for white flashes, which reads a 16x9 copy of
+ * every frame back. */
+#ifndef GAME_FLASHLOG
+#define GAME_FLASHLOG 1
+#endif
+
+/* 1 = the pad's button bindings count in play only and the game's menus keep their own buttons: the game's folder has
+ * int prompts_in_play(void), 1 while no menu of the game is open (prompts.h; nnhid.c asks it at every poll). */
+#ifndef GAME_PAD_BIND_IN_PLAY
+#define GAME_PAD_BIND_IN_PLAY 0
+#endif
 /* 1 = nvn_vk_game_fx.h's game_shadow_map knows the game's shadow maps: the Shadow resolution row is there. */
 #ifndef GAME_HAS_SHADOW_SCALE
 #define GAME_HAS_SHADOW_SCALE 0
@@ -130,6 +168,7 @@ static inline const char *game_row_text(const char *key, int help, const char *o
 /* 1 = the row is there. The option itself is read and written either way (runtime/gfx_options.c). */
 static inline int game_row(const char *key) {
     if (!strcmp(key, "console_mode")) return GAME_NATIVE_H_DOCKED != GAME_NATIVE_H_HANDHELD;
+    if (!strcmp(key, "cutscene_fps")) return GAME_HAS_CUTSCENE_FPS;
     if (!strcmp(key, "aspect_ratio")) return GAME_HAS_ASPECT != 0;
     if (!strcmp(key, "hud_area")) return GAME_HAS_ASPECT && GAME_HAS_HUD_AREA;
     if (!strcmp(key, "model_lod")) return GAME_HAS_MODEL_LOD;
