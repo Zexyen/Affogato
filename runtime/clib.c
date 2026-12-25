@@ -441,12 +441,14 @@ static void c_strtod(Ctx *c) { char *e = NULL; double r = strtod(STR(0), &e); if
 static void c_tolower(Ctx *c) { RET((int64_t)tolower((int)A0)); }
 static void c_toupper(Ctx *c) { RET((int64_t)toupper((int)A0)); }
 #define CTYPE(n, fn) static void n(Ctx *c) { int v = (int)A0; RET(v >= 0 && v < 256 ? (fn(v) != 0) : 0); }
-CTYPE(c_isprint, isprint)
+CTYPE(c_isprint, isprint) CTYPE(c_isalnum, isalnum) CTYPE(c_isspace, isspace) CTYPE(c_isxdigit, isxdigit)
 static void c_strcasecmp(Ctx *c) { RET((int64_t)_stricmp(STR(0), STR(1))); }
 static void c_strncasecmp(Ctx *c) { RET((int64_t)_strnicmp(STR(0), STR(1), (size_t)A2)); }
 static void c_strncat(Ctx *c) { strncat((char *)(uintptr_t)A0, STR(1), (size_t)A2); }
 static void c_strspn(Ctx *c) { RET(strspn(STR(0), STR(1))); }
 static void c_strcspn(Ctx *c) { RET(strcspn(STR(0), STR(1))); }
+static void c_strpbrk(Ctx *c) { RET(strpbrk(STR(0), STR(1))); }
+static void c_strdup(Ctx *c) { const char *s = STR(0); size_t n = strlen(s) + 1; char *p = malloc(n); if (p) memcpy(p, s, n); RET(p); }
 static void c_strerror(Ctx *c) { static char msg[] = "error"; RET(msg); }
 /* [sdk rand 0x4fb588, srand 0x4fb578] musl's generator: one 64-bit state shared by all threads, 31-bit results
  * (the host CRT's rand() only yields 15 bits and has a per-thread state) */
@@ -474,13 +476,14 @@ static void m_modff(Ctx *c) { float ip, r = modff(c->v[0].f[0], &ip); memcpy((vo
 
 static const ImportDef clib_imports[] = {
     {"sprintf", c_sprintf}, {"snprintf", c_snprintf}, {"vsnprintf", c_vsnprintf}, {"vsprintf", c_vsprintf}, {"printf", c_printf}, {"fprintf", c_fprintf}, {"fputs", c_fputs},
+    {"_ZN2nn4util8SNPrintfEPcmPKcz", c_snprintf}, {"_ZN2nn4util9VSNPrintfEPcmPKcSt9__va_list", c_vsnprintf},
     {"sscanf", c_sscanf},
     {"bsearch", c_bsearch}, {"qsort", c_qsort},
     {"atoi", c_atoi}, {"atol", c_atol}, {"atof", c_atof}, {"strtoul", c_strtoul}, {"strtoull", c_strtoul}, {"strtof", c_strtof}, {"strtod", c_strtod},
     {"tolower", c_tolower}, {"toupper", c_toupper},
-      {"isprint", c_isprint},   /* [Recomps#1] */
+    {"isprint", c_isprint}, {"isalnum", c_isalnum}, {"isspace", c_isspace}, {"isxdigit", c_isxdigit},
     {"strcasecmp", c_strcasecmp}, {"strncasecmp", c_strncasecmp}, {"strncat", c_strncat},
-    {"strspn", c_strspn}, {"strcspn", c_strcspn},   {"strerror", c_strerror},
+    {"strspn", c_strspn}, {"strcspn", c_strcspn}, {"strpbrk", c_strpbrk}, {"strdup", c_strdup}, {"strerror", c_strerror},
     {"rand", c_rand},  {"time", c_time},
     {"getenv", c_getenv},
     {"exp2", m_exp2},  {"modff", m_modff},

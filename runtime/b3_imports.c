@@ -258,6 +258,11 @@ static void musl_init_dso(Ctx *c) {
     g_tls_image = c->x[2];
     g_tls_image_size = c->x[3] - c->x[2];
     g_tls_size = c->x[7] - c->x[2];
+    if (!g_tls_size && c->x[3] == c->x[2]) {            /* Bayonetta 2 */
+        printf("nnmusl: main has no TLS block\n");
+        RET(1);
+        return;
+    }
     g_tls_off = (16 + align - 1) & ~(align - 1);
     if (!align || align & (align - 1) || c->x[3] < c->x[2] || c->x[7] < c->x[3] || g_tls_off + g_tls_size > 0x1d8)
         guest_trap("__nnmusl_init_dso: unexpected TLS layout", c->x[2]);   /* below the thread block's errno / ThreadType */

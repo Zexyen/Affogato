@@ -16,6 +16,9 @@ empty, it never looks) come from `games/<slug>/runtime/project.h`. In `games/<sl
 - `ui/`: the screens, used in place of `launcher/ui` once there is a `launcher.rml`. It binds the same data model (`ag`, set
   up in `src/app.cpp`). Fonts it does not have come from `launcher/ui/fonts`; `LAUNCHER_FONTS` in `project.h` adds its own.
 - `launcher_art.h`: `game_picture`, for `gen:` pictures of the game's own that are drawn in code (`src/ui_render.cpp`).
+- `launcher_app.h`: `struct GameApp`, for what the screens do beyond the shared ones: its own variables, events, file dialogs
+  and animation (`src/app.cpp` has the functions and what they are called for).
+- `LAUNCHER_ROWS` in `project.h`: more rows of `setting_defs` (`src/app.cpp`), for settings of the launcher itself (`launcher.ini`).
 - `launcher.ico`: the icon of the Windows programs.
 
 `recomplauncher.json`, at the repository's top, has the name, the repository, the program and AppImage names and the game's

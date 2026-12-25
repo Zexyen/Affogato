@@ -1,5 +1,5 @@
 /* [witchtime] NVN texture storage rules answered by the SDK's own code, ported to Bayonetta 3's sdk (nnSdk / NVN 13.3.2,
- * API 55.12), and to nnSdk 7.3.2's with GAME_NNSDK 732 (project.h; from Hotel Luigi): other offsets, under each #if below. Same API as B2recomp's port (nvn_sdk.h); the SDK code is lifted from targets/exefs/sdk.elf by
+ * API 55.12), and to nnSdk 7.3.2's with GAME_NNSDK 732 and 3.6.0's with 360 (project.h; from Hotel Luigi and Moon River): other offsets, under each #if below. Same API as B2recomp's port (nvn_sdk.h); the SDK code is lifted from targets/exefs/sdk.elf by
  * tools/agbuild/src/sdklift.rs. Every address comes from runtime/gen/nvn_sdk_addrs.h, which it writes from the player's
  * own sdk: NVN entry points by name from the proc table, the vtables by their typeinfo names, the format table and
  * chip descriptor by shape (tools/agbuild/src/nvn_procs.rs gpu_model). Nothing here is a hard-coded sdk address.
@@ -32,15 +32,15 @@
 #include "nvn_sdk_addrs.h"
 #include "project_names.h"
 #ifndef GAME_NNSDK
-#define GAME_NNSDK 1332                       /* the game's nnSdk, 13.3.2: which NVN structures it has (docs/SDK_VERSIONING.md). 732 = 7.3.2 */
+#define GAME_NNSDK 1332                       /* the game's nnSdk, 13.3.2: which NVN structures it has (docs/SDK_VERSIONING.md). 732 = 7.3.2, 360 = 3.6.0 */
 #endif
 
 #define SDK(a) (SDK_BASE + (uint64_t)(a))
 #define P(v) ((uint64_t)(uintptr_t)(v))
-#define FMT_REC 0x30ull
+#define FMT_REC (GAME_NNSDK == 360 ? 0x34ull : 0x30ull)
 
 static uint8_t g_dev[0x1c00];                 /* NVNdevice model */
-static uint64_t g_gpu_dev[0x140 / 8];         /* NvRmNvgpuDevice: vtable, HAL object at +0xf0 (7.3.2: +0x130) */
+static uint64_t g_gpu_dev[0x380 / 8];         /* NvRmNvgpuDevice: vtable, HAL object at +0xf0 (7.3.2: +0x130, 3.6.0: +0x370) */
 static uint64_t g_hal[0x38 / 8];              /* NvRmGpu_HwHalFunctions_GM200_Base */
 static volatile LONG g_state;                 /* 0 not built, 1 building, 2 ready */
 
@@ -60,6 +60,13 @@ static void build_model(void) {
     *(uint32_t *)(g_dev + 0x19a8) = 0;
     *(uint32_t *)(g_dev + 0x19ac) = 0;
     g_dev[0x1ac8] = 1;
+#elif GAME_NNSDK == 360
+    g_gpu_dev[0x370 / 8] = P(g_hal);
+    *(uint32_t *)(g_dev + 0x80) = 0x10000;
+    *(uint64_t *)(g_dev + 0x918) = P(g_gpu_dev);
+    *(uint32_t *)(g_dev + 0x1998) = 0;
+    *(uint32_t *)(g_dev + 0x199c) = 0;
+    g_dev[0x1ab0] = 1;
 #else
     g_gpu_dev[0xf0 / 8] = P(g_hal);
     *(uint32_t *)(g_dev + 0xcc) = 0x10000;
@@ -90,6 +97,20 @@ static const uint8_t *fmt_rec(uint32_t format) {
  * as 13.3.2 up to +0x50, then +0x58 packaged data, +0x60 u16 packaged layout, +0x64 stride, +0x68 GL texture name.) */
 static void real_builder(uint8_t *rb, const NvnSdkTexBuilder *b) {
     memset(rb, 0, 0x80);
+#if GAME_NNSDK == 360
+    *(uint64_t *)(rb + 0) = P(g_dev);
+    *(uint32_t *)(rb + 0x18) = b->flags;
+    *(uint32_t *)(rb + 0x1c) = b->target;
+    *(uint32_t *)(rb + 0x20) = b->width;
+    *(uint32_t *)(rb + 0x24) = b->height;
+    *(uint32_t *)(rb + 0x28) = b->depth;
+    *(uint32_t *)(rb + 0x2c) = b->levels;
+    *(uint32_t *)(rb + 0x30) = b->format;
+    *(uint32_t *)(rb + 0x34) = b->samples;
+    if (b->has_layout) *(uint16_t *)(rb + 0x58) = (uint16_t)(1u | ((b->layout & 0xfffu) << 4));
+    *(uint32_t *)(rb + 0x5c) = b->stride;
+    *(uint32_t *)(rb + 0x60) = b->glname;
+#else
     *(uint64_t *)(rb + 8) = P(g_dev);
     *(uint32_t *)(rb + 0x20) = b->flags;
     *(uint32_t *)(rb + 0x24) = b->target;
@@ -107,6 +128,7 @@ static void real_builder(uint8_t *rb, const NvnSdkTexBuilder *b) {
     if (b->has_layout) *(uint16_t *)(rb + 0x54) = (uint16_t)(1u | ((b->layout & 0xfffu) << 4));
     *(uint32_t *)(rb + 0x58) = b->stride;
     *(uint32_t *)(rb + 0x5c) = b->glname;
+#endif
 #endif
 }
 
@@ -147,6 +169,11 @@ static int real_texture(Ctx *c, uint8_t *rt, uint8_t *rb, const NvnSdkTexBuilder
 #if GAME_NNSDK == 732
     memcpy(rt + 8, rb + 8, 8);
     memcpy(rt + 0x20, rb + 0x20, 0x34);
+    rt[0x54] = (uint8_t)((fr[0xe] ? 1 : 0) | (fr[0xf] ? 2 : 0));
+    c->x[0] = P(rt + 0x58); c->x[1] = P(rb);
+#elif GAME_NNSDK == 360
+    memcpy(rt + 8, rb, 8);
+    memcpy(rt + 0x20, rb + 0x18, 0x34);
     rt[0x54] = (uint8_t)((fr[0xe] ? 1 : 0) | (fr[0xf] ? 2 : 0));
     c->x[0] = P(rt + 0x58); c->x[1] = P(rb);
 #else
@@ -221,7 +248,9 @@ int nvn_sdk_selftest(Ctx *c) {
         SET(0x10, 1, 64, 64, 1, 1, 0x25, 0); b.stride = 256; v = 0;
         WANT("texture class, flag bit 4: 0x100 | linear kind 0", (nvn_sdk_tex_storage_class(c, &b, &v), v), 0x100);
         WANT("builder class, flag bits 4/6: 0x100 | device +0x1b30", nvn_sdk_texture_storage_class(c, &b), 0x100);
+#if GAME_NNSDK != 360                         /* NVN 3.6.0 has no GetRawStorageClass (its address is 0, sdklift.rs) */
         WANT("builder raw class, flag bits 4/6: 1", nvn_sdk_texture_raw_storage_class(c, &b), 1);
+#endif
         SET(0, 10, 100, 1, 1, 1, 0x25, 0);
         WANT("builder class, buffer target: 0x100 | device +0x1b30", nvn_sdk_texture_storage_class(c, &b), 0x100);
         SET(0, 1, 256, 256, 1, 1, 0x25, 0); sp[0] = sp[1] = sp[2] = sp[3] = 0xdeadbeef;

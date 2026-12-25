@@ -55,6 +55,7 @@ struct SettingRow { Rml::String name, note, value; int index = 0; Rml::String bu
 struct MenuRow { Rml::String label, tag; std::string action; bool dim = false; };   // a bar of the title's staircase
 
 class App {
+	friend struct GameApp;             // a game's own part (app.cpp)
 public:
 	~App();
 	bool init(int argc, char** argv);
@@ -119,6 +120,7 @@ private:
 	Rml::String app_name = PROJECT_NAME;
 	Rml::String tex_note, tex_action, tex_switch;  // settings: the converted textures (#54); tex_switch: "Turn off"/"Turn on" (#136)
 	bool tex_remove = false;
+	std::string icon_file;                 // the shortcut's, when a game's own part (GameApp) chose another than img/icon.png
 	Rml::String shortcut_note = "Starts the game without the launcher";   // settings: the desktop shortcut (#143), then where it is
 	Rml::String vendor_note;               // settings, Upscaling: the vendors' upscaler files (agbuild runtimes), or the download's state
 	Rml::String vendor_why;                // why the last download failed, whole

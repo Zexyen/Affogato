@@ -89,8 +89,8 @@ Mostly for developers; `--repo <folder>` names the checkout (default: the curren
   and encoder, into an LZ4 texture pack (default `build/cache/bc7`; `bc7_textures` in `config/graphics.ini`). On a GPU
   without ASTC the game then reads them instead of converting each one on the CPU at its first draw. It finds BNTX files in
   the pieces `texture_pieces` / `texture_unpack` of `games/<slug>/agbuild/mod.rs` give it: every RomFS file as it is until a
-  game says how to open its archives. A run that was stopped starts again. Once it finds the game's textures, set `TEXTURES`
-  and `TEX_NEED` in `launcher/src/app.cpp`, which then runs it after a build.
+  game says how to open its archives. A run that was stopped starts again. Once it finds the game's textures, set
+  `GAME_TEXTURES_GB` in `project.h`: the launcher then runs it after a build.
 - `nvn-procs [<sdk.elf>] [name...]`: the sdk's NVN entry points, for `games/<slug>/lifter/sdklift_roots.txt`.
 - `fps-census <census at 60> <census above 60> [<fps_sites.txt>] [--all]` (`Witch Time's docs/STATUS.md`, "Frame rates above 60").
 - `lprof <lprof.txt> [threads (6)] [functions per list (25)]`: an `AG_LPROF` sample file (Linux).

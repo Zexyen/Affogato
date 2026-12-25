@@ -51,12 +51,23 @@ fn own_name(options: &str, key: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// GAME_SWITCHES's X(ID, "key", "name", "note", "help") as setting_defs()'s rows (its SWITCH_OPTION)
-fn switches(options: &str) -> String {
-    let list = macro_body(options, "GAME_SWITCHES");
+/// GAME_SCALES's X("0.5") as setting_defs()'s options (its SCALE_OPTION)
+fn scales(options: &str) -> String {
+    let list = macro_body(options, "GAME_SCALES");
+    list.split("X(\"").skip(1).map(|x| x.split('"').next().unwrap()).map(|v| format!("[\"{v}\",\"{v} ×\"],")).collect()
+}
+
+/// GAME_SWITCHES's or GAME_PAD_SWITCHES's X(ID, "key", "name", "note", "help") as setting_defs()'s rows (its SWITCH_OPTION)
+fn switches(options: &str, name: &str) -> String {
+    let list = macro_body(options, name);
+    let rest = if name == "GAME_SWITCHES" {
+        r#"[["on","On"],["off","Off"]],4"#
+    } else {
+        r#"[["off","Off"],["on","On"]],3,null,"/controllers.ini","general""#
+    };
     let rows = list.split("X(").skip(1).map(|x| {
         let s: Vec<&str> = x.split('"').skip(1).step_by(2).collect();
-        format!("[\"{}\",\"{}\",\"{}\",[[\"on\",\"On\"],[\"off\",\"Off\"]],4],", s[0], s[1], s[2])
+        format!("[\"{}\",\"{}\",\"{}\",{rest}],", s[0], s[1], s[2])
     });
     rows.collect()
 }
@@ -94,9 +105,14 @@ fn rows(app: &str, options: &str) -> Vec<Value> {
                 if name == "GAME_LANGUAGES" {
                     while it.next() != Some(')') {}
                     out += &languages(options);
-                } else if name == "GAME_SWITCHES" {
+                } else if name == "GAME_SCALES" {
                     while it.next() != Some(')') {}
-                    out += &switches(options);
+                    out += &scales(options);
+                } else if name == "GAME_SWITCHES" || name == "GAME_PAD_SWITCHES" {
+                    while it.next() != Some(')') {}
+                    out += &switches(options, &name);
+                } else if name == "LAUNCHER_ROWS" {
+                    // the launcher's own (launcher.ini): not RecompLauncher's
                 } else if name == "GAME_STR" {
                     it.next();
                     let name: String = std::iter::from_fn(|| it.next_if(|c| *c != ')')).collect();

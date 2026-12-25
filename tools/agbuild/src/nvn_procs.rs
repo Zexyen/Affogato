@@ -66,7 +66,7 @@ fn refs(ws: &[u32], lo: i64, hi: i64) -> Vec<(Kind, i64)> {
             out.push((Kind::Add, page[&((w >> 5) & 31)] + ((w >> 10) & 0xfff) as i64));
         } else if w & 0xffc00000 == 0xf9400000 && page.contains_key(&((w >> 5) & 31)) {
             out.push((Kind::Got, page[&((w >> 5) & 31)] + ((w >> 10) & 0xfff) as i64 * 8));
-        } else if w & 0xffe0001f == 0x52800017 {
+        } else if w & 0xffe0001f == 0x52800017 || w & 0xffe0001f == 0x52800018 {
             out.push((Kind::Count, ((w >> 5) & 0xffff) as i64 + 1));
         } else if w & 0xffff03e0 == 0x320003e0 {
             // nnSdk 7.3.2: count - 1 is a run of ones, "orr wN, wzr, #mask"
@@ -82,15 +82,28 @@ pub fn procs(d: &[u8]) -> Result<BTreeMap<String, i64>, String> {
     let rel = Rel::read(d);
     let key = find(d, b"\0DeviceGetInteger\0").map(|p| p as i64).unwrap_or(-1) + 1 - 0x1000;
     let ws: Vec<u32> = (0..(text / 4) as usize).map(|i| u32_at(d, 0x1000 + 4 * i)).collect();
+    let mut page: HashMap<u32, i64> = HashMap::new();
     for k in 0..ws.len() as i64 {
-        let last = refs(&ws, k - 1, k + 1).last().copied();
-        let Some((Kind::Add, names)) = last else { continue };
+        let w = ws[k as usize];
+        if w & 0x9f000000 == 0x90000000 {
+            page.insert(
+                w & 31,
+                ((k * 4) & !0xfff) + (sext(((((w >> 5) & 0x7ffff) << 2) | ((w >> 29) & 3)) as i64, 21) << 12),
+            );
+            continue;
+        }
+        if w & 0xffc00000 != 0x91000000 {
+            continue;
+        }
+        let Some(&paddr) = page.get(&((w >> 5) & 31)) else { continue };
+        let names = paddr + ((w >> 10) & 0xfff) as i64;
         if !(names <= key && key < names + 0x10000) {
             continue;
         }
         let around = refs(&ws, k - 24, k + 40);
+        let wide = refs(&ws, k - 24, k + 200);
         let counts: Vec<i64> = around.iter().filter(|r| r.0 == Kind::Count).map(|r| r.1).collect();
-        let gots: Vec<i64> = around.iter().filter(|r| r.0 == Kind::Got && rel.get(r.1).is_some()).map(|r| r.1).collect();
+        let gots: Vec<i64> = wide.iter().filter(|r| r.0 == Kind::Got && rel.get(r.1).is_some()).map(|r| r.1).collect();
         for table in around.iter().filter(|r| r.0 == Kind::Add && r.1 != names).map(|r| r.1) {
             for &count in &counts {
                 for &got in &gots {
@@ -185,31 +198,48 @@ pub fn vtable(d: &[u8], typeinfo_name: &str) -> Result<i64, String> {
     Ok(vt[0] + 8)
 }
 
-/// What nvn_sdk.c's device model points at, by key.
+/// What nvn_sdk.c's device model points at, by key (supports both nnSdk 3.6.0 and nnSdk 13.3.2).
 pub fn gpu_model(d: &[u8]) -> Result<BTreeMap<String, i64>, String> {
     let rel = Rel::read(d);
     let p = procs(d)?;
     let func = p["nvnTextureBuilderGetStorageAlignment"];
     let ws: Vec<u32> = (0..64).map(|k| word(d, func + 4 * k).unwrap_or(0)).collect();
     let mut fmt = None;
-    for k in 0..63 {
-        let (w, w2) = (ws[k], ws[k + 1]);
-        if w & 0x9f000000 == 0x90000000 && w2 & 0xffc00000 == 0xf9400000 && (w2 >> 5) & 31 == w & 31 {
-            let page = ((func + 4 * k as i64) & !0xfff) + (sext(((((w >> 5) & 0x7ffff) << 2) | ((w >> 29) & 3)) as i64, 21) << 12);
-            fmt = Some(
-                rel.get(page + ((w2 >> 10) & 0xfff) as i64 * 8)
-                    .ok_or("NVN format table slot is not relocated")?,
-            );
-            break;
+    let mut page: HashMap<u32, i64> = HashMap::new();
+    for (k, &w) in ws.iter().enumerate() {
+        if w & 0x9f000000 == 0x90000000 {
+            let paddr = ((func + 4 * k as i64) & !0xfff) + (sext(((((w >> 5) & 0x7ffff) << 2) | ((w >> 29) & 3)) as i64, 21) << 12);
+            page.insert(w & 31, paddr);
+        } else if w & 0xffc00000 == 0xf9400000 {
+            if let Some(&paddr) = page.get(&((w >> 5) & 31)) {
+                if let Some(target) = rel.get(paddr + ((w >> 10) & 0xfff) as i64 * 8) {
+                    fmt = Some(target);
+                    break;
+                }
+            }
         }
     }
-    let name = find(d, b"\0NVIDIA Tegra/Nintendo Switch\0").map(|p| p as i64).unwrap_or(-1) + 1 - 0x1000;
-    let desc: Vec<i64> = rel
-        .order
-        .iter()
-        .filter(|k| rel.map[k] == name && word(d, **k as i64 + 0x10) == Some(0x12b))
-        .map(|&k| k as i64)
-        .collect();
+    let (desc, api360) = {
+        let name13 = find(d, b"\0NVIDIA Tegra/Nintendo Switch\0").map(|p| p as i64).unwrap_or(-1) + 1 - 0x1000;
+        let d13: Vec<i64> = rel
+            .order
+            .iter()
+            .filter(|k| rel.map[k] == name13 && word(d, **k as i64 + 0x10) == Some(0x12b))
+            .map(|&k| k as i64)
+            .collect();
+        if d13.len() == 1 {
+            (d13, false)
+        } else {
+            let name3 = find(d, b"\0NVIDIA Tegra X1\0").map(|p| p as i64).unwrap_or(-1) + 1 - 0x1000;
+            let d3: Vec<i64> = rel
+                .order
+                .iter()
+                .filter(|k| rel.map[k] == name3 && word(d, **k as i64 + 8) == Some(0x12b))
+                .map(|&k| k as i64)
+                .collect();
+            (d3, true)
+        }
+    };
     let (Some(fmt), 1) = (fmt, desc.len()) else {
         return Err("sdk.elf: NVN format table or Tegra X1 descriptor not found".into());
     };
@@ -220,16 +250,22 @@ pub fn gpu_model(d: &[u8]) -> Result<BTreeMap<String, i64>, String> {
             (w >> 26 == 0x25).then(|| size + 4 * k + 4 * sext((w & 0x3ffffff) as i64, 26))
         })
         .ok_or("nvnTextureBuilderGetStorageSize: no call")?;
+    let fmt_rec = if api360 { 0x34 } else { 0x30 };
     let count = (0..0x400)
-        .find(|n| (0..0x30).step_by(8).any(|k| rel.get(fmt + 0x30 * n + k).is_some()))
+        .find(|n| (0..fmt_rec).step_by(4).any(|k| rel.get(fmt + fmt_rec * n + k).is_some()))
         .ok_or("NVN format table: no end")?;
     let mut m = BTreeMap::new();
     m.insert("format_table".into(), fmt);
     m.insert("format_count".into(), count);
     m.insert("chip_descriptor".into(), desc[0]);
     m.insert("texture_layout".into(), bl);
-    m.insert("vt_nvgpu_device".into(), vtable(d, "N8nvrm_gpu5nvgpu15NvRmNvgpuDeviceE")?);
-    m.insert("vt_hal_gm200".into(), vtable(d, "N8nvrm_gpu33NvRmGpu_HwHalFunctions_GM200_BaseE")?);
+    if api360 {
+        m.insert("vt_nvgpu_device".into(), vtable(d, "N12_GLOBAL__N_115NvRmNvgpuDeviceE")?);
+        m.insert("vt_hal_gm200".into(), vtable(d, "28NvRmGpu_HwHalFunctions_GM200")?);
+    } else {
+        m.insert("vt_nvgpu_device".into(), vtable(d, "N8nvrm_gpu5nvgpu15NvRmNvgpuDeviceE")?);
+        m.insert("vt_hal_gm200".into(), vtable(d, "N8nvrm_gpu33NvRmGpu_HwHalFunctions_GM200_BaseE")?);
+    }
     Ok(m)
 }
 

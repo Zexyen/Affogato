@@ -865,12 +865,14 @@ __attribute__((noinline)) static uint32_t g_tex_batch_gen = 1, g_attach_gen = 1;
 static void attach_mark_targets(void);
 static void twin_flush(void);
 static void fsr_dof_end(void);
+static void game_2d_pass_end(void);                /* the game's folder (game_2d.h) */
 static void pass_end(void) {
     if (R.in_pass) {
         uint32_t pflags = R.pass_flags | (R.pass_stores ? 1u : 0u);
         int had_depth = R.pass_has_depth, pw = R.pass_w;
         passwhy_note(__builtin_return_address(0));
         oq_end();
+        game_2d_pass_end();
         if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd);
         R.in_pass = 0; R.pass_has_depth = 0;
         if (g_dump_on) dump_pass_end();
@@ -2092,7 +2094,7 @@ static int rs_wants(Tex *t, const VTex *vt, int gw, int gh, int kind) {
  * bits: returns that format, 0 = as it is. vt: as made in the game's format. */
 static VkFormat rt16_wants(const Tex *t, const VTex *vt) {
     const TexBuilder *b = &t->b;
-    if (!(b->flags & 0x8) || (b->flags & 0x10) || b->target != 1 || vt->layers != 1 || vt->levels != 1 || vt->samples != 1 || b->packaged || vt->decode || vt->expand || !rs_screen_class(b->width, b->height) || rt16_kept(t)) return VK_FORMAT_UNDEFINED;
+    if (!(b->flags & 0x8) || (b->flags & 0x10) || b->target != 1 || vt->layers != 1 || vt->levels != 1 || vt->samples != 1 || b->packaged || vt->decode || vt->expand || !(rs_screen_class(b->width, b->height) || GAME_RT16_ALSO(b->width, b->height)) || rt16_kept(t)) return VK_FORMAT_UNDEFINED;
     if (GAME_RT16_SCENE && vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32) return VK_FORMAT_R16G16B16A16_SFLOAT;
     return (vt->fmt == VK_FORMAT_R8G8B8A8_UNORM || vt->fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt_srgb8(vt->fmt)) && (!GAME_RT16_SCENE || wintex_is(t)) ? VK_FORMAT_R16G16B16A16_UNORM : VK_FORMAT_UNDEFINED;
 }
@@ -2224,7 +2226,9 @@ static VTex *vt_get2(Tex *t, int sync) {
             /* [witchtime] issue 118: the window's size (window textures, UI captures, a movie's Y plane) and the tonemap's targets.
              * A game may draw its scene at the window's size too: an HDR colour (fsr_hdr's formats) and a depth of that size are of
              * the scene's scale unless the image is a window texture, or an upscaler mode would draw nothing smaller (Storybook #21) */
-            int scene = GAME_SCENE_FULL_SIZE ? b->format != 0x1 : vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT || (vt->aspect & VK_IMAGE_ASPECT_DEPTH_BIT);      /* 0x1: R8, a movie's Y plane */
+            int scene = GAME_SCENE_FULL_SIZE ? b->format != 0x1 : vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT || (vt->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ||
+                        (GAME_SCENE_LDR && (vt->fmt == VK_FORMAT_R8G8B8A8_UNORM || vt->fmt == VK_FORMAT_R32_SFLOAT));      /* Moon River #42: its colour and linear depth */
+                  /* 0x1: R8, a movie's Y plane */
             vt->post = !t->rs_scene && ((gw == g_rs_bw && gh == g_rs_bh && (wintex_is(t) || !scene)) || rs_post_has(t));
             rs_size(gw, gh, vt->post, &vt->w, &vt->h);
             }
@@ -3644,7 +3648,8 @@ static int tex_lookup(int s, unsigned u, Tex **t, View *view, SamplerParams *sp)
  * is cleared to black, as on a TV. The game's subtitles are drawn after it by the interface (its 16:9 area). */
 static int g_movie_y, g_movie_draw, g_movie_box[4];      /* box: x, y, w, h in the pass's pixels */
 static int is_movie_y(const Tex *t) {      /* a movie's Y plane, of any 16:9 size (Storybook #33: 720, 900 and 1080 high ones in one game, docked and handheld); not a mask the GPU drew */
-    return t->b.format == 0x1 && t->b.target == 1 && !t->b.packaged && !(t->vk && ((const VTex *)t->vk)->drawn) && t->b.width >= 640 && t->b.width * 9 == t->b.height * 16;
+    return t->b.format == 0x1 && t->b.target == 1 && !t->b.packaged && !(t->vk && ((const VTex *)t->vk)->drawn) && t->b.width >= 640 &&
+           (t->b.width * 9 == t->b.height * 16 || t->b.height == (t->b.width * 9 / 16 + 15 & ~15));      /* or its height rounded up to 16 rows (Moon River: 1280x736) */
 }
 /* [witchtime] aspect ratios: the game's screen filters (the Clouds of Erasure's tint, a fight's opening) are effect quads in front
  * of the camera, sized for a 16:9 view, drawn into the half-size target bloom reads: under the wider camera they stopped at the
@@ -3969,7 +3974,11 @@ static void rs_rect(int *x, int *y, int *w, int *h) {
 }
 /* [affogato] A game's own rules for its 2D draws at shapes other than 16:9 (game_2d.h in the game's folder; Storybook has one):
  * game_2d_begin before a direct draw is prepared may change R, game_2d_end puts it back; game_2d_indirect: an indirect draw comes;
- * game_2d_viewport: the draw's viewport in the pass's pixels. A game without the file draws as it asks to. */
+ * game_2d_viewport: the draw's viewport in the pass's pixels. A game without the file draws as it asks to.
+ * Three more for a game that needs them (from Moon River's 21:9), each there when the file #defines its name:
+ * game_2d_drawn(ok) after game_2d_end: ok: the draw's pass is open and the draw comes next; game_2d_pass_end() before a pass ends.
+ * A game_2d_begin that puts its own copy of the vertices in R.vbuf[0] sets g_2d_vtx and the first vertex the copy holds, g_2d_vlo. */
+static int g_2d_vtx; static int64_t g_2d_vlo;
 static void game_2d_viewport(float *x, float *y, float *w, float *h);
 static void set_dynamic_state(void) {
     DynSh n;
@@ -6242,7 +6251,7 @@ static uint64_t c2_ref(int s) {
 }
 static LONG64 g_tess_draws, g_tess_pipes;          /* [witchtime] */
 /* [witchtime] motion vectors (nvn_vk_fsr.c, the velocity pass): a pre-pass draw noted for a second draw into FSR's motion vectors */
-typedef struct { void *pipe; uint32_t prev, n14, n3, rgen; uint64_t p14, p3; } MvPrep;
+typedef struct { void *pipe; uint32_t prev, pal, n14, n3, rgen; uint64_t p14, p3; } MvPrep;
 static int fsr_mv_prepare(VStage *vs, int tess, MvPrep *o);
 static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint32_t vnb, const VkVertexInputBindingDescription2EXT *vbd, uint32_t vna, const VkVertexInputAttributeDescription2EXT *vad,
                           const VkBuffer *vb, const VkDeviceSize *vo, VRes **vkept, int from_cb);
@@ -6486,7 +6495,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
             if (!R.vbuf[i].addr || !R.vbuf[i].size) continue;
             BufRef b;
             VRes *vk = NULL;
-            if (vrc && !vrc_cb_touch(R.vbuf[i].addr, R.vbuf[i].size)) vk = vrc_ref(R.vbuf[i].addr, R.vbuf[i].size, &b);
+            if (vrc && !(i == 0 && g_2d_vtx) && !vrc_cb_touch(R.vbuf[i].addr, R.vbuf[i].size)) vk = vrc_ref(R.vbuf[i].addr, R.vbuf[i].size, &b);
             else from_cb |= buf_ref(R.vbuf[i].addr, R.vbuf[i].size, 1, &b);
             voff[i] = b.off; vbufs[i] = b.buf; vkept[i] = vk;
             if (vk) vkept_mask |= 1u << i;
@@ -7433,6 +7442,15 @@ static void game_2d_end(void) {}
 static void game_2d_indirect(void) {}
 static void game_2d_viewport(float *x, float *y, float *w, float *h) { (void)x; (void)y; (void)w; (void)h; }
 #endif
+#ifndef game_2d_drawn
+static void game_2d_drawn(int ok) { (void)ok; }
+#endif
+#ifndef game_2d_pass_end
+static void game_2d_pass_end(void) {}
+#endif
+/* game_2d_begin before, game_2d_end after draw_prepare: *vlo is what the draw's first vertex goes down by (g_2d_vtx) */
+static void draw_2d_begin(const Cmd *m, int indexed, int64_t *vlo) { g_2d_vtx = 0; game_2d_begin(m, indexed); *vlo = g_2d_vtx ? g_2d_vlo : 0; }
+static void draw_2d_end(int ok) { game_2d_end(); g_2d_vtx = 0; game_2d_drawn(ok); }
 static void exec(const Cmd *m, int depth) {
     const uint8_t *blob = BLOB(m);
     const uint64_t *a = m->a;
@@ -7685,17 +7703,19 @@ static void exec(const Cmd *m, int depth) {
         R.frame_clears++; nvn_front_count(2, 1);
         break;
     }
-    case OP_DRAW_ARRAYS:
+    case OP_DRAW_ARRAYS: {
+        int64_t vlo;
         if (twin_fast_copy((unsigned)a[0], (uint32_t)a[1], (uint32_t)a[2], (uint32_t)a[4])) break;
-        { LONG64 t0 = tk(); game_2d_begin(m, 0); int ok = draw_prepare((unsigned)a[0]); game_2d_end(); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } shlog_draw(ok, m, 0); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
-        quad_draw((unsigned)a[0], (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], (uint32_t)a[3]);
-        fsr_mv_commit(0, NULL, 0, VK_INDEX_TYPE_UINT16, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], 0, (uint32_t)a[3], NULL);
+        { LONG64 t0 = tk(); draw_2d_begin(m, 0, &vlo); int ok = draw_prepare((unsigned)a[0]); draw_2d_end(ok); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } shlog_draw(ok, m, 0); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
+        quad_draw((unsigned)a[0], (uint32_t)a[2], (uint32_t)a[4], (uint32_t)(a[1] - (uint64_t)vlo), (uint32_t)a[3]);
+        fsr_mv_commit(0, NULL, 0, VK_INDEX_TYPE_UINT16, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)(a[1] - (uint64_t)vlo), 0, (uint32_t)a[3], NULL);
         rt_commit(0, NULL, 0, VK_INDEX_TYPE_UINT16, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], 0, (uint32_t)a[3], NULL, 0);
         ckpt(2, NULL, NULL, NULL);
         primlog_add(0, a[2] * (a[4] ? a[4] : 1));
         R.frame_draws++; g_cmd_draws++; nvn_front_count(0, 1);
         if (rs_store_low()) { int ok = draw_prepare((unsigned)a[0]); if (ok) { quad_draw((unsigned)a[0], (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], (uint32_t)a[3]); g_cmd_draws++; } rs_store_done(ok); }      /* [witchtime] issue 147 */
         break;
+    }
     case OP_DRAW_ELEMENTS: {
         static int vrc_ib = -1;
         if (vrc_ib < 0) { const char *e = getenv("AG_VK_VRC_IB"); vrc_ib = e ? atoi(e) : 1; }
@@ -7706,15 +7726,17 @@ static void exec(const Cmd *m, int depth) {
         BufRef ib = {0};
         VRes *ikept = NULL;
         uint64_t ib_bytes = (uint64_t)count << t;
-        { LONG64 t0 = tk(); game_2d_begin(m, 1); int ok = draw_prepare_ex((unsigned)a[0], a[3], ib_bytes, (uint64_t)1 << t, vrc_ib && vrc_use(), &ib, &ikept); game_2d_end(); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } shlog_draw(ok, m, 1); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
+        int64_t vlo;
+        { LONG64 t0 = tk(); draw_2d_begin(m, 1, &vlo); int ok = draw_prepare_ex((unsigned)a[0], a[3], ib_bytes, (uint64_t)1 << t, vrc_ib && vrc_use(), &ib, &ikept); draw_2d_end(ok); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } shlog_draw(ok, m, 1); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         if (ikept) ikept->busy = R.serial + 1;
         VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
         if (!dsh_on() || !g_dsh_ib_ok || g_dsh_ib != ib.buf || g_dsh_iboff != ib.off || g_dsh_it != it) {
             vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it);
             g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; g_dsh_sent++;
         } else g_dsh_kept++;
-        quad_draw_indexed((unsigned)a[0], (uint32_t)count, (uint32_t)a[6], (int32_t)a[4], (uint32_t)a[5]);
-        fsr_mv_commit(1, ib.buf, ib.off, it, (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], (uint32_t)a[5], ikept);
+        int32_t base = (int32_t)((int64_t)(int32_t)a[4] - vlo);
+        quad_draw_indexed((unsigned)a[0], (uint32_t)count, (uint32_t)a[6], base, (uint32_t)a[5]);
+        fsr_mv_commit(1, ib.buf, ib.off, it, (uint32_t)count, (uint32_t)a[6], 0, base, (uint32_t)a[5], ikept);
         rt_commit(1, ib.buf, ib.off, it, (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], (uint32_t)a[5], ikept, a[3]);
         ckpt(2, NULL, NULL, NULL);
         primlog_add(1, (uint64_t)count * (a[6] ? a[6] : 1));

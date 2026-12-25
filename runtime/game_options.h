@@ -39,6 +39,28 @@
 #define GAME_SWITCH_ID_(id, key, name, note, help) GAME_SWITCH_##id,
 enum { GAME_SWITCHES(GAME_SWITCH_ID_) GAME_SWITCH_COUNT };
 
+/* The same for the controls: X(ID, "key", "Name", note, help), a key of controllers.ini's [general], off by default, with a row
+ * under Controls; the game asks nnpad_game_switch(GAME_PAD_SWITCH_ID) (nnpad.h). */
+#ifndef GAME_PAD_SWITCHES
+#define GAME_PAD_SWITCHES(X)
+#endif
+#define GAME_PAD_SWITCH_ID_(id, key, name, note, help) GAME_PAD_SWITCH_##id,
+enum { GAME_PAD_SWITCHES(GAME_PAD_SWITCH_ID_) GAME_PAD_SWITCH_COUNT };
+
+/* Calls into the game's own runtime sources, each there only when project.h names it:
+ * GAME_PAD_POLL f        void f(void): every poll of player 1's pad, on the game's thread (nnhid.c).
+ * GAME_TEX_PACK_DIR f    const char *f(void): a texture pack's folder that is tried before cache/bc7, relative to build/run; NULL
+ *                        for none (nvn_gl.c).
+ * GAME_FS_HOOKS 1        nnfs.c calls game_fs_prompt_mod(romfs) for the button prompt mod in use, and for every file
+ *                        game_fs_opened(h, rel, path, save, write), game_fs_read(h, off, buf, n) with what was read, and
+ *                        game_fs_closed(h). */
+
+/* The disk space in GB of the textures `agbuild textures` converts (the game's agbuild/mod.rs finds them): the launcher then
+ * makes them after a build and has their row under Graphics. 0: it does not. */
+#ifndef GAME_TEXTURES_GB
+#define GAME_TEXTURES_GB 0
+#endif
+
 /* 1 = the first start on a Steam Deck writes console_mode = handheld: the game's own picture there is 1280x720 and cheaper. */
 #ifndef GAME_DECK_HANDHELD
 #define GAME_DECK_HANDHELD 0
@@ -140,6 +162,11 @@ enum { GAME_SWITCHES(GAME_SWITCH_ID_) GAME_SWITCH_COUNT };
     X("deband",            "off",  "on",   "on",      "on") \
     X("ambient_occlusion", "off",  "off",  "on",      "on") \
     X("model_lod",         "game", "game", "highest", "highest")
+#endif
+
+/* The Internal resolution row's steps, in the panel and the launcher, times the game's own size. */
+#ifndef GAME_SCALES
+#define GAME_SCALES(X) X("0.4") X("0.5") X("0.6") X("0.75") X("0.8") X("1.0") X("1.2") X("1.6") X("2.0") X("2.4") X("3.0")
 #endif
 
 /* The mouse camera's default (controllers.ini [keyboard] mouse_camera): "on", "stick" or "off". */

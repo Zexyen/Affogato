@@ -10,6 +10,11 @@
 #ifndef PROJECT_LAUNCHER
 #define PROJECT_LAUNCHER PROJECT_SLUG "-launcher"    /* the launcher, which players start */
 #endif
+/* what the files of `agbuild textures` end in (index.<ext>, and the index starts with <EXT>I): a game whose players have packs of an older name keeps it */
+#ifndef PROJECT_PACK_EXT
+#define PROJECT_PACK_EXT "wtx"
+#endif
 /* PROJECT_APPIMAGE_DIR "name": only for a game whose AppImages kept the player's files in ~/.local/share/<name> before it
- * came to Affogato; the AppImage then unpacks there and not beside itself (launcher/linux/AppRun.in). */
+ * came to Affogato; the AppImage then unpacks there and not beside itself (launcher/linux/AppRun.in).
+ * PROJECT_APPIMAGE_NAME "name": the folder beside the AppImage when it is not called PROJECT_NAME. */
 #endif

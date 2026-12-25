@@ -55,7 +55,7 @@ env:
   TRIM: >-
     .github .claude .mcp.json AGENTS.md CLAUDE.md .gitattributes .gitignore .gitmodules docs scripts tests tools
     launcher/src launcher/CMakeLists.txt launcher/macos launcher/win32 launcher/linux launcher/README.md lifter/README.md
-    games/*/launcher/launcher_art.h games/*/launcher/launcher.ico
+    games/*/launcher/launcher_art.h games/*/launcher/launcher_app.h games/*/launcher/launcher.ico
     affogato/.github affogato/.mcp.json affogato/AGENTS.md affogato/CLAUDE.md affogato/README.md affogato/.gitattributes
     affogato/.gitignore affogato/docs affogato/scripts affogato/tests affogato/tools affogato/config affogato/games
     affogato/recomplauncher.json affogato/launcher/src affogato/launcher/CMakeLists.txt affogato/launcher/macos
@@ -247,7 +247,7 @@ jobs:
 
       - name: Package
         run: |
-          name="$APP-$VERSION-linux-${{ matrix.arch }}"
+          name="$FILES-$VERSION-linux-${{ matrix.arch }}"
           mkdir -p "dist/$name/build" "dist/$name/deps" "dist/$name/licenses"
           git archive HEAD | tar -x -C "dist/$name"
           [ "$AG" = . ] || git -C "$AG" archive --prefix="$AG/" HEAD | tar -x -C "dist/$name"
@@ -280,8 +280,8 @@ jobs:
       - name: AppImage
         run: |
           arch="${{ matrix.arch }}"
-          name="$APP-$VERSION-linux-${{ matrix.arch }}"
-          app="$APP-$VERSION-$arch.AppImage"   # no "linux" in it: every AppImage is (the AppImage catalog's rule)
+          name="$FILES-$VERSION-linux-${{ matrix.arch }}"
+          app="$FILES-$VERSION-$arch.AppImage"   # no "linux" in it: every AppImage is (the AppImage catalog's rule)
           curl -sSfL -o "$RUNNER_TEMP/appimagetool" "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_TAG/appimagetool-$arch.AppImage"
           curl -sSfL -o "$RUNNER_TEMP/runtime-$arch" "https://github.com/AppImage/type2-runtime/releases/download/$APPIMAGE_RUNTIME_TAG/runtime-$arch"
           chmod +x "$RUNNER_TEMP/appimagetool"
@@ -299,7 +299,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.APP }}-${{ env.VERSION }}-linux-${{ matrix.arch }}
+          name: ${{ env.FILES }}-${{ env.VERSION }}-linux-${{ matrix.arch }}
           path: |
             dist/*.tar.gz
             dist/*.AppImage
@@ -557,7 +557,7 @@ jobs:
 
       - name: Package
         run: |
-          name="$APP-$VERSION-windows-x86_64"
+          name="$FILES-$VERSION-windows-x86_64"
           p="dist/$name"
           mkdir -p "$p/build" "$p/deps" "$p/licenses"
           git archive HEAD | tar -x -C "$p"
@@ -585,7 +585,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.APP }}-${{ env.VERSION }}-windows-x86_64
+          name: ${{ env.FILES }}-${{ env.VERSION }}-windows-x86_64
           path: |
             dist/*.zip
             dist/*.sha256
@@ -608,13 +608,13 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ env.APP }}-${{ env.VERSION }}-windows-x86_64
+          name: ${{ env.FILES }}-${{ env.VERSION }}-windows-x86_64
           path: dist
 
       - name: Smoke test of the link step
         shell: bash
         run: |
-          name="$APP-$VERSION-windows-x86_64"
+          name="$FILES-$VERSION-windows-x86_64"
           (cd dist && sha256sum -c "$name.zip.sha256" && "$SYSTEMROOT/System32/tar.exe" -xf "$name.zip")
           p="$PWD/dist/$name"
           mkdir -p "$p/$AG/tools/agbuild" && cp -r $AG/tools/agbuild/testdata "$p/$AG/tools/agbuild/"  # the smoke test's stand-in modules, not shipped
@@ -672,7 +672,7 @@ jobs:
       # nothing is stripped: that would break the ad hoc signatures, without which Apple silicon starts no program
       - name: Package
         run: |
-          name="$APP-$VERSION-macos-arm64"
+          name="$FILES-$VERSION-macos-arm64"
           mkdir -p "dist/$name/build" "dist/$name/licenses"
           git archive HEAD | tar -x -C "dist/$name"
           [ "$AG" = . ] || git -C "$AG" archive --prefix="$AG/" HEAD | tar -x -C "dist/$name"
@@ -690,13 +690,13 @@ jobs:
       # clang against Homebrew's libraries, run until the image is mapped
       - name: Smoke test of the link step
         run: |
-          p="$PWD/dist/$APP-$VERSION-macos-arm64"
+          p="$PWD/dist/$FILES-$VERSION-macos-arm64"
           mkdir -p "$p/$AG/tools/agbuild" && cp -r $AG/tools/agbuild/testdata "$p/$AG/tools/agbuild/"  # the stand-in modules, not shipped (the archive is already made)
           "$p/build/agbuild" smoke --repo "$p"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.APP }}-${{ env.VERSION }}-macos-arm64
+          name: ${{ env.FILES }}-${{ env.VERSION }}-macos-arm64
           path: dist/*.tar.gz
 
       - name: Release

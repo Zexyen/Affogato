@@ -1464,17 +1464,19 @@ static void fsr_draw(VStage *fs) {
             if (c == F.scene) F.reader = NULL;     /* the scene goes on after that reader (another target of its size is a copy, not the scene) */
             F.depth = d; F.depth_frame = F.frame; F.scene = c;
             if (!R.cam_seq) {
-                const Range *u = &R.ubo[0][0];
+                const Range *u = &R.ubo[0][GAME_MV_CAM - 3];
                 if (u->addr && u->size >= 64 * 4) {
                     const float *q = (const float *)P(u->addr);
                     int jt = q[22] != 0.0f;      /* a perspective camera (projection row 3 = 0, 0, -1, 0); a jittered one wins over another in the frame */
-                    if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f) {      /* counted for the log */
+                    int persp = q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f &&
+                                q[44] * q[44] + q[45] * q[45] + q[46] * q[46] > 0.25f;      /* the view-projection's last row too: Bayonetta 2's late draws bind a camera without one (Moon River #42) */
+                    if (persp) {                   /* counted for the log */
                         if (F.ncam_frame != F.frame) { F.ncam_frame = F.frame; F.ncam = 0; }
                         int seen = 0;
                         for (int i = 0; i < F.ncam && !seen; i++) seen = !memcmp(F.cams[i], q + 32, sizeof F.cams[i]);
                         if (!seen && F.ncam < 4) { memcpy(F.cams[F.ncam++], q + 32, sizeof F.cams[0]); if (F.ncam > F.ncam_max) F.ncam_max = F.ncam; }
                     }
-                    if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f && (F.cam_frame != F.frame || jt || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jt; }
+                    if (persp && (F.cam_frame != F.frame || jt || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jt; }
                 }
             }
             if (ao && F.ao_frame != F.frame && F.cam_frame == F.frame && c == F.scene && !game_ao_opaque((R.ds & 1) != 0, (unsigned)(R.ds >> 4) & 15, (R.ds >> 1 & 1) != 0, (R.blend_on & 1) && !(R.blend[0][0] == 2 && R.blend[0][1] == 1))) ao_run(c, d, ao);      /* the opaque scene is finished */
@@ -1574,9 +1576,10 @@ static MvPipe g_mvp[4096];                      /* shortcut: never emptied; a se
 static VkPipelineLayout g_mv_pl; static VkDescriptorSetLayout g_mv_dl; static VkShaderModule g_mv_fs[32];
 static MvCam g_mvcam[2];                           /* the pre-pass's camera (c3) of this frame and the last, by the frame's parity */
 static struct { MvDraw *d; int n, cap, open; Tex *depth; VkImageView dview; LONG64 frame; int pipes, bad; double pipe_ms; } g_mvd;      /* pipes, bad, pipe_ms: the pipeline thread's counts, for the log */
+#define MV_PALS (1u << GAME_MV_PAL | 1u << GAME_MV_PAL2)
 static MvFr g_mvf[2];                              /* GAME_MV_PAIR: this frame's blocks and the last one's, by the frame's parity (mv_match.h mv_pair) */
-static const uint8_t *fsr_mv_block(uint64_t addr, uint32_t size, int *fresh) {      /* notes the draw's block; last frame's, or NULL */
-    uint64_t key = ((uint64_t)size << 8 | GAME_MV_PAL) * 0x9e3779b97f4a7c15ull, vfp = 0xcbf29ce484222325ull;
+static const uint8_t *fsr_mv_block(uint64_t addr, uint32_t size, unsigned pal, int *fresh) {      /* notes the draw's block; last frame's, or NULL */
+    uint64_t key = ((uint64_t)size << 8 | pal) * 0x9e3779b97f4a7c15ull, vfp = 0xcbf29ce484222325ull;
     for (int i = 0; i < 16; i++) if ((R.vi_streams >> i & 1) && R.vbuf[i].addr) {
         key = (key ^ R.vbuf[i].addr) * 0x100000001b3ull;
         vfp = fnv(vfp, P(R.vbuf[i].addr), R.vbuf[i].size < 256 ? (size_t)R.vbuf[i].size : 256);
@@ -1594,11 +1597,11 @@ static void fsr_mv_build(MvJob *j) {
     in.stage = 0; in.code = j->data; in.code_len = j->code_len; in.cdata = j->cdata_size ? j->data + j->code_len : NULL; in.cdata_size = j->cdata_size;
     in.int_attrs = j->key[0]; in.sint_attrs = j->key[1]; in.int_tex = j->key[2]; in.sint_tex = j->key[3];
     in.target = 1; in.ssbo_base = 20; in.image_base = 32; in.wmask_binding = 38; in.loopdebug = vk_loopdebug();      /* as vstage_build, with no forced outputs */
-    in.prev_cbufs = 1u << GAME_MV_CAM | 1u << GAME_MV_PAL; in.prev_base = 40;
+    in.prev_cbufs = 1u << GAME_MV_CAM | MV_PALS; in.prev_base = 40;
     in.cb_ubo = D.cb_ubo;                          /* the layout (g_mv_dl) and the writes take CB_DT: the text declares the same kind of block */
     if (!mx_translate(&in, &out)) { g_mvd.bad++; InterlockedExchange(&mp->state, -1); return; }
     uint64_t vh = 0;
-    VkShaderModule vm = (out.prev_cbufs >> GAME_MV_PAL & 1) && !out.nsmp && !out.ssbos && !out.images && out.prev_loc < 32 ? module_from_glsl(0, out.glsl, "motion vectors, a vertex stage", &vh) : NULL;
+    VkShaderModule vm = (out.prev_cbufs & MV_PALS) && !out.nsmp && !out.ssbos && !out.images && out.prev_loc < 32 ? module_from_glsl(0, out.glsl, "motion vectors, a vertex stage", &vh) : NULL;
     free(out.glsl);
     if (!vm) { g_mvd.bad++; InterlockedExchange(&mp->state, -1); return; }
     if (!g_mv_fs[out.prev_loc]) {
@@ -1677,11 +1680,11 @@ static MvPipe *fsr_mv_pipe(VStage *vs, VkFormat dfmt) {
     if (!mp) return NULL;                          /* (a full table: the camera's vector) */
     mp->id = vs->id; mp->dfmt = dfmt; mp->state = -1;
     if (vs->nsmp || vs->ssbos || vs->images || !ssrc_of(&src, R.prog[0], 0)) return NULL;
-    if (!g_mv_pl) {                                /* one layout: the vertex stage's constant buffers 1 .. 17, last frame's c3 and c14 */
-        VkDescriptorSetLayoutBinding lb[19];
-        for (uint32_t n = 0; n < 19; n++) { VkDescriptorSetLayoutBinding b = {n < 17 ? n + 1 : n == 17 ? 40u + GAME_MV_CAM : 40u + GAME_MV_PAL, n < 17 ? CB_DT : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL}; lb[n] = b; }
+    if (!g_mv_pl) {                                /* one layout: the vertex stage's constant buffers 1 .. 17, last frame's camera and matrices */
+        VkDescriptorSetLayoutBinding lb[20];
+        for (uint32_t n = 0; n < 20; n++) { VkDescriptorSetLayoutBinding b = {n < 17 ? n + 1 : n == 17 ? 40u + GAME_MV_CAM : n == 18 ? 40u + GAME_MV_PAL : 40u + GAME_MV_PAL2, n < 17 ? CB_DT : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL}; lb[n] = b; }
         VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = 19; li.pBindings = lb;
+        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = GAME_MV_PAL2 == GAME_MV_PAL ? 19 : 20; li.pBindings = lb;
         VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, &g_mv_dl));
         VkPushConstantRange pr[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 16}, {VK_SHADER_STAGE_FRAGMENT_BIT, 16, 24}};
         VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -1701,16 +1704,17 @@ static MvPipe *fsr_mv_pipe(VStage *vs, VkFormat dfmt) {
 /* nvn_vk_draw.c draw_prepare, with the draw's buffers (the ring may still wrap): the pre-pass's block is noted, and when it
  * changed since the last frame the draw's last-frame blocks go into the ring */
 static int fsr_mv_prepare(VStage *vs, int tess, MvPrep *o) {
-    const Range *u = &R.ubo[0][GAME_MV_PAL - 3], *u3 = &R.ubo[0][GAME_MV_CAM - 3];
+    unsigned pal = vs->cbufs >> GAME_MV_PAL & 1 ? GAME_MV_PAL : GAME_MV_PAL2;
+    const Range *u = &R.ubo[0][pal - 3], *u3 = &R.ubo[0][GAME_MV_CAM - 3];
     g_mvd.open = 0;
     /* the pre-pass; with GAME_MV_PAIR also the draws of the scene's colour pass that write depth of their own (a draw that only
      * shades the pre-pass's pixels tests for equal depth and is left out) */
     if (R.ncol && (!GAME_MV_PAIR || R.col[0].tex != F.scene || F.depth_frame != F.frame || !(R.ds >> 1 & 1) || ((R.ds >> 4) & 15) == 3)) return 0;
-    if (!(vs->cbufs >> GAME_MV_PAL & 1) || !u->addr || !u->size || u->size > MV_MAX_BLOCK || !fsr_need_mv()) return 0;
+    if (!(vs->cbufs & MV_PALS) || (GAME_MV_PAL2 != GAME_MV_PAL && (vs->cbufs & MV_PALS) == MV_PALS) || !u->addr || !u->size || u->size > MV_MAX_BLOCK || !fsr_need_mv()) return 0;
     if (GAME_MV_PAIR ? !R.depth.tex || R.depth.tex != F.depth || F.depth_frame < F.frame - 1 : !fsr_scene_depth()) return 0;
     int fresh, why = 2;
     const uint8_t *last;
-    if (GAME_MV_PAIR) last = fsr_mv_block(u->addr, (uint32_t)u->size, &fresh);
+    if (GAME_MV_PAIR) last = fsr_mv_block(u->addr, (uint32_t)u->size, pal, &fresh);
     else { fresh = mv_note(&g_mv, u->addr, (uint32_t)u->size, P(u->addr)); last = fsr_mv_last(u->addr, (uint32_t)u->size, &why); }
     if (g_mvlog.on < 0) g_mvlog.on = getenv("AG_FSR_MVLOG") != NULL;
     if (g_mvlog.on) { g_mvlog.draws++; if (fresh) { g_mvlog.blocks++; if (last) { g_mvlog.paired++; g_mvlog.moved += memcmp(last, P(u->addr), u->size) != 0; } else if (why == 1) g_mvlog.unnamed++; else g_mvlog.gone++; } }
@@ -1723,7 +1727,7 @@ static int fsr_mv_prepare(VStage *vs, int tess, MvPrep *o) {
         if (!all && !memcmp(last, P(u->addr), u->size)) return 0; }      /* it did not move: the camera's vector is exact */
     MvPipe *mp = fsr_mv_pipe(vs, ((VTex *)R.depth.tex->vk)->fmt);
     if (!mp) return 0;
-    o->pipe = mp->p; o->prev = mp->prev; o->rgen = g_draw_gen;
+    o->pipe = mp->p; o->prev = mp->prev; o->pal = pal; o->rgen = g_draw_gen;
     o->p14 = ring_raw(last, u->size); o->n14 = (uint32_t)u->size;
     if (pcam->ring_frame != F.frame || pcam->ring_gen != R.ring_gen) { pcam->ring_off = ring_raw(pcam->b, pcam->n); pcam->ring_gen = R.ring_gen; pcam->ring_frame = F.frame; }
     o->p3 = pcam->ring_off; o->n3 = pcam->n;
@@ -1746,7 +1750,8 @@ static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint3
         if (D.cb_ubo && e->b[e->nb].range > 65536) e->b[e->nb].range = 65536;      /* as draw_prepare: the block is uvec4 c[4096] */
         e->nb++;
     }
-    e->b[e->nb].binding = 40 + GAME_MV_PAL; e->b[e->nb].buf = R.ring_gpu; e->b[e->nb].off = q->p14; e->b[e->nb].range = q->n14; e->nb++;
+    if (!(q->prev >> q->pal & 1)) return;          /* the stage's position does not read the block that moved */
+    e->b[e->nb].binding = 40 + q->pal; e->b[e->nb].buf = R.ring_gpu; e->b[e->nb].off = q->p14; e->b[e->nb].range = q->n14; e->nb++;
     if (q->prev >> GAME_MV_CAM & 1) { e->b[e->nb].binding = 40 + GAME_MV_CAM; e->b[e->nb].buf = R.ring_gpu; e->b[e->nb].off = q->p3; e->b[e->nb].range = q->n3; e->nb++; }
     e->vnb = vnb; e->vna = vna;
     memcpy(e->vbd, vbd, vnb * sizeof *vbd); memcpy(e->vad, vad, vna * sizeof *vad); memcpy(e->vb, vb, vnb * sizeof *vb); memcpy(e->vo, vo, vnb * sizeof *vo);

@@ -9,6 +9,7 @@
 # The names come from the game's project.h. games/<slug>/launcher may hold the game's own look, each part optional:
 #     ui/launcher.rml (and what it uses)    the screens, in place of the shared ui/
 #     launcher_art.h                        pictures they draw by name (src/ui_render.cpp, game_picture)
+#     launcher_app.h                        what they do beyond the shared screens (src/app.cpp, GameApp)
 #     launcher.ico                          the Windows programs' icon
 #
 # Needs the system's SDL3 (3.2 or newer) and FreeType. RmlUi is fetched at the pinned tag below, or taken from
@@ -68,6 +69,11 @@ set(AG_APPIMAGE_DIR "")    # linux/AppRun.in
 file(STRINGS "${AG_GAME}/runtime/project.h" AG_LINE REGEX "^#define PROJECT_APPIMAGE_DIR \"")
 if(AG_LINE MATCHES "\"([^\"]+)\"")
 	set(AG_APPIMAGE_DIR "${CMAKE_MATCH_1}")
+endif()
+set(AG_APPIMAGE_NAME "${AG_NAME}")
+file(STRINGS "${AG_GAME}/runtime/project.h" AG_LINE REGEX "^#define PROJECT_APPIMAGE_NAME \"")
+if(AG_LINE MATCHES "\"([^\"]+)\"")
+	set(AG_APPIMAGE_NAME "${CMAKE_MATCH_1}")
 endif()
 # the screens and the icon: the game's own, else the shared ones
 set(AG_UI "${CMAKE_CURRENT_SOURCE_DIR}/ui")

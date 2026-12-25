@@ -14,19 +14,19 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[inline]
-fn r_u16_le(b: &[u8], o: usize) -> u16 {
+pub(crate) fn r_u16_le(b: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([b[o], b[o + 1]])
 }
 #[inline]
-fn r_u32_le(b: &[u8], o: usize) -> u32 {
+pub(crate) fn r_u32_le(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
 #[inline]
-fn r_u64_le(b: &[u8], o: usize) -> u64 {
+pub(crate) fn r_u64_le(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
 }
 /// runtime/tex_pack.c tex_pack_hash
-fn tex_pack_hash(p: &[u8]) -> u64 {
+pub(crate) fn tex_pack_hash(p: &[u8]) -> u64 {
     let mut h = 0x9E37_79B9_7F4A_7C15u64 ^ (p.len() as u64);
     for chunk in p.chunks_exact(8) {
         let w = u64::from_le_bytes(chunk.try_into().unwrap());
@@ -43,38 +43,40 @@ fn astc_fmt(bntx_fmt: u32) -> Option<u32> {
 }
 
 #[derive(Clone)]
-struct PackedTex {
-    hash: u64,
-    data_size: u64,
-    format: u32,
-    width: u32,
-    height: u32,
-    levels: u16,
-    layers: u16,
-    out_fmt: u16,
-    raw_len: u32,
-    stored: Vec<u8>,
+pub(crate) struct PackedTex {
+    pub(crate) hash: u64,
+    pub(crate) data_size: u64,
+    pub(crate) format: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) levels: u16,
+    pub(crate) layers: u16,
+    pub(crate) out_fmt: u16,
+    pub(crate) raw_len: u32,
+    pub(crate) stored: Vec<u8>,
 }
 
+/// The pack files' name ending (project.h PROJECT_PACK_EXT, "wtx" without it).
+const EXT: &str = env!("PROJECT_PACK_EXT");
 
 /// Writes a texture pack (index.wtx, <prefix>N.wtx shards, `complete`) in the format of runtime/tex_pack.c / tex_pack.h.
-struct PackWriter {
+pub(crate) struct PackWriter {
     out_dir: PathBuf,
     prefix: &'static str,
     seen: HashSet<(u64, u64, u32, u32, u32, u16, u16)>,
     shard_names: Vec<String>,
     shard_file: Option<File>,
     shard_off: u64,
-    entries: Vec<(u64, u64, u64, u32, u32, u32, u32, u32, u16, u16, u16, u16)>,
-    total_raw: u64,
-    total_stored: u64,
+    pub(crate) entries: Vec<(u64, u64, u64, u32, u32, u32, u32, u32, u16, u16, u16, u16)>,
+    pub(crate) total_raw: u64,
+    pub(crate) total_stored: u64,
 }
 
 impl PackWriter {
     const SHARD_LIMIT: u64 = 512 * 1024 * 1024;
 
     /// Removes the `complete` marker: the pack counts only once finish() has written it again.
-    fn new(out_dir: &Path, prefix: &'static str) -> Result<Self, String> {
+    pub(crate) fn new(out_dir: &Path, prefix: &'static str) -> Result<Self, String> {
         fs::create_dir_all(out_dir).map_err(|e| format!("{}: {}", out_dir.display(), e))?;
         let _ = fs::remove_file(out_dir.join("complete"));
         Ok(PackWriter {
@@ -94,17 +96,17 @@ impl PackWriter {
         (t.hash, t.data_size, t.format, t.width, t.height, t.levels, t.layers)
     }
 
-    fn has(&self, t: &PackedTex) -> bool {
+    pub(crate) fn has(&self, t: &PackedTex) -> bool {
         self.seen.contains(&Self::key(t))
     }
 
     /// false: the pack already holds a texture with this key.
-    fn add(&mut self, t: PackedTex) -> Result<bool, String> {
+    pub(crate) fn add(&mut self, t: PackedTex) -> Result<bool, String> {
         if !self.seen.insert(Self::key(&t)) {
             return Ok(false);
         }
         if self.shard_file.is_none() || (self.shard_off > 0 && self.shard_off + t.stored.len() as u64 > Self::SHARD_LIMIT) {
-            let name = format!("{}{}.wtx", self.prefix, self.shard_names.len());
+            let name = format!("{}{}.{}", self.prefix, self.shard_names.len(), EXT);
             self.shard_file = Some(File::create(self.out_dir.join(&name)).map_err(|e| format!("{}: {}", name, e))?);
             self.shard_names.push(name);
             self.shard_off = 0;
@@ -131,13 +133,12 @@ impl PackWriter {
     }
 
     /// Writes the sorted index and the marker: (textures, raw bytes, stored bytes, shards).
-    fn finish(mut self) -> Result<(usize, u64, u64, usize), String> {
+    pub(crate) fn finish(mut self) -> Result<(usize, u64, u64, usize), String> {
         self.shard_file = None;
         let (mut entries, shard_names, out_dir) = (std::mem::take(&mut self.entries), &self.shard_names, &self.out_dir);
-        // Write sorted index.wtx (format documented in runtime/tex_pack.c / tex_pack.h)
         entries.sort_by_key(|e| e.0);
-        let mut idx = File::create(out_dir.join("index.wtx")).map_err(|e| format!("index.wtx: {}", e))?;
-        idx.write_all(b"WTXI").map_err(|e| e.to_string())?;
+        let mut idx = File::create(out_dir.join(format!("index.{}", EXT))).map_err(|e| format!("index.{}: {}", EXT, e))?;
+        idx.write_all(format!("{}I", EXT.to_uppercase()).as_bytes()).map_err(|e| e.to_string())?;
         idx.write_all(&1u32.to_le_bytes()).map_err(|e| e.to_string())?;
         idx.write_all(&(shard_names.len() as u32).to_le_bytes()).map_err(|e| e.to_string())?;
         idx.write_all(&(entries.len() as u32).to_le_bytes()).map_err(|e| e.to_string())?;
@@ -295,7 +296,7 @@ pub fn main(args: &[String], repo: &Path) -> Result<(), String> {
     // shortcut: a stopped run starts over, keep the finished shards and skip their keys if the conversion gets slow enough to matter
     let mut pack = PackWriter::new(&out_dir, "bc7_")?;
     for name in fs::read_dir(&out_dir).map_err(|e| format!("{}: {}", out_dir.display(), e))?.flatten().map(|e| e.path()) {
-        if name.extension().and_then(|s| s.to_str()) == Some("wtx") {
+        if name.extension().and_then(|s| s.to_str()) == Some(EXT) {
             fs::remove_file(&name).map_err(|e| format!("{}: {}", name.display(), e))?;
         }
     }

@@ -3,9 +3,11 @@
 // soft backgrounds and the clock rings are textures.
 #pragma once
 #include "RmlUi_Renderer_SDL_GPU.h"
+#include <string>
 
 class UiRender : public RenderInterface_SDL_GPU {
 public:
 	using RenderInterface_SDL_GPU::RenderInterface_SDL_GPU;
+	static inline std::string ui;      // the folder of launcher.rml: a game's launcher_art.h may read files there
 	Rml::TextureHandle LoadTexture(Rml::Vector2i& texture_dimensions, const Rml::String& source) override;
 };

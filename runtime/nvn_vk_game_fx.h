@@ -97,6 +97,10 @@ static int game_shadow_map(int format, int target, int w, int h, int layers) {
 #ifndef GAME_RT16_SCENE
 #define GAME_RT16_SCENE 0
 #endif
+/* and color_depth = 16 also for targets of this size, which no screen class has (Moon River's bloom, 320x176) */
+#ifndef GAME_RT16_ALSO
+#define GAME_RT16_ALSO(w, h) 0
+#endif
 #ifndef GAME_RS_SMALL_SOURCES
 #define GAME_RS_SMALL_SOURCES 0
 #endif
@@ -116,7 +120,8 @@ static int game_shadow_map(int format, int target, int w, int h, int layers) {
 #define GAME_SCENE_READER 0
 #endif
 /* 1: the 3D scene is drawn in RGBA8 (LDR), not in R11G11B10F or RGBA16F: that format counts as the scene's too, FSR 3.1 is
- * compiled without HDR, and the scene's alpha is put back after the upscaler (Moon River #43). */
+ * compiled without HDR, and the scene's alpha is put back after the upscaler (Moon River #43). Of the window's size, RGBA8 and R32F
+ * targets that are not the window's own then follow the scene's scale at an upscaler's quality mode. */
 #ifndef GAME_SCENE_LDR
 #define GAME_SCENE_LDR 0
 #endif
@@ -175,6 +180,10 @@ static int game_ao_opaque(int depth_test, unsigned func, int depth_write, int bl
 #endif
 #ifndef GAME_MV_PAL
 #define GAME_MV_PAL 14
+#endif
+/* a second buffer for the matrices, when some stages read another one (Bayonetta 2: 5 or 8); a stage that reads both is left out */
+#ifndef GAME_MV_PAL2
+#define GAME_MV_PAL2 GAME_MV_PAL
 #endif
 #ifndef GAME_MV_PAIR
 #define GAME_MV_PAIR 0

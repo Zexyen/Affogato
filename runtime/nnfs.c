@@ -136,6 +136,12 @@ static void remove_tree(const char *dir) {
 #define FS_DIR_ROOTS (ROM_MOD_MAX + 2)
 static char g_rom_mod[ROM_MOD_MAX][MAX_PATH];            /* <mod>\romfs folders, the one that wins first */
 static int g_rom_mods;
+#ifdef GAME_FS_HOOKS                                     /* the game's own file code (game_options.h) */
+void game_fs_prompt_mod(const char *romfs);
+void game_fs_opened(uint64_t h, const char *rel, const char *path, int save, int write);
+void game_fs_read(uint64_t h, uint64_t off, uint8_t *buf, uint64_t n);
+void game_fs_closed(uint64_t h);
+#endif
 static int mod_cmp(const void *a, const void *b) { return _stricmp(*(char *const *)a, *(char *const *)b); }
 static int mod_family(const char *name) {                /* 2 playstation, 3 xbox, 0 neither: by the words of the name */
     char w[64]; int n = 0, fam = 0;
@@ -404,6 +410,9 @@ static void rom_mods_init(void) {
         if (nroots < 64) snprintf(roots[nroots++], MAX_PATH, "%s", romfs);
     }
     if (prompt[0]) snprintf(g_rom_mod[g_rom_mods++], MAX_PATH, "%s", prompt);
+#ifdef GAME_FS_HOOKS
+    if (prompt[0]) game_fs_prompt_mod(prompt);
+#endif
     for (int i = nroots - 1; i >= 0 && g_rom_mods < ROM_MOD_MAX; i--) snprintf(g_rom_mod[g_rom_mods++], MAX_PATH, "%s", roots[i]);
     if (nroots + (prompt[0] != 0) > ROM_MOD_MAX) printf("romfs mods: more than %d mods with a romfs\\, the first ones by name are left out\n", ROM_MOD_MAX);
     for (int i = 0; i < g_rom_mods; i++) {
@@ -858,10 +867,20 @@ static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const
         if (on) printf("fslog: open \"%s\" mode %d -> %s\n", STR(1), (int)A2, r ? "NOT FOUND" : "ok"); }
     if (r) { wr64(A0, 0); RET(r); return; }
     open_remember(h, (int)(A2 & 7), m);
+#ifdef GAME_FS_HOOKS
+    game_fs_opened((uint64_t)h, rel, path, m->kind == MK_SAVE, write);
+#endif
     wr64(A0, (uint64_t)h);
     RET(0);
 }
-static void fs_CloseFile(Ctx *c) { if (A0) { open_mode((HANDLE)A0, 1); CloseHandle((HANDLE)A0); } }
+static void fs_CloseFile(Ctx *c) {
+    if (!A0) return;
+    open_mode((HANDLE)A0, 1);
+#ifdef GAME_FS_HOOKS
+    game_fs_closed(A0);
+#endif
+    CloseHandle((HANDLE)A0);
+}
 extern int g_hitch_ms; void hitch_note(const char *s);      /* hitch.c: AG_HITCH */
 static uint64_t read_at(HANDLE h, int64_t offset, void *buf, uint64_t size) {
     uint64_t total = 0;
@@ -875,6 +894,9 @@ static uint64_t read_at(HANDLE h, int64_t offset, void *buf, uint64_t size) {
         if (!ReadFile(h, (char *)buf + total, chunk, &got, &ov) || got == 0) break;
         total += got;
     }
+#ifdef GAME_FS_HOOKS
+    game_fs_read((uint64_t)h, (uint64_t)offset, buf, total);
+#endif
     /* [Recomps#1] the heap is write-watched (r2_imports.c): one CPU write per page of what was read, so the renderer's
      * texture-change check (nvn_gl.c ww_newest) sees the pages whatever the kernel's copy into them counts as */
     for (uint64_t off = 0; off < total; off += 4096 - (((uintptr_t)buf + off) & 4095)) { volatile uint8_t *q = (volatile uint8_t *)buf + off; *q = *q; }
@@ -1142,7 +1164,7 @@ static void acc_GetUserExistence(Ctx *c) { *(uint8_t *)(uintptr_t)A0 = rd64(A1) 
  * pops it at its start (or asks the user selector, or opens the user by its id): always the one local user */
 static void acc_open_handle(uint64_t h) { wr64(h, 1); wr64(h + 8, 0); wr64(h + 16, 0); InterlockedExchange(&g_acc_user_open, 1); }
 static void acc_PopOpenUsers(Ctx *c) { int program_switched_in(void); int n = (int)A2 > 0 && program_switched_in(); wr32(A0, (uint32_t)n); if (n) acc_open_handle(A1); RET(0); }
-static void acc_OpenUser(Ctx *c) { acc_open_handle(A0); RET(0); }
+static void acc_OpenUser(Ctx *c) { acc_open_handle(A0); RET(0); }         /* (and OpenPreselectedUser) */
 static void acc_ShowUserSelector(Ctx *c) { wr64(A0, 1); wr64(A0 + 8, 0); RET(0); }
 static void acc_CloseUser(Ctx *c) { (void)c; }          /* the user stays open for the save-data checks (one user, one session) */
 /* The nickname of the console user: AG_NICKNAME overrides; otherwise the Steam persona name when Steamworks
@@ -1206,6 +1228,7 @@ static const ImportDef fs_imports[] = {
     {FS("12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc"), fs_GetEntryType}, {FS("13OpenDirectoryEPNS0_15DirectoryHandleEPKci"), fs_OpenDirectory},
     {AC("10InitializeEv"), fs_ok},
     {AC("22TryOpenPreselectedUserEPNS0_10UserHandleE"), acc_TryOpenPreselectedUser},
+    {AC("19OpenPreselectedUserEPNS0_10UserHandleE"), acc_OpenUser},
     {AC("9CloseUserERKNS0_10UserHandleE"), acc_CloseUser},                                                                               /* [Recomps#1] */
     {AC("13PushOpenUsersEv"), keep}, {AC("12PopOpenUsersEPiPNS0_10UserHandleEi"), acc_PopOpenUsers},                                  /* [witchtime] */
     {AC("8OpenUserEPNS0_10UserHandleERKNS0_3UidE"), acc_OpenUser},

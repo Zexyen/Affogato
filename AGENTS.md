@@ -50,7 +50,7 @@ Affogato ships a clean generic dark-slate Launcher (`launcher/`) and matching in
 - **Mark as Temporary in the game's project**:
   - Label both the Launcher and the PC Settings module as **Temporary (UI redesign required)** in the game's `README.md` and tracking/status docs until themed for the target game.
 - **Redesign to match the target game**:
-  - The game's own launcher goes in `games/<slug>/launcher/`: `ui/` (start from a copy of `launcher/ui/`; the icon is `ui/img/icon.png`), `launcher.ico`, pictures drawn in code in `launcher_art.h`, and further fonts named by `LAUNCHER_FONTS` in `project.h`. The in-game panel's look goes in `games/<slug>/runtime/game_panel.h` (the comment above its include in `runtime/pcmenu.c` lists what it can define).
+  - The game's own launcher goes in `games/<slug>/launcher/`: `ui/` (start from a copy of `launcher/ui/`; the icon is `ui/img/icon.png`), `launcher.ico`, pictures drawn in code in `launcher_art.h`, what the screens do beyond the shared ones in `launcher_app.h`, and further fonts named by `LAUNCHER_FONTS` in `project.h`. The in-game panel's look goes in `games/<slug>/runtime/game_panel.h` (the comment above its include in `runtime/pcmenu.c` lists what it can define).
   - Customize both so the color palette, layout, animations, sound cues, build-time/disk-space estimates, and iconography feel native to the target game.
   - Keep the Launcher Settings screen (`launcher/src/app.cpp`) and in-game PC Settings panel (`runtime/pcmenu.c`) synchronized, and the `settings` of `recomplauncher.json` with them, so all three expose the project's full feature set (UW, arbitrary FPS, HDR, and controls/remapping).
 
