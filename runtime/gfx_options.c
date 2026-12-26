@@ -23,7 +23,8 @@ int gfx_latency(void) { gfx_options(); return g_gfx_latency; }
 
 static int ini_find(const char *b, size_t len, const char *key, size_t *vs, size_t *ve);
 static const char *const k_default_ini =
-"; graphics.ini: display and rendering options of the native build (read once at start by gfx_options.c).\r\n"
+"; graphics.ini: display and rendering options of the native build (gfx_options.c). A change saved while the game runs is\r\n"
+"; taken over within a second or two, where the key does not need the next start.\r\n"
 "; Delete the file to get it written again with these defaults. A line starting with ';' is a comment.\r\n"
 "; A new version updates these comments and adds its new keys when the game starts. Your values stay; the file as it was\r\n"
 "; goes to graphics.ini.bak, which is where your own comments are then.\r\n"
@@ -430,6 +431,15 @@ static int on_steam_deck(void) {
 }
 /* [affogato] -1 not asked yet; 1: started in RecompLauncher's Big Picture mode, until a Display mode is picked in the panel */
 static int g_bigpicture = -1;
+/* the keys the game library reads through a variable the reader sets; g_env_own: bit i = it was not the player's own */
+static const char *const k_env_keys[4][2] = {{"model_lod", "AG_MODEL_LOD"}, {"effects", "AG_EFFECTS"}, {"cutscene_fps", "AG_CUTSCENE_FPS"}, {"hud_area", "RECOMPS_HUD_CENTRE"}};
+static unsigned g_env_own;
+static ULONGLONG g_ini_time;                       /* the file's write time as last read or written here (gfx_ini_poll) */
+static ULONGLONG ini_time(const char *path) {
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a)) return 0;
+    return ((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
+}
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     (void)once; (void)ctx;
     GfxOptions *o = arg ? (GfxOptions *)arg : &g_opt;      /* [witchtime] arg: gfx_option_set reads the file again into a copy */
@@ -449,8 +459,12 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
 #endif
     opt_path(o->path);
     if (!arg && !getenv("AG_GRAPHICS_CONFIG") && !getenv("AG_CONFIG")) gfx_ini_refresh(o->path);      /* [witchtime] a test's file stays as it is */
+    if (!arg) {
+        for (int i = 0; i < 4; i++) if (!getenv(k_env_keys[i][1])) g_env_own |= 1u << i;
+        g_ini_time = ini_time(o->path);            /* before the read: a save during it is seen as one */
+    }
     FILE *f = fopen(o->path, "rb");
-    if (!f) {
+    if (!f && !arg) {
         char b[MAX_PATH];
         snprintf(b, sizeof b, "%s", o->path);
         for (char *p = b + 3; *p; p++) if (*p == '\\' || *p == '/') { *p = 0; CreateDirectoryA(b, NULL); *p = '\\'; }
@@ -459,7 +473,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
             const char *d = GAME_DECK_HANDHELD && on_steam_deck() ? strstr(k_default_ini, dk) : NULL;
             if (d) { fwrite(k_default_ini, 1, (size_t)(d - k_default_ini), f); fputs("\nconsole_mode = handheld", f); printf("graphics options: a Steam Deck: console_mode starts as handheld\n"); }
             d = d ? d + strlen(dk) : k_default_ini;
-            fwrite(d, 1, strlen(d), f); fclose(f); written = 1;
+            fwrite(d, 1, strlen(d), f); fclose(f); written = 1; g_ini_time = ini_time(o->path);
         }
         f = fopen(o->path, "rb");
     }
@@ -785,10 +799,29 @@ int gfx_ini_refresh(const char *path) {
     free(b);
     return ok;
 }
+static void opt_env(const char *key, const char *val) {
+    if (!_stricmp(key, "model_lod")) _putenv_s("AG_MODEL_LOD", val);
+    if (!_stricmp(key, "effects")) _putenv_s("AG_EFFECTS", val);
+    if (!_stricmp(key, "cutscene_fps")) _putenv_s("AG_CUTSCENE_FPS", val);      /* the reader takes the variable it set itself at start */
+    if (!_stricmp(key, "hud_area")) _putenv_s("RECOMPS_HUD_CENTRE", !strcmp(val, "16:9") ? "1" : "0");
+}
+static void opt_take(void) {                       /* the file again, into a copy; its live keys taken over */
+    GfxOptions t;
+    opt_load(NULL, &t, NULL);
+    /* the keys that apply while the game runs (each is acted on by pcmenu.c); a key added later that applies live: one line here */
+    g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
+    g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.cutscene_fps = t.cutscene_fps;
+    g_opt.overlay = t.overlay; g_opt.volume = t.volume; g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.shadow_scale = t.shadow_scale; g_opt.hud_centre = t.hud_centre; g_opt.hud_upscale = t.hud_upscale;
+    g_opt.ambient_occlusion = t.ambient_occlusion; g_opt.ao_strength = t.ao_strength; g_opt.ao_radius = t.ao_radius;
+    g_opt.model_lod_high = t.model_lod_high; g_opt.effects_reduced = t.effects_reduced; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
+    g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb;      /* [witchtime] nvn_vk_draw.c reads them at every present */
+    g_opt.multiplayer = t.multiplayer; g_opt.steam_lobby_privacy = t.steam_lobby_privacy; g_opt.switches_off = t.switches_off;
+}
 int gfx_option_set(const char *key, const char *val) {
     const char *path = gfx_options()->path;
     if (!_stricmp(key, "window")) g_bigpicture = 0;      /* the player's pick counts from now on, Windowed too */
     size_t len, vs, ve, vl = strlen(val), done = 0;
+    int current = ini_time(path) == g_ini_time;      /* else another program's save is still to be taken over (gfx_ini_poll) */
     char *b = ini_read_all(path, &len), tmp[MAX_PATH + 8];
     int crlf = !b || strstr(b, "\r\n") != NULL;
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -805,21 +838,31 @@ int gfx_option_set(const char *key, const char *val) {
     if (!done) fprintf(f, "%s%s = %s%s", len && b[len - 1] != '\n' ? (crlf ? "\r\n" : "\n") : "", key, val, crlf ? "\r\n" : "\n");
     free(b);
     if (fclose(f) || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { DeleteFileA(tmp); printf("graphics options: %s = %s NOT written to %s\n", key, val, path); return 0; }
-    if (!_stricmp(key, "model_lod")) _putenv_s("AG_MODEL_LOD", val);
-    if (!_stricmp(key, "effects")) _putenv_s("AG_EFFECTS", val);
-    if (!_stricmp(key, "cutscene_fps")) _putenv_s("AG_CUTSCENE_FPS", val);      /* the reader takes the variable it set itself at start */
-    if (!_stricmp(key, "hud_area")) _putenv_s("RECOMPS_HUD_CENTRE", !strcmp(val, "16:9") ? "1" : "0");
-    GfxOptions t;
-    opt_load(NULL, &t, NULL);
-    /* the keys that apply while the game runs (each is acted on by pcmenu.c); a key added later that applies live: one line here */
-    g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
-    g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.cutscene_fps = t.cutscene_fps;
-    g_opt.overlay = t.overlay; g_opt.volume = t.volume; g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.shadow_scale = t.shadow_scale; g_opt.hud_centre = t.hud_centre; g_opt.hud_upscale = t.hud_upscale;
-    g_opt.ambient_occlusion = t.ambient_occlusion; g_opt.ao_strength = t.ao_strength; g_opt.ao_radius = t.ao_radius;
-    g_opt.model_lod_high = t.model_lod_high; g_opt.effects_reduced = t.effects_reduced; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
-    g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb;      /* [witchtime] nvn_vk_draw.c reads them at every present */
-    g_opt.multiplayer = t.multiplayer; g_opt.steam_lobby_privacy = t.steam_lobby_privacy; g_opt.switches_off = t.switches_off;
+    if (current) g_ini_time = ini_time(path);
+    opt_env(key, val);
+    opt_take();
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);
+    return 1;
+}
+/* 1 = another program saved graphics.ini and its live keys are taken over (the rows' side effects: pcmenu.c ini_poll). A new
+ * write time counts once two calls in a row see it: an editor may still be writing. A file gone or empty changes nothing. */
+int gfx_ini_poll(void) {
+    static ULONGLONG seen;
+    const char *path = gfx_options()->path;
+    ULONGLONG t = ini_time(path);
+    size_t len, vs, ve;
+    char *b, val[64];
+    if (!t || t == g_ini_time) return 0;
+    if (t != seen) { seen = t; return 0; }
+    if (!(b = ini_read_all(path, &len)) || !len) { free(b); return 0; }
+    g_ini_time = t;
+    printf("graphics options: %s changed, read again\n", path);
+    for (int i = 0; i < 4; i++) if (g_env_own >> i & 1 && ini_find(b, len, k_env_keys[i][0], &vs, &ve)) {
+        snprintf(val, sizeof val, "%.*s", (int)(ve - vs), b + vs);
+        opt_env(k_env_keys[i][0], val);
+    }
+    free(b);
+    opt_take();
     return 1;
 }
