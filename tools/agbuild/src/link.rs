@@ -383,7 +383,10 @@ pub fn build_runtime(
     if t.macos() {
         flags.extend(["-I".to_string(), s(&rt.join("macos"))]); // what glibc and Mesa have and macOS lacks (malloc.h, GL/gl.h)
     }
-    flags.extend(strs(&["-O1", "-g", "-Wno-everything", "-fno-strict-aliasing"]));
+    flags.extend(strs(&["-O2", "-g", "-Wno-everything", "-fno-strict-aliasing"]));
+    if !t.windows() && !t.macos() {
+        flags.push("-fno-semantic-interposition".into());
+    }
     flags.extend(t.cpu());
     flags.extend(t.lib_dirs());
     if t.windows() {
@@ -488,7 +491,7 @@ pub fn build_runtime(
         return Err("the stand-in game.so did not link".into());
     }
     let host = out.join("libaffogato.so");
-    let mut a = strs(&["-shared", "-fuse-ld=lld", "-g", "-Xlinker", "--no-dependent-libraries"]);
+    let mut a = strs(&["-shared", "-fuse-ld=lld", "-g", "-Xlinker", "--no-dependent-libraries", "-Xlinker", "-Bsymbolic-functions"]);
     a.extend(jobs.iter().map(|j| s(&j.1)));
     a.extend(["-Xlinker".into(), "--no-as-needed".into(), s(&stub.join("game.so"))]);
     a.extend(strs(&["-Xlinker", "-rpath=$ORIGIN", "-Xlinker", "-soname=libaffogato.so"]));
