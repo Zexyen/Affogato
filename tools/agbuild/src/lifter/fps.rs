@@ -154,11 +154,29 @@ fn fcsel(w: u32) -> Option<(u32, u32, u32, bool)> {
         .then_some((w & 31, (w >> 5) & 31, (w >> 16) & 31, bits(w, 15, 12) >= 14))
 }
 
+/// single-precision FMAX / FMIN / FMAXNM / FMINNM sd, sn, sm (a clamp: t = min(t + a, limit)): (rd, rn, rm)
+fn fminmax(w: u32) -> Option<(u32, u32, u32)> {
+    (w & 0xffe0cc00 == 0x1e204800).then_some((w & 31, (w >> 5) & 31, (w >> 16) & 31))
+}
+
+/// SIMD&FP data-processing: bits 4..0 are a SIMD&FP register (or a compare's flags) unless fp_to_gpr
+fn is_fp_dp(w: u32) -> bool {
+    bits(w, 28, 25) & 0b0111 == 0b0111
+}
+
+/// the SIMD&FP data-processing forms whose result is a general register: FCVT* / FMOV to Wd / Xd, FCVTZ* with fraction
+/// bits, SMOV / UMOV
+fn fp_to_gpr(w: u32) -> bool {
+    (w & 0x5f20fc00 == 0x1e200000 && !matches!(bits(w, 18, 16), 2 | 3 | 7)) // 2, 3, 7: SCVTF, UCVTF, FMOV from a GPR
+        || (w & 0x5f200000 == 0x1e000000 && bits(w, 18, 16) < 2)
+        || matches!(w & 0xbfe0fc00, 0x0e002c00 | 0x0e003c00)
+}
+
 /// whether w may write general register r: anything with r in bits 0-4 but a store (conservative: a site is lost, never
 /// taken wrongly)
 fn writes_gpr(w: u32, r: u32) -> bool {
-    if cond_target(w, 0).is_some() || is_fcmp(w) || is_fccmp(w) || faddsub(w).is_some() || fcsel(w).is_some() {
-        return false; // conditional branches and pure-FP ops (FCMP/FCCMP/FADD/FSUB/FCSEL) never write a GPR
+    if cond_target(w, 0).is_some() || (is_fp_dp(w) && !fp_to_gpr(w)) {
+        return false; // x1 and s1 share a number, not a register
     }
     // Single-register pre/post-index load/store (integer and FP) writes base Rn
     if bits(w, 29, 27) == 0b111 && bits(w, 25, 24) == 0b00 && bits(w, 21, 21) == 0 && bits(w, 10, 10) == 1 {
@@ -187,18 +205,19 @@ fn writes_gpr(w: u32, r: u32) -> bool {
     if bits(w, 29, 21) == 0b001000011 {
         return (w & 31) == r || ((w >> 10) & 31) == r;
     }
-    if w & 31 != r {
+    // any other SIMD&FP load/store (register offset, literal, q): Rt is not a GPR
+    if w & 0x0e000000 == 0x0c000000 || w & 31 != r {
         return false;
     }
-    if let Some((load, fp, ..)) = ldst(w) {
-        return load && !fp;
+    if let Some((load, ..)) = ldst(w) {
+        return load;
     }
     true
 }
 
 /// whether w may write SIMD&FP register r (conservative: a site is lost, never taken wrongly)
 fn writes_fp(w: u32, r: u32) -> bool {
-    if is_fcmp(w) || is_fccmp(w) || cond_target(w, 0).is_some() {
+    if is_fcmp(w) || is_fccmp(w) || fp_to_gpr(w) || cond_target(w, 0).is_some() {
         return false;
     }
     // FP LDP / LDNP writes both Rt and Rt2
@@ -232,7 +251,7 @@ fn writes_fp(w: u32, r: u32) -> bool {
         return (w & 31) == r;
     }
     // SIMD&FP data-processing instructions
-    (bits(w, 28, 25) & 0b0111 == 0b0111) && (w & 31) == r
+    is_fp_dp(w) && (w & 31) == r
 }
 
 /// all internal branch targets (B.cond including AL/NV, CBZ/CBNZ, TBZ/TBNZ, and unconditional B) in [entry, end), sorted
@@ -380,7 +399,7 @@ pub fn sites(im: &Image, entry: i64, end: i64) -> Vec<Site> {
             if out.iter().any(|o: &Site| o.op == opc) {
                 continue; // an op two loads reach is one site (patch_op rewrites it once)
             }
-            // the store of rd (or of a CSEL/FCSEL that takes it: t = max(t - 1, 0)) to the same field, also the target of a
+            // the store of rd (or of a CSEL/FCSEL/FMIN/FMAX that takes it: t = max(t - 1, 0)) to the same field, also the target of a
             // conditional branch (two paths that count the field down into one store, or a branch skipping a clamp to 0)
             let mut s_work = vec![(opc + 4, 1u32 << rd, alias)];
             let mut si = 0;
@@ -427,7 +446,7 @@ pub fn sites(im: &Image, entry: i64, end: i64) -> Vec<Site> {
                             continue;
                         }
                     }
-                    if let Some((d, a, b, always)) = fcsel(v).filter(|_| fp) {
+                    if let Some((d, a, b, always)) = fcsel(v).or_else(|| fminmax(v).map(|(d, a, b)| (d, a, b, false))).filter(|_| fp) {
                         let takes = (live & (1u32 << a)) != 0 || (!always && (live & (1u32 << b)) != 0);
                         if takes {
                             live |= 1u32 << d;
@@ -953,6 +972,27 @@ mod tests {
         ];
         let (im_v, bv) = make_img(&b_al_unreachable);
         assert!(sites(&im_v, bv, bv + 4 * b_al_unreachable.len() as i64).is_empty());
+
+        // W) FMAX / FMIN / FMAXNM / FMINNM of the op's result is a clamp: the site stays; of other registers, an overwrite
+        for clamp in [0x1e224800, 0x1e225800, 0x1e226800, 0x1e227800u32] {
+            // ldr s0, [x19]; fadd s0, s0, s1; <clamp> s0, s0, s2; str s0, [x19]; ret
+            let (im, b) = make_img(&[0xbd400260, 0x1e212800, clamp, 0xbd000260, 0xd65f03c0]);
+            assert_eq!(sites(&im, b, b + 20).iter().map(|s| (s.op - b, s.store - b)).collect::<Vec<_>>(), vec![(4, 12)], "{clamp:x}");
+            let (im, b) = make_img(&[0xbd400260, 0x1e212800, clamp | 3 << 5, 0xbd000260, 0xd65f03c0]); // <clamp> s0, s3, s2
+            assert!(sites(&im, b, b + 20).is_empty(), "{clamp:x}");
+        }
+
+        // X) xN and sN are different registers: ldr s0, [x1]; <v>; fadd s0, s0, s1; <v>; str s0, [x1]; ret
+        // fmov s1, #1.0; ldr s1, [x9, x8]; ldr q1, [x9]; fmul s1, s2, s3 (not x1); fcvtzs w0, s0; fmov w0, s0; umov w0, v2.s[0] (not s0)
+        for v in [0x1e2e1001, 0xbc686921, 0x3dc00121, 0x1e230841, 0x1e380000, 0x1e260000, 0x0e043c40u32] {
+            let (im, b) = make_img(&[0xbd400020, v, 0x1e212800, v, 0xbd000020, 0xd65f03c0]);
+            assert_eq!(sites(&im, b, b + 24).iter().map(|s| (s.op - b, s.store - b)).collect::<Vec<_>>(), vec![(8, 16)], "{v:x}");
+        }
+        // and the real writes still end the site: fcvtzs w1, s2; fcvtzs w1, s2, #8; fmov w1, s2; umov w1, v2.s[0]; scvtf s0, w9; fmov s0, w9
+        for v in [0x1e380041, 0x1e18e041, 0x1e260041, 0x0e043c41, 0x1e220120, 0x1e270120u32] {
+            let (im, b) = make_img(&[0xbd400020, 0x1e212800, v, 0xbd000020, 0xd65f03c0]);
+            assert!(sites(&im, b, b + 20).is_empty(), "{v:x}");
+        }
     }
 
     /// the store through a copy of the base and the store reached by a conditional branch (the stick tracker's forms,
