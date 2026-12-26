@@ -62,11 +62,12 @@ typedef struct {
 } GfxOptions;
 /* 1 = the game's switch (game_options.h GAME_SWITCHES) is on; any thread, live */
 #define game_switch(id) (!(gfx_options()->switches_off >> (id) & 1))
-const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
+const GfxOptions *gfx_options(void);      /* any thread; read at the first call (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: frame_rate (above 60 with AG_PACE_120=0: 60 and the lifted limiter) */
 int gfx_ini_refresh(const char *path);                   /* [witchtime] a new version's comments and keys in the player's file, values kept; 1 = rewritten */
 void gfx_aspect_window(int w, int h);     /* [witchtime] aspect_ratio = auto: the monitor's size, before the game starts (display.c) */
 void gfx_window_size(int mw, int mh, int *w, int *h);      /* the windowed client size: the picture's shape, inside the screen's free area mw x mh (0: not known) */
 int gfx_ini_get(const char *key, char *out, size_t n);      /* [witchtime] graphics.ini's value of a key as the reader sees it; 0 = not in the file */
+int gfx_ini_poll(void);                   /* 1 = another program saved graphics.ini: its live keys are taken over (pcmenu.c ini_poll calls it) */
 int gfx_option_set(const char *key, const char *val);     /* [witchtime] rewrite the key in graphics.ini (comments and other keys kept), take over the live keys; 0 = not written */
 #endif

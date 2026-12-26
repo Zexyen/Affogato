@@ -18,6 +18,8 @@
 #include "../runtime/pcmenu.c"
 #include <assert.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 volatile LONG g_guest_frozen, g_display_close;
 volatile int game_cutscene_fps, game_model_lod, game_effects;
@@ -584,6 +586,29 @@ int main(int argc, char **argv) {
         change(ao, -1, 0); assert(!row_restart(ao));
         change(vo, 1, 0); assert(gfx_options()->volume == 1.25f && !row_restart(vo));
         change(vo, -1, 0); assert(gfx_options()->volume == 1.0f);
+    }
+    {   /* graphics.ini saved by another program: taken over at the second look, with what the rows set off */
+        int st = row_of("ambient_occlusion_strength"), ao = row_of("audio_output"), cf = row_of("cutscene_fps"), vr = row_of("vsync"), va = g_vsync_applied, was = g_open;
+        char *before = slurp(ini), *e = malloc(strlen(before) + 200);
+        struct timespec ts[2] = {{0, UTIME_OMIT}, {2000000000, 0}};      /* (a write time of its own, whatever the clock's step) */
+        g_open = 0; g_work = 0;
+        ini_poll(); ini_poll(); assert(g_vsync_applied == va);      /* the panel's own writes are none */
+        sprintf(e, "%s\nambient_occlusion_strength = 17\naudio_output = surround\ncutscene_fps = 60\nvsync = on\nresolution_scale = 1.2\n", before);
+        spit(ini, e); utimensat(AT_FDCWD, ini, ts, 0);
+        ini_poll(); assert(gfx_options()->ao_strength != 0.17f);
+        ini_poll(); assert(gfx_options()->ao_strength == 0.17f && g_cur[st] < 0 && !strcmp(val_name(st), "17") && !row_restart(st));
+        assert(row_restart(ao) && !gfx_options()->surround);      /* the next start's */
+        assert(gfx_options()->cutscene_fps == 60 && game_cutscene_fps == 60 && !strcmp(val_name(cf), "60 fps"));
+        assert(gfx_options()->present == 1 && g_vsync_applied == va + 1 && !strcmp(k_rows[vr].val[g_cur[vr]], "on") && (g_work & 6) == 6);
+        assert(!strcmp(slurp(ini), e));                    /* read, never written */
+        spit(ini, ""); ts[1].tv_sec++; utimensat(AT_FDCWD, ini, ts, 0);
+        ini_poll(); ini_poll(); assert(gfx_options()->ao_strength == 0.17f);      /* an editor's empty moment */
+        remove(ini); ini_poll(); ini_poll(); assert(gfx_options()->ao_strength == 0.17f && access(ini, F_OK));
+        spit(ini, e); ts[1].tv_sec++; utimensat(AT_FDCWD, ini, ts, 0);      /* another save, then a change here before it is seen: both count */
+        assert(gfx_option_set("volume", "100")); set_value(st, 0); ini_poll(); ini_poll(); assert(gfx_options()->ao_strength == (float)atof(k_rows[st].val[0]) / 100.0f);
+        spit(ini, before); ts[1].tv_sec++; utimensat(AT_FDCWD, ini, ts, 0);
+        ini_poll(); ini_poll(); assert(!row_restart(ao) && gfx_options()->ao_strength == 0.75f);
+        g_open = was; g_work = 0; free(e);
     }
     {   /* language: the game's own list, saved for the next start */
         int lr = row_of("language"); char lv[32];

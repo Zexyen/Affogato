@@ -482,7 +482,7 @@ static int hud_locked(int ar) {
     if (sscanf(g_raw[ar], "%f:%f", &n, &d) < 1 || d <= 0.0f) return 1;      /* (as the reader takes it: the game's own) */
     return !(n / d >= 0.25f && n / d <= 8.0f) || fabsf(n / d - 16.0f / 9.0f) < 0.005f;
 }
-static void menu_init(void) {                              /* the first opening: the file's values = what runs */
+static void menu_init(void) {                              /* the first time: the file's values = what runs (again: ini_poll) */
     const GfxOptions *o = gfx_options();
     char v[64];
     for (int i = 0; i < NROW; i++) {
@@ -495,7 +495,7 @@ static void menu_init(void) {                              /* the first opening:
                    r->apply == A_MCAM || r->apply == A_MSENS || r->apply == A_MINV || r->apply == A_PADKEY || gfx_ini_get(r->key, v, sizeof v);
         if (r->apply == A_WINDOW) { static const char *const w[3] = {"windowed", "borderless", "fullscreen"}; snprintf(v, sizeof v, "%s", w[o->window_mode]); have = 1; }      /* [affogato] what runs: Big Picture's borderless included (gfx_options.c) */
         else if (r->apply == A_SIZE) snprintf(v, sizeof v, "%dx%d", o->width, o->height);      /* AG_WINDOW included */
-        else if (!strcmp(r->key, "frame_rate")) snprintf(v, sizeof v, "%d", o->frame_rate);      /* AG_FRAME_RATE and 30..960 clamp included */
+        else if (!strcmp(r->key, "frame_rate") && (!g_inited || g_env_set[i] || !have)) snprintf(v, sizeof v, "%d", o->frame_rate);      /* AG_FRAME_RATE and 30..960 clamp included */
         else if (!strcmp(r->key, "aspect_ratio") && g_env_set[i] && getenv("RECOMPS_ASPECT")) snprintf(v, sizeof v, "%s", getenv("RECOMPS_ASPECT"));
         else if (!strcmp(r->key, "hud_area")) snprintf(v, sizeof v, "%s", o->hud_centre ? "16:9" : "screen");      /* RECOMPS_HUD_CENTRE included */
         else if (r->apply == A_CUT) snprintf(v, sizeof v, "%d", o->cutscene_fps == 60 ? 60 : 30);
@@ -1258,6 +1258,23 @@ int pcmenu_layer_read(int which, void *dst, int w, int h) {
 
 /* ---------------------------------------------------------------- changes */
 static void add_work(LONG bit) { LONG o; do o = g_work; while (InterlockedCompareExchange(&g_work, o | bit, o) != o); }
+static void row_apply(int i) {                            /* row i's value, already in gfx_options, to what does not read it there */
+    const Row *r = &k_rows[i];
+    const GfxOptions *o = gfx_options();
+    switch (r->apply) {
+    case A_CUT: game_cutscene_fps = o->cutscene_fps == 60 ? 60 : 30; break;
+    case A_MODEL: game_model_lod = o->model_lod_high + 1; break;
+    case A_EFFECTS: game_effects = o->effects_reduced + 1; break;
+    case A_VSYNC: display_vsync_apply(); add_work(2); break;
+    case A_WINDOW: if (g_lock_why[i + 1] != 1) g_lock_why[i + 1] = o->window_mode ? 3 : 0;      /* the size row below: borderless and fullscreen take the monitor's */
+        /* fallthrough */
+    case A_SIZE: if (!display_window_apply()) g_nowin = 1; break;
+    case A_SCALE: if (!g_open) add_work(4); break;         /* (the panel: when it closes) */
+    case A_RESTART: if (!strcmp(r->key, "aspect_ratio") && g_lock_why[i + 1] != 1) g_lock_why[i + 1] = hud_locked(i) ? 4 : 0; break;      /* the HUD area below */
+    case A_MP_LIVE: mp_apply_options(); break;
+    default: break;
+    }
+}
 static void set_value(int i, int k) {                    /* value k of row i: written, and applied where it can be */
     const Row *r = &k_rows[i];
     if (g_lock_why[i] || k < 0 || k >= row_count(i) || k == g_cur[i]) return;
@@ -1303,19 +1320,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     else ok = gfx_option_set(r->key, r->val[k]);
     if (!ok) return;
     g_cur[i] = k;
-    switch (r->apply) {
-    case A_CUT: game_cutscene_fps = atoi(r->val[k]) == 60 ? 60 : 30; break;
-    case A_MODEL: game_model_lod = k + 1; break;
-    case A_EFFECTS: game_effects = k + 1; break;
-    case A_VSYNC: display_vsync_apply(); add_work(2); break;
-    case A_WINDOW: if (g_lock_why[i + 1] != 1) g_lock_why[i + 1] = k ? 3 : 0;      /* the size row below: borderless and fullscreen take the monitor's */
-        /* fallthrough */
-    case A_SIZE: if (!display_window_apply()) g_nowin = 1; break;
-    case A_SCALE: if (!g_open) add_work(4); break;         /* (the panel: when it closes) */
-    case A_RESTART: if (!strcmp(r->key, "aspect_ratio") && g_lock_why[i + 1] != 1) g_lock_why[i + 1] = hud_locked(i) ? 4 : 0; break;      /* the HUD area below */
-    case A_MP_LIVE: mp_apply_options(); break;
-    default: break;
-    }
+    row_apply(i);
     preset_sync();                                         /* a key of a preset changed by hand: Custom, or the preset it now is */
     printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], !row_restart(i) ? "applied" : r->apply == A_SCALE ? "applies when the panel closes" : "applies at the next start");
 }
@@ -1449,6 +1454,30 @@ void pcmenu_key_set(const char *key, const char *val) {
     else if (g_lock_why[i]) printf("pcmenu: %s is set by %s: not changed\n", key, g_lock_why[i] == 1 ? k_rows[i].env : "another setting");
     ReleaseSRWLockExclusive(&g_lock);
     if (g_work && !g_open) nvn_front_post_pcmenu();        /* (outside the lock: the job takes it, and this may wait for room in the queue) */
+}
+
+/* graphics.ini saved by another program while the game runs: each changed row as if it was changed here. Not while the panel is
+ * open (pcmenu_gate returns before it): the change is taken over once it closes. */
+static void ini_poll(void) {
+    static int cur[NROW], start[NROW];
+    static char raw[NROW][sizeof g_raw[0]];
+    AcquireSRWLockExclusive(&g_lock);
+    if (!g_inited) menu_init();
+    if (gfx_ini_poll()) {
+        memcpy(cur, g_cur, sizeof cur); memcpy(start, g_start, sizeof start); memcpy(raw, g_raw, sizeof raw);
+        menu_init();
+        for (int i = 0; i < NROW; i++) {
+            int a = k_rows[i].apply;
+            if (a == A_RESTART || a == A_WINDOW || a == A_SIZE) g_start[i] = start[i];      /* what runs is still that */
+            if ((a > A_RESTART && a != A_MP_LIVE) || !g_shown[i] || g_env_set[i] || (cur[i] == g_cur[i] && (g_cur[i] >= 0 || !strcmp(raw[i], g_raw[i])))) continue;
+            row_apply(i);
+            printf("pcmenu: %s = %s (graphics.ini; %s)\n", k_rows[i].key, g_cur[i] >= 0 ? k_rows[i].val[g_cur[i]] : g_raw[i], row_restart(i) ? "applies at the next start" : "applied");
+        }
+        g_ver++;
+        fflush(stdout);
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (g_work) nvn_front_post_pcmenu();                   /* (as in pcmenu_key_set) */
 }
 
 /* ---------------------------------------------------------------- the menu's thread */
@@ -1661,6 +1690,8 @@ int pcmenu_gate(uint32_t id, uint64_t buttons) {
             LONG held = 0;
             for (int i = 0; i < (int)(sizeof ek / sizeof ek[0]); i++) if (nnhid_menu_key(ek[i])) held |= 1L << i;
             pcmenu_rt_edit = held; }
+        static ULONGLONG ini_at; ULONGLONG now = GetTickCount64();
+        if (now - ini_at >= 500) { ini_at = now; ini_poll(); }
         if (test < 0) { const char *e = getenv("AG_PCMENU_OPEN"); test = e ? atoi(e) : 0; t0 = GetTickCount64(); }
         if (test > 0 && GetTickCount64() - t0 >= (ULONGLONG)test * 1000) { test = 0; menu_open("AG_PCMENU_OPEN", -1); return 1; }
         if ((f1 || combo) && !prev && !(g_release & 1)) { prev = 1; menu_open(f1 ? "F1" : "Start + Select", -1); return 1; }
