@@ -22,6 +22,8 @@ typedef void (*ImportFn)(Ctx *c);
 typedef struct { const char *name; ImportFn fn; } ImportDef;
 
 uint64_t hostfn_address(const char *name, ImportFn fn);
+static inline const char *hostfn_name_ctx(const Ctx *c) { return c && c->in_import ? c->in_import : ""; }
+unsigned long long hostfn_calls_ctx(const Ctx *c);
 const char *hostfn_current_name(void);
 unsigned long long hostfn_current_calls(void);
 void print_hostfn_summary(FILE *out);

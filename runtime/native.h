@@ -24,7 +24,11 @@ typedef struct NatPatch {
 
 int ag_native_on(void);
 void ag_native_init(void);                       /* after main's image is mapped and relocated */
+#if defined(__ANDROID__) && defined(__aarch64__)
 int ag_native_enter(Ctx *c, uint64_t addr);      /* run the guest function at addr, as a lifted f_<addr>(c); 0 = not native, or not in main's text */
+#else
+static inline int ag_native_enter(Ctx *c, uint64_t addr) { (void)c; (void)addr; return 0; }
+#endif
 int ag_native_sdk_root(const char *name);        /* native, and a function of lifter/sdklift_roots.txt: it runs in the SDK image */
 void ag_native_import_to(const char *name, uint64_t addr);   /* main's import of that name is the code at addr */
 void ag_native_resume(uint64_t pc);              /* the host function running now returns to pc instead of its caller */

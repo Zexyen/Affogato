@@ -57,6 +57,8 @@ typedef struct Tex {
     long long ahead_seen;                  /* session 8 (nvn_vk_draw.c tex_ahead): 1 + the frame the render thread first saw this record; -1 = looked at, not taken */
     int8_t prompt_atlas;                   /* dynamic button prompt atlas id (prompts.h), 0 = normal texture */
     uint64_t prompt_key;                   /* prompts_state_key() at the last upload */
+    uint32_t ww_tcl_ver;                   /* render thread: cached g_tcl_seen / g_tcl indices (ww_tex_newest) */
+    int16_t ww_seen_i, ww_tcl_i;
 } Tex;
 Tex *nvn_front_tex_first(void);            /* the newest texture record; ->all_next = the one made before it (records are never freed) */
 typedef struct { Tex *tex; View view; } TexPoolEnt;
@@ -94,7 +96,7 @@ typedef struct { Tex *tex; View view; } TargetRef;
 
 /* ---------------------------------------------------------------- render-thread jobs (arguments of RBackend members) */
 typedef struct { int count; const uint64_t *handles; uint64_t cam_seq; } SubmitJob;
-typedef struct { Window *win; int index; int shot_fight; } PresentJob;      /* shot_fight (session 13, test): fight frame whose picture this present is, 0 = none; set when the game queues the present */
+typedef struct { Window *win; int index; int shot_fight; } PresentJob;      /* shot_fight (session 13, test): fight frame whose picture this present is, 0 = none */
 typedef struct { SyncObj *o; int flags; uint64_t timeout; int result; } SyncJob;
 typedef struct { Tex *tex; View view; int has_view; int region[6]; const void *data; int64_t row_stride; } WriteJob;
 typedef struct { Tex *tex; View view; int has_view, to_pool; int region[6]; void *out; int64_t row_stride, image_stride; } ReadJob;      /* to_pool: nvnTextureInvalidateTexels */

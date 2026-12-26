@@ -58,7 +58,19 @@ struct pm_scan_arg { __u64 size, flags, start, end, walk_end, vec, vec_len, max_
 /* [witchtime] the start of this module: the program, or libaffogato.so when the launcher runs the game in its process */
 extern const char __ehdr_start __attribute__((visibility("hidden")));
 #define SELF_MODULE ((HMODULE)&__ehdr_start)
-static DWORD self_tid(void) { return (DWORD)syscall(SYS_gettid); }
+static _Thread_local DWORD t_self_tid;
+static pthread_once_t g_tid_fork_once = PTHREAD_ONCE_INIT;
+static void tid_reset_child(void) { t_self_tid = 0; }
+static void tid_atfork_init(void) { pthread_atfork(NULL, NULL, tid_reset_child); }
+static DWORD self_tid(void) {
+    DWORD t = t_self_tid;
+    if (!t) {
+        pthread_once(&g_tid_fork_once, tid_atfork_init);
+        t = (DWORD)syscall(SYS_gettid);
+        t_self_tid = t;
+    }
+    return t;
+}
 #endif
 
 static int64_t mono_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec; }
@@ -76,7 +88,7 @@ typedef struct PH {
     int kind, refs;
     pthread_mutex_t m;
     pthread_cond_t cv;                 /* CLOCK_MONOTONIC */
-    int signaled, manual, suspended;
+    int signaled, manual, suspended, waiters;
     LONG count, max;
     int64_t due;                       /* timer: monotonic ns, 0 = not set */
     LPTHREAD_START_ROUTINE fn;
@@ -216,7 +228,7 @@ HANDLE CreateEventA(SECURITY_ATTRIBUTES *sa, BOOL manual, BOOL initial, LPCSTR n
 }
 BOOL SetEvent(HANDLE h) {
     PH *p = h;
-    pthread_mutex_lock(&p->m); p->signaled = 1; pthread_cond_broadcast(&p->cv); pthread_mutex_unlock(&p->m);
+    pthread_mutex_lock(&p->m); p->signaled = 1; if (p->waiters) pthread_cond_broadcast(&p->cv); pthread_mutex_unlock(&p->m);
     return TRUE;
 }
 BOOL ResetEvent(HANDLE h) { PH *p = h; pthread_mutex_lock(&p->m); p->signaled = 0; pthread_mutex_unlock(&p->m); return TRUE; }
@@ -231,7 +243,7 @@ BOOL ReleaseSemaphore(HANDLE h, LONG n, LONG *prev) {
     pthread_mutex_lock(&p->m);
     if (prev) *prev = p->count;
     int ok = n > 0 && p->count <= p->max - n;
-    if (ok) { p->count += n; pthread_cond_broadcast(&p->cv); }
+    if (ok) { p->count += n; if (p->waiters) pthread_cond_broadcast(&p->cv); }
     pthread_mutex_unlock(&p->m);
     return ok;
 }
@@ -273,10 +285,12 @@ DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
     while (!ph_ready(p)) {
         int64_t until = deadline;
         if (p->kind == H_TIMER && p->due && p->due < until) until = p->due;
-        if (until == INT64_MAX) pthread_cond_wait(&p->cv, &p->m);
+        if (until == INT64_MAX) { p->waiters++; pthread_cond_wait(&p->cv, &p->m); p->waiters--; }
         else {
             if (mono_ns() >= deadline) { pthread_mutex_unlock(&p->m); return WAIT_TIMEOUT; }
+            p->waiters++;
             ph_wait_until(p, until);
+            p->waiters--;
         }
     }
     ph_consume(p);

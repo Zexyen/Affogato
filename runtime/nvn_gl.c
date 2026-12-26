@@ -698,10 +698,22 @@ static uint64_t *ww_slot(uint64_t page, int insert) {
  * buffers kept on the GPU, nvn_vk_draw.c, ask once per region for all the buffers in it) */
 #define WW_REGION(pg) ((pg) >> 10 | 1ull << 62)
 #define WW_BLOCK(pg) ((pg) >> 4 | 1ull << 61)      /* [Recomps#1] finding 145: and to its 64 KB block (ww_tex_newest) */
+static uint64_t g_ww_blk_bloom[2048];              /* 16 KB (131,072-bit) L1 bloom filter for 64 KB block keys in g_ww_tab */
+static inline unsigned ww_blk_bit(uint64_t bk) { return (unsigned)((bk * 0x9E3779B97F4A7C15ULL) >> 47); }
+static inline void ww_stamp_block(uint64_t bk, uint64_t stamp) {
+    unsigned bit = ww_blk_bit(bk);
+    g_ww_blk_bloom[bit >> 6] |= 1ull << (bit & 63);
+    *ww_slot(bk | (1ull << 61), 1) = stamp;
+}
 static int g_ww_tmon = -1;
 static ULONG_PTR g_ww_found;                       /* the pages the last question found written */
 static void ww_init(void) {
-    if (g_ww_off < 0) { g_ww_off = getenv("AG_NO_WRITEWATCH") != NULL; g_ww_tab = calloc(WW_SLOTS, sizeof *g_ww_tab); g_ww_stamp = 1; }
+    if (g_ww_off < 0) {
+        g_ww_off = getenv("AG_NO_WRITEWATCH") != NULL;
+        g_ww_tab = calloc(WW_SLOTS, sizeof *g_ww_tab);
+        memset(g_ww_blk_bloom, 0, sizeof g_ww_blk_bloom);
+        g_ww_stamp = 1;
+    }
     if (g_ww_tmon < 0) g_ww_tmon = getenv("AG_VK_PREPTIME") && atoi(getenv("AG_VK_PREPTIME"));
 }
 /* Asks Windows which pages of [p, p+n) were written since the last question; they (and their blocks and regions) get a new
@@ -730,19 +742,19 @@ static int ww_ask(const uint8_t *p, size_t n) {
 /* Gives the pages a question found (full: the list overflowed, so every page of the range) a new stamp, and their blocks and regions. */
 static void ww_apply(const uint8_t *p, size_t n, void *const *pages, ULONG_PTR count, int full) {
     uint64_t first = (uint64_t)(uintptr_t)p >> 12, last = ((uint64_t)(uintptr_t)p + n - 1) >> 12;
-    if (g_ww_used > WW_SLOTS / 2) { memset(g_ww_tab, 0, WW_SLOTS * sizeof *g_ww_tab); g_ww_used = 0; g_ww_floor = ++g_ww_stamp; }      /* forget: everything counts as written once */
+    if (g_ww_used > WW_SLOTS / 2) { memset(g_ww_tab, 0, WW_SLOTS * sizeof *g_ww_tab); memset(g_ww_blk_bloom, 0, sizeof g_ww_blk_bloom); g_ww_used = 0; g_ww_floor = ++g_ww_stamp; }      /* forget: everything counts as written once */
     if (count) {
         uint64_t stamp = ++g_ww_stamp;
         if (full) {                                /* stamp the whole range */
             for (uint64_t pg = first; pg <= last; pg++) *ww_slot(pg, 1) = stamp;
-            for (uint64_t bk = first >> 4; bk <= last >> 4; bk++) *ww_slot(bk | 1ull << 61, 1) = stamp;
+            for (uint64_t bk = first >> 4; bk <= last >> 4; bk++) ww_stamp_block(bk, stamp);
             for (uint64_t rg = first >> 10; rg <= last >> 10; rg++) *ww_slot(rg | 1ull << 62, 1) = stamp;
         } else {
             uint64_t rl = ~0ull, bl = ~0ull;       /* the list is in address order: a block / region once per run of its pages */
             for (ULONG_PTR i = 0; i < count; i++) {
                 uint64_t pg = (uint64_t)(uintptr_t)pages[i] >> 12;
                 *ww_slot(pg, 1) = stamp;
-                if (pg >> 4 != bl) { bl = pg >> 4; *ww_slot(WW_BLOCK(pg), 1) = stamp; }
+                if (pg >> 4 != bl) { bl = pg >> 4; ww_stamp_block(bl, stamp); }
                 if (pg >> 10 != rl) { rl = pg >> 10; *ww_slot(WW_REGION(pg), 1) = stamp; }
             }
         }
@@ -752,6 +764,15 @@ static void ww_apply(const uint8_t *p, size_t n, void *const *pages, ULONG_PTR c
 /* The newest stamp of the keys first..last (| tag) in the table: the floor for a key not in it */
 static uint64_t ww_stamps(uint64_t first, uint64_t last, uint64_t tag) {
     uint64_t newest = g_ww_floor ? g_ww_floor : 1;
+    if (tag == (1ull << 61)) {
+        for (uint64_t k = first; k <= last; k++) {
+            unsigned bit = ww_blk_bit(k);
+            if (!(g_ww_blk_bloom[bit >> 6] >> (bit & 63) & 1)) continue;
+            uint64_t *s = ww_slot(k | tag, 0);
+            if (s && *s > newest) newest = *s;
+        }
+        return newest;
+    }
     for (uint64_t k = first; k <= last; k++) { uint64_t *s = ww_slot(k | tag, 0); if (s && *s > newest) newest = *s; }
     return newest;
 }
@@ -803,6 +824,7 @@ uint64_t nvn_front_mem_now(void) { ww_init(); return g_ww_stamp; }
  *    seen = 0) the walk, as before. (Asking whole 4 MB regions was measured slower: ~6 us a question; and a 4 MB region of a
  *    texture had a newer stamp than the texture had seen in 96 % of the checks.) */
 #define TCL_N 4096
+_Static_assert(TCL_N <= 32767, "TCL_N must fit int16_t cached indices");
 #define TCL_GAP (256u << 10)
 /* Issue 257: the clusters are made of the ranges checked in this frame and the one before, not by the last batch alone: a
  * frame of B3 is two or three batches that draw with different textures, so a batch found almost none of its textures in
@@ -813,7 +835,7 @@ static TclSeen g_tcl_seen[TCL_N];                  /* the ranges checked lately,
 static struct { uint64_t lo, hi; uint8_t used; } g_tcl[TCL_N];      /* their clusters; used: the batches (places in a frame) that checked a range of it, this frame or the last */
 static struct { uint32_t serial, gen; int bad; } g_tcl_q[TCL_N];        /* a cluster's last question; bad: Windows refused it */
 static int g_tcl_nseen, g_tcl_sorted, g_tcl_n, g_tcl_on = -1;
-static uint32_t g_tcl_serial;
+static uint32_t g_tcl_serial, g_tcl_ver = 1;
 int nvn_vk_cutc_live(void);                        /* nvn_vk_draw.c: TEST ONLY AG_VK_CUTC_ALT */
 static int tcl_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
 static uint32_t g_wwh_frame;
@@ -845,6 +867,7 @@ static void tcl_build(void) {                      /* a new batch: the clusters 
         else { g_tcl[g_tcl_n].lo = g_tcl_seen[i].lo; g_tcl[g_tcl_n].used = used; g_tcl[g_tcl_n++].hi = g_tcl_seen[i].hi; }
     }
     memset(g_tcl_q, 0, sizeof g_tcl_q[0] * (size_t)g_tcl_n);      /* serial 0: never asked (g_serial starts at 1) */
+    if (!++g_tcl_ver) g_tcl_ver = 1;
 }
 static int tcl_find(uint64_t lo, uint64_t hi) {   /* the cluster holding [lo, hi), -1 = none */
     int a = 0, b = g_tcl_n - 1, r = -1;
@@ -950,7 +973,7 @@ void nvn_front_tex_prefetch(uint32_t gen) {        /* nvn_vk_draw.c, at a batch'
     g_wwh_n = g_tcl_n;
     if (g_wwh_n) SetEvent(g_wwh_ev);
 }
-static uint64_t ww_tex_newest(const uint8_t *p, size_t n, uint64_t seen, uint64_t *at, uint32_t gen) {
+static uint64_t ww_tex_newest(Tex *t, const uint8_t *p, size_t n, uint64_t seen, uint64_t *at, uint32_t gen) {
     ww_init();
     if (g_tcl_on < 0) g_tcl_on = getenv("AG_VK_TEXCLUSTER") ? atoi(getenv("AG_VK_TEXCLUSTER")) : 1;
     if (!g_tcl_on || !nvn_vk_cutc_live()) { *at = 0; return ww_newest(p, n); }
@@ -959,13 +982,23 @@ static uint64_t ww_tex_newest(const uint8_t *p, size_t n, uint64_t seen, uint64_
     int c, asked = 0;
     uint32_t key = tcl_key();
     if (g_tcl_serial != key) { tcl_build(); g_tcl_serial = key; }
-    {   int a = 0, b = g_tcl_sorted, hit = 0;
-        while (a < b) { int m = (a + b) / 2; if (g_tcl_seen[m].lo < lo) a = m + 1; else b = m; }
-        for (int m = a; m < g_tcl_sorted && g_tcl_seen[m].lo == lo; m++)
-            if (g_tcl_seen[m].hi == hi) { tcl_mark(m, (uint32_t)g_st.frames); g_tcl_seen[m].serial = key; hit = 1; break; }
-        if (!hit && g_tcl_nseen < TCL_N) { int k = g_tcl_nseen++; g_tcl_seen[k].lo = lo; g_tcl_seen[k].hi = hi; g_tcl_seen[k].frame = (uint32_t)g_st.frames; g_tcl_seen[k].cur = (uint8_t)tcl_bit(); g_tcl_seen[k].prev = 0; g_tcl_seen[k].serial = key; }
+    if (t->ww_tcl_ver != g_tcl_ver) { t->ww_seen_i = -1; t->ww_tcl_i = -1; t->ww_tcl_ver = g_tcl_ver; }
+    {   int si = t->ww_seen_i, hit = 0;
+        if ((unsigned)si < (unsigned)g_tcl_sorted && g_tcl_seen[si].lo == lo && g_tcl_seen[si].hi == hi) {
+            tcl_mark(si, (uint32_t)g_st.frames); g_tcl_seen[si].serial = key; hit = 1;
+        } else {
+            int a = 0, b = g_tcl_sorted;
+            while (a < b) { int m = (a + b) / 2; if (g_tcl_seen[m].lo < lo) a = m + 1; else b = m; }
+            for (int m = a; m < g_tcl_sorted && g_tcl_seen[m].lo == lo; m++)
+                if (g_tcl_seen[m].hi == hi) { tcl_mark(m, (uint32_t)g_st.frames); g_tcl_seen[m].serial = key; t->ww_seen_i = (int16_t)m; hit = 1; break; }
+            if (!hit && g_tcl_nseen < TCL_N) { int k = g_tcl_nseen++; g_tcl_seen[k].lo = lo; g_tcl_seen[k].hi = hi; g_tcl_seen[k].frame = (uint32_t)g_st.frames; g_tcl_seen[k].cur = (uint8_t)tcl_bit(); g_tcl_seen[k].prev = 0; g_tcl_seen[k].serial = key; }
+        }
     }
-    if ((c = tcl_find(lo, hi)) >= 0 && !g_tcl_q[c].bad) {
+    {   int ci = t->ww_tcl_i;
+        if ((unsigned)ci < (unsigned)g_tcl_n && g_tcl[ci].lo <= lo && hi <= g_tcl[ci].hi) c = ci;
+        else { c = tcl_find(lo, hi); if (c >= 0) t->ww_tcl_i = (int16_t)c; }
+    }
+    if (c >= 0 && !g_tcl_q[c].bad) {
         if ((g_tcl_q[c].serial != key || g_tcl_q[c].gen != gen) && c < g_wwh_n && g_wwh_key == key && g_wwh[c].state) {      /* the helper's answer (stamped already when a question nearby settled it) */
             if (g_wwh[c].state != 4) wwh_take(&g_wwh[c]);
             if (!g_wwh[c].ok) g_tcl_q[c].bad = 1;
@@ -981,7 +1014,7 @@ static uint64_t ww_tex_newest(const uint8_t *p, size_t n, uint64_t seen, uint64_
     if (!asked) { if (!ww_ask(p, n)) { *at = 0; return 0; } g_ww_tm[7]++; }
     LONG64 t0 = g_ww_tmon ? pf_now() : 0;
     uint64_t newest;
-    if (seen && *at && ww_stamps(lo >> 16, (hi - 1) >> 16, 1ull << 61) <= *at) { newest = seen; g_ww_tm[5]++; }
+    if (seen && *at && (*at == g_ww_stamp || ww_stamps(lo >> 16, (hi - 1) >> 16, 1ull << 61) <= *at)) { newest = seen; g_ww_tm[5]++; }
     else { newest = ww_stamps(lo >> 12, (hi - 1) >> 12, 0); g_ww_tm[6]++; }
     *at = g_ww_stamp;
     if (g_ww_tmon) g_ww_tm[1] += pf_now() - t0;
@@ -4230,15 +4263,28 @@ static void job_write_texels(void *arg) {
 
 /* The render thread's job loop (both back ends). */
 void nvn_front_done_moved(void);
+static volatile LONG g_present_flush_req;
+static void render_run_present_flush(void) {
+    if (!g_vk || !InterlockedExchange(&g_present_flush_req, 0)) return;
+    int jl = joblog_on();
+    if (jl) joblog("begin", nvn_vk_present_flush_job, NULL, pf_now());
+    nvn_vk_present_flush_job(NULL);
+    if (jl) joblog("end", nvn_vk_present_flush_job, NULL, pf_now());
+}
 static void render_loop(void) {
     for (;;) {
         WaitForSingleObject(g_job_event, INFINITE);
         for (;;) {
+            render_run_present_flush();
             EnterCriticalSection(&g_job_lock);
             Job *j = g_job_head;
             if (j) { g_job_head = j->next; if (!g_job_head) g_job_tail = NULL; g_rt_cur = j->fn; }      /* g_rt_cur after the head (finding 138: sync_wait_here reads the head, then this) */
             LeaveCriticalSection(&g_job_lock);
-            if (!j) { nvn_front_done_moved(); break; }      /* finding 138: a game thread waiting for a fence takes the job now */
+            if (!j) {
+                if (g_present_flush_req) continue;
+                nvn_front_done_moved();
+                break;
+            }      /* finding 138: a game thread waiting for a fence takes the job now */
             HANDLE done = j->done;
             if (g_rb->idle) g_rb->idle();
             g_hitch_rt = j->fn == g_rb->submit || j->fn == g_rb->submit_async ? "submitted commands (outside the named scopes)" : j->fn == g_rb->present ? "present (blit)" : j->fn == g_rb->sync_wait ? "SyncWait job" : "other job (texel read/write, finish, barrier, ...)";
@@ -4563,13 +4609,13 @@ static void prog_set_shaders_(Ctx *c) {
     { LONG64 tb = pf_now(); gl_barrier(); nvn_setsh_part[0] += pf_now() - tb; }
     Prog *p = hobj(A0, K_PROG);
     int count = (int)A1;
-    uint64_t stride = strstr(hostfn_current_name(), "Ext") ? 24 : 16;      /* the Ext variant has a third pointer per shader */
+    uint64_t stride = strstr(hostfn_name_ctx(c), "Ext") ? 24 : 16;      /* the Ext variant has a third pointer per shader */
     InterlockedIncrement(&g_setshaders_calls);
     if (!p) { p = hnew(A0, K_PROG, sizeof(Prog)); p->serial = (int)InterlockedIncrement(&g_prog_serial); p->guest = A0; }
     for (int s = 0; s < 6; s++) if (p->st[s].state == 1 || p->st[s].state == 4) { free(p->st[s].text); p->st[s].text = NULL; p->st[s].state = 0; }
     for (int i = 0; i < count && i < 6 && A2; i++) {
         uint64_t control = rd64(A2 + (uint64_t)i * stride + 8);
-        if (!control || rd32(control) != 0x98761234u) { logf_limited(&nlog, 10, "nvn_gl: %s: shader %d of program #%d has no recognisable control section\n", hostfn_current_name(), i, p->serial); continue; }
+        if (!control || rd32(control) != 0x98761234u) { logf_limited(&nlog, 10, "nvn_gl: %s: shader %d of program #%d has no recognisable control section\n", hostfn_name_ctx(c), i, p->serial); continue; }
         uint64_t data = rd64(A2 + (uint64_t)i * stride);
         dump_stage_all(p->serial, i, control, data);
         {   static int diag = -1; static LONG nd;      /* AG_SHADER_SRC_LOG=<n>: where the first n heap-held stages come from (guest return addresses, the memory around the control section) */
@@ -4665,7 +4711,7 @@ static void spool_register(Ctx *c) {                   /* (pool, id, sampler) or
     AcquireSRWLockExclusive(&g_pool_lock);
     memcpy(&sp->e[(uint32_t)A1], P(A2), sizeof(SamplerParams));
     sp->used[(uint32_t)A1] = 1;
-    g_pool_gen++;
+    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
     ReleaseSRWLockExclusive(&g_pool_lock);
 }
 
@@ -4900,7 +4946,7 @@ static void tex_write_texels(Ctx *c) {                 /* (texture, view, region
     j.tex = t; j.data = P(A3);
     if (A1) { memcpy(&j.view, P(A1), sizeof j.view); j.has_view = 1; }
     memcpy(j.region, P(A2), 24);
-    if (strstr(hostfn_current_name(), "Strided")) j.row_stride = (int64_t)A4;
+    if (strstr(hostfn_name_ctx(c), "Strided")) j.row_stride = (int64_t)A4;
     gl_run(g_rb->write_texels, &j);
 }
 static void tex_flush_texels(Ctx *c) { Tex *t = hobj(A0, K_TEX); if (t) t->dirty = 1; }
@@ -4946,7 +4992,7 @@ static void tpool_register(Ctx *c) {                   /* (pool, id, texture, vi
     if (A3) memcpy(&e.view, P(A3), sizeof e.view);
     AcquireSRWLockExclusive(&g_pool_lock);
     tp->e[(uint32_t)A1] = e;
-    g_pool_gen++;
+    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
     ReleaseSRWLockExclusive(&g_pool_lock);
 }
 
@@ -5344,7 +5390,7 @@ unsigned long nvn_front_present_tid(void) { return g_pf_main_tid; }      /* the 
 /* Session 14 (display.c, the vsync thread at a tick): the present the Vulkan back end kept for this tick, as a job of the
  * render thread (in order with the other jobs; nobody waits for it). */
 void nvn_vk_present_flush_job(void *arg);              /* nvn_vk_draw.c */
-void nvn_front_post_present_flush(void) { if (g_vk) gl_post(nvn_vk_present_flush_job, NULL, 0); }
+void nvn_front_post_present_flush(void) { if (g_vk) { InterlockedExchange(&g_present_flush_req, 1); SetEvent(g_job_event); } }
 void nvn_vk_fg_flush_job(void *arg);                   /* nvn_vk_draw.c */
 void nvn_front_post_fg_flush(void) { if (g_vk) gl_post(nvn_vk_fg_flush_job, NULL, 0); }      /* [witchtime] frame generation: the real frame, half a frame after the generated one (nvn_vk_fg.c's timer thread) */
 /* [witchtime] the PC settings menu (pcmenu.c, its own thread): its picture once more, as a job of the render thread */
@@ -5812,7 +5858,7 @@ static void vstream_get_stride(Ctx *c) { RET(rd32(A0)); }
 static void vstream_get_divisor(Ctx *c) { RET(rd32(A0 + 4)); }
 
 /* ---- samplers: NVNsamplerBuilder and NVNsampler both hold a SamplerParams */
-static void smpb_border_i(Ctx *c) { if (A1) { memcpy(SMP->border, P(A1), 16); SMP->border_kind = strstr(hostfn_current_name(), "ui") ? 1 : 2; } }
+static void smpb_border_i(Ctx *c) { if (A1) { memcpy(SMP->border, P(A1), 16); SMP->border_kind = strstr(hostfn_name_ctx(c), "ui") ? 1 : 2; } }
 static void smpb_border_f(Ctx *c) { if (A1) { memcpy(SMP->border, P(A1), 16); SMP->border_kind = 0; } }
 static void smpb_lod_snap(Ctx *c) { SMP->lod_snap = F0; }
 static void smp_get_minmag(Ctx *c) { if (A1) wr32(A1, SMP->min); if (A2) wr32(A2, SMP->mag); }
@@ -5832,7 +5878,7 @@ static void spool_finalize(Ctx *c) {
     if (!sp) return;
     AcquireSRWLockExclusive(&g_pool_lock);
     sp->count = 0;                                      /* the record itself stays: recorded SetSamplerPool commands may still name it */
-    g_pool_gen++;
+    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
     ReleaseSRWLockExclusive(&g_pool_lock);
     wr32(A0 + 8, 0);
     nvn_label_drop(A0);
@@ -5932,7 +5978,7 @@ static void tex_read_texels(Ctx *c) {                   /* (texture, view, regio
     if (!j.tex || !A2 || !A3) return;
     if (A1) { memcpy(&j.view, P(A1), sizeof j.view); j.has_view = 1; }
     memcpy(j.region, P(A2), 24);
-    if (strstr(hostfn_current_name(), "Strided")) { j.row_stride = (int64_t)A4; j.image_stride = (int64_t)A5; }
+    if (strstr(hostfn_name_ctx(c), "Strided")) { j.row_stride = (int64_t)A4; j.image_stride = (int64_t)A5; }
     gl_run(g_rb->read_texels, &j);
 }
 static void tex_invalidate_texels(Ctx *c) {             /* (texture, view, region) */
@@ -5956,7 +6002,7 @@ static void tpool_finalize(Ctx *c) {
     if (!tp) return;
     AcquireSRWLockExclusive(&g_pool_lock);
     tp->count = 0;                                      /* the record itself stays: recorded SetTexturePool commands may still name it */
-    g_pool_gen++;
+    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
     ReleaseSRWLockExclusive(&g_pool_lock);
     wr32(A0 + 8, 0);
     nvn_label_drop(A0);
@@ -6011,7 +6057,7 @@ static void cmd_cons_dilate(Ctx *c) { float v = F0; Cmd *m = rec(c, OP_CONSDILAT
 static void cmd_subpixel_bias(Ctx *c) { rec(c, OP_SUBPIXEL, 0); }
 static void cmd_viewport_swizzles(Ctx *c) { int n = (int)A2; uint64_t src = A3; Cmd *m = rec(c, OP_VPSWIZZLE, (size_t)n * 16); if (n > 0 && src) memcpy(BLOB(m), P(src), (size_t)n * 16); }
 static void cmd_tess_levels(Ctx *c) {                   /* (cmdbuf, const float *levels): 2 inner or 4 outer */
-    int outer = strstr(hostfn_current_name(), "Outer") != NULL;
+    int outer = strstr(hostfn_name_ctx(c), "Outer") != NULL;
     uint64_t src = A1;
     Cmd *m = rec(c, OP_TESSLEVELS, 16);
     m->a[0] = (uint64_t)outer;
@@ -6023,14 +6069,14 @@ static void cmd_discard_color(Ctx *c) { rec(c, OP_DISCARD, 0); }
 static void cmd_discard_ds(Ctx *c) { rec(c, OP_DISCARD, 0)->a[0] = ~0ull; }
 static void cmd_clear_color_typed(Ctx *c) {             /* ClearColori / ClearColorui (cmdbuf, index, const int *, mask) */
     uint64_t src = A2;
-    int kind = strstr(hostfn_current_name(), "ui") ? 2 : 1;
+    int kind = strstr(hostfn_name_ctx(c), "ui") ? 2 : 1;
     Cmd *m = rec(c, OP_CLEARCOLOR, 16);
     m->a[5] = (uint64_t)kind;
     if (src) memcpy(BLOB(m), P(src), 16); else memset(BLOB(m), 0, 16);
 }
 static void cmd_clear_texture(Ctx *c) {                 /* (cmdbuf, texture, view, region, color, mask); the i / ui variants pass integers */
     uint64_t view = A2, region = A3, color = A4, mask = A5;
-    const char *name = hostfn_current_name();
+    const char *name = hostfn_name_ctx(c);
     int kind = strstr(name, "Textureui") ? 2 : strstr(name, "Texturei") ? 1 : 0;
     Tex *t = hobj(A1, K_TEX);
     Cmd *m = rec(c, OP_CLEARTEX, 64);
@@ -6140,9 +6186,9 @@ void nvn_front_barrier_texmem(void) { g_serial++; }
 int nvn_front_tex_layers(const Tex *t) { return tex_layers(&t->b); }
 int nvn_front_tex_levels(const Tex *t) {
     const TexBuilder *b = &t->b;
-    int w = b->width > 0 ? b->width : 1, h = b->height > 0 ? b->height : 1, d = b->depth > 0 ? b->depth : 1, levels = b->levels > 0 ? b->levels : 1, maxdim = w > h ? w : h, maxl = 1;
+    int w = b->width > 0 ? b->width : 1, h = b->height > 0 ? b->height : 1, d = b->depth > 0 ? b->depth : 1, levels = b->levels > 0 ? b->levels : 1, maxdim = w > h ? w : h;
     if (b->target == 2 && d > maxdim) maxdim = d;
-    while ((maxdim >> maxl) > 0) maxl++;
+    int maxl = 32 - __builtin_clz((unsigned)maxdim);
     return b->samples > 1 ? 1 : levels > maxl ? maxl : levels;
 }
 /* [Recomps#1] finding 145, TEST ONLY: AG_VK_TEXLOG=<first>,<last>[,<file>]: every texture check that asks write-watch in
@@ -6185,15 +6231,18 @@ int nvn_front_tex_changed(Tex *t, uint32_t gen) {
         }
         return 0;
     }
-    LONG64 pf0 = pf_now();
-    uint64_t newest = ww_tex_newest(src, t->data_size, t->uploaded && !t->dirty && t->ww_hashed ? t->ww_seen : 0, &t->ww_at, gen);
+    static unsigned th_samp;
+    int tmd = !(th_samp++ & 7);
+    LONG64 pf0 = tmd ? pf_now() : 0;
+#define TH_PF_DONE() do { if (tmd) { InterlockedExchangeAdd64(&g_pf[PF_TEXHASH], (pf_now() - pf0) * 8); InterlockedExchangeAdd64(&g_pfn[PF_TEXHASH], 8); } } while (0)
+    uint64_t newest = ww_tex_newest(t, src, t->data_size, t->uploaded && !t->dirty && t->ww_hashed ? t->ww_seen : 0, &t->ww_at, gen);
     if (newest) {
         if (t->uploaded && !t->dirty && t->ww_hashed && newest <= t->ww_seen) {
             if (t->prompt_atlas > 0) {
                 uint64_t pk = prompts_state_key(t->prompt_atlas);
-                if (pk != t->prompt_key) { t->prompt_key = pk; g_st.tex_uploads++; pf_add(PF_TEXHASH, pf0); return 1; }
+                if (pk != t->prompt_key) { t->prompt_key = pk; g_st.tex_uploads++; TH_PF_DONE(); return 1; }
             }
-            g_ww_clean++; pf_add(PF_TEXHASH, pf0); texlog(src, t->data_size, gen, 0); return 0;
+            g_ww_clean++; TH_PF_DONE(); texlog(src, t->data_size, gen, 0); return 0;
         }
         t->ww_seen = newest;
         g_ww_dirty++;
@@ -6201,7 +6250,8 @@ int nvn_front_tex_changed(Tex *t, uint32_t gen) {
     uint64_t h = mem_hash(src, t->data_size, newest != 0 || (t->b.flags & 0x10) != 0);
     int same = t->uploaded && !t->dirty && h == t->hash && (!newest || t->ww_hashed);
     t->ww_hashed = newest != 0;
-    pf_add(PF_TEXHASH, pf0); g_pf_hash_bytes += (LONG64)t->data_size;
+    TH_PF_DONE(); g_pf_hash_bytes += (LONG64)t->data_size;
+#undef TH_PF_DONE
     texlog(src, t->data_size, gen, (same ? 1 : 2) | (newest ? 0 : 4));
     if (same) {
         if (t->prompt_atlas > 0) {
@@ -6554,7 +6604,7 @@ encode:
 }
 /* #257: what nvn_front_handle answers for a pool pair and a handle stays the same while this number does (the texture's
  * `dead` apart): the Vulkan renderer asks once per binding, not once per draw (resolve_sampler). */
-LONG64 nvn_front_pool_gen(void) { return g_pool_gen; }
+LONG64 nvn_front_pool_gen(void) { return __atomic_load_n(&g_pool_gen, __ATOMIC_ACQUIRE); }
 int nvn_front_handle(TexPool *tp, SamplerPool *sp, uint64_t nh, Tex **t, View *v, SamplerParams *p) {
     uint32_t tid = (uint32_t)nh & 0xfffff, sid = (uint32_t)(nh >> 20) & 0xfff;
     int r = 0;
@@ -6732,20 +6782,20 @@ void nvn_gl_memory_written(uint64_t addr, uint64_t size) {
 int nvn_vk_cb_invalidate_needed(uint64_t addr, uint64_t size);      /* nvn_vk_draw.c */
 void nvn_vk_cb_rb_drop(uint64_t addr, uint64_t size);               /* nvn_vk_draw.c */
 void nvn_gl_memory_invalidate(uint64_t addr, uint64_t size) {
-    if (!size || !g_rb || strcmp(g_rb->name, "vk") != 0 || !g_rb->invalidate_range) return;
+    if (!size || !g_vk || !g_rb || !g_rb->invalidate_range) return;
     if (!nvn_vk_cb_invalidate_needed(addr, size)) return;
     InvalJob j = { addr, size };
     gl_run(g_rb->invalidate_range, &j);
 }
 void nvn_gl_memory_drop(uint64_t addr, uint64_t size) {
-    if (size && g_rb && !strcmp(g_rb->name, "vk")) nvn_vk_cb_rb_drop(addr, size);
+    if (size && g_vk) nvn_vk_cb_rb_drop(addr, size);
 }
 
 /* [witchtime] NVN 55 entry points that B2's NVN 3.6.0 did not have. Each one logs its first calls (nvn55: ...).
  * Deferred binds take the same arguments as the plain ones; recorded the same way.
  * shortcut: a deferred bind is read when recorded, not when the command buffer runs; upgrade if a game rewrites the array
  * between recording and submit. */
-#define NVN55_LOG() do { static int n_; logf_limited(&n_, 3, "nvn55: %s (x1 %llx x2 %llx x3 %llx)\n", hostfn_current_name(), (unsigned long long)A1, (unsigned long long)A2, (unsigned long long)A3); } while (0)
+#define NVN55_LOG() do { static int n_; logf_limited(&n_, 3, "nvn55: %s (x1 %llx x2 %llx x3 %llx)\n", hostfn_name_ctx(c), (unsigned long long)A1, (unsigned long long)A2, (unsigned long long)A3); } while (0)
 static void n55_nop(Ctx *c) { NVN55_LOG(); }
 static void n55_true(Ctx *c) { NVN55_LOG(); RET(1); }
 static void n55_zero(Ctx *c) { NVN55_LOG(); RET(0); }

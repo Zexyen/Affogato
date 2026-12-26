@@ -22,7 +22,7 @@ static char g_names[2][SLOTS][40];
 static unsigned char g_seen[2][SLOTS];
 
 static void virtual_call(Ctx *c) {
-    const char *name = hostfn_current_name();
+    const char *name = hostfn_name_ctx(c);
     for (int k = 0; k < 2; k++)
         for (int i = 0; i < SLOTS; i++)
             if (name && strcmp(name, g_names[k][i]) == 0 && !g_seen[k][i]) {

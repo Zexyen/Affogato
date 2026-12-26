@@ -44,6 +44,7 @@ typedef struct Obj {
     uint64_t target, user;                   /* multi-wait holders */
     struct Obj *holders[64];                 /* multi-wait */
     int holder_count;
+    int waiters;                             /* event / semaphore threads blocked in o->cv under o->cs */
 } Obj;
 
 #define BUCKETS 65536
@@ -54,26 +55,27 @@ static SRWLOCK g_table_lock = SRWLOCK_INIT;
  * took ONE process-wide lock exclusively. Records are never removed and a record's key and next pointer never change
  * once it is in the table, so a look-up can walk the bucket without the lock; only a miss takes the lock (and looks
  * again under it). AG_OBJ_LOCKFREE=0: the lock at every look-up, as before. */
-#define OBJ_LOCKFREE_DEFAULT 0
+#define OBJ_LOCKFREE_DEFAULT 1
 static int g_obj_lf = -1;
 static Obj *obj(uint64_t key) {
     unsigned h = (unsigned)((key >> 3) * 2654435761u) & (BUCKETS - 1);
-    if (g_obj_lf < 0) { const char *e = getenv("AG_OBJ_LOCKFREE"); g_obj_lf = e && e[0] ? atoi(e) != 0 : OBJ_LOCKFREE_DEFAULT; }
-    if (g_obj_lf) {
-        Obj *f = *(Obj *volatile *)&g_table[h];
+    int lf = __atomic_load_n(&g_obj_lf, __ATOMIC_RELAXED);
+    if (lf < 0) { const char *e = getenv("AG_OBJ_LOCKFREE"); lf = e && e[0] ? atoi(e) != 0 : OBJ_LOCKFREE_DEFAULT; __atomic_store_n(&g_obj_lf, lf, __ATOMIC_RELAXED); }
+    if (lf) {
+        Obj *f = __atomic_load_n(&g_table[h], __ATOMIC_ACQUIRE);
         while (f && f->key != key) f = f->next;
         if (f) return f;
     }
     AcquireSRWLockExclusive(&g_table_lock);
-    Obj *o = g_table[h];
+    Obj *o = __atomic_load_n(&g_table[h], __ATOMIC_RELAXED);
     while (o && o->key != key) o = o->next;
     if (!o) {
         o = calloc(1, sizeof *o);
         o->key = key;
         InitializeCriticalSection(&o->cs);
         InitializeConditionVariable(&o->cv);
-        o->next = g_table[h];
-        InterlockedExchangePointer((void *volatile *)&g_table[h], o);      /* published complete */
+        o->next = __atomic_load_n(&g_table[h], __ATOMIC_RELAXED);
+        __atomic_store_n(&g_table[h], o, __ATOMIC_RELEASE);      /* published complete */
     }
     ReleaseSRWLockExclusive(&g_table_lock);
     return o;
@@ -522,7 +524,7 @@ static void ev_signal(Ctx *c) {
     Obj *o = obj(A0);
     EnterCriticalSection(&o->cs);
     o->signaled = 1;
-    WakeAllConditionVariable(&o->cv);
+    if (o->waiters) WakeAllConditionVariable(&o->cv);
     LeaveCriticalSection(&o->cs);
 }
 /* Host-side access to guest events (used for the display's vsync event). */
@@ -531,7 +533,7 @@ void os_signal_event(uint64_t key) {
     Obj *o = obj(key);
     EnterCriticalSection(&o->cs);
     o->signaled = 1;
-    WakeAllConditionVariable(&o->cv);
+    if (o->waiters) WakeAllConditionVariable(&o->cv);
     LeaveCriticalSection(&o->cs);
 }
 static void ev_clear(Ctx *c) { Obj *o = obj(A0); EnterCriticalSection(&o->cs); o->signaled = 0; LeaveCriticalSection(&o->cs); }
@@ -539,7 +541,10 @@ static int ev_wait_ms(Obj *o, DWORD ms) {
     int ok = 1;
     EnterCriticalSection(&o->cs);
     while (!o->signaled) {
-        if (!SleepConditionVariableCS(&o->cv, &o->cs, ms)) { ok = o->signaled; break; }
+        o->waiters++;
+        BOOL woke = SleepConditionVariableCS(&o->cv, &o->cs, ms);
+        o->waiters--;
+        if (!woke) { ok = o->signaled; break; }
     }
     if (ok && o->autoclear) o->signaled = 0;
     LeaveCriticalSection(&o->cs);
@@ -562,7 +567,11 @@ static void sem_acquire(Ctx *c) {
     L1O("semaphore acquire", A0);
     Obj *o = obj(A0);
     EnterCriticalSection(&o->cs);
-    while (o->count <= 0) SleepConditionVariableCS(&o->cv, &o->cs, INFINITE);
+    while (o->count <= 0) {
+        o->waiters++;
+        SleepConditionVariableCS(&o->cv, &o->cs, INFINITE);
+        o->waiters--;
+    }
     o->count--;
     LeaveCriticalSection(&o->cs);
 }
@@ -571,7 +580,7 @@ static void sem_release(Ctx *c) {
     Obj *o = obj(A0);
     EnterCriticalSection(&o->cs);
     if (o->count < o->max) o->count++;               /* nn::os semaphores saturate at their maximum */
-    WakeConditionVariable(&o->cv);
+    if (o->waiters) WakeConditionVariable(&o->cv);
     LeaveCriticalSection(&o->cs);
 }
 /* [Recomps#1] ReleaseSemaphore(SemaphoreType *, int count): our game's form (the R2 boot deadlocked on it: the job system
@@ -583,7 +592,7 @@ static void sem_release_n(Ctx *c) {
     int n = (int)A1;
     EnterCriticalSection(&o->cs);
     while (n-- > 0 && o->count < o->max) o->count++;
-    WakeAllConditionVariable(&o->cv);
+    if (o->waiters) WakeAllConditionVariable(&o->cv);
     LeaveCriticalSection(&o->cs);
 }
 
@@ -596,7 +605,7 @@ static void mw_unlink(Ctx *c) {
     Obj *h = obj(A0);
     AcquireSRWLockExclusive(&g_table_lock);
     for (int b = 0; b < BUCKETS; b++)
-        for (Obj *m = g_table[b]; m; m = m->next)
+        for (Obj *m = __atomic_load_n(&g_table[b], __ATOMIC_RELAXED); m; m = m->next)
             for (int i = 0; i < m->holder_count; i++)
                 if (m->holders[i] == h) { m->holders[i] = m->holders[--m->holder_count]; i--; }
     ReleaseSRWLockExclusive(&g_table_lock);
@@ -624,9 +633,10 @@ static void CALLBACK fiber_main(void *arg) {
         hitch_cur_ctx(c);
         call_guest(c, o->fn);                         /* returns the fiber to switch to next, or null */
         uint64_t next = c->x[0];
-        if (next) obj(next)->tp = c->tpidr;
+        Obj *no = next ? obj(next) : NULL;
+        if (no) no->tp = c->tpidr;
         t_fiber = next;
-        SwitchToFiber(next ? obj(next)->fiber : t_thread_fiber);
+        SwitchToFiber(no ? no->fiber : t_thread_fiber);
     }
 }
 static void fib_init(Ctx *c) {                        /* (FiberType*, fn, arg, stack, stackSize, flags) */
@@ -638,16 +648,16 @@ static void fib_init(Ctx *c) {                        /* (FiberType*, fn, arg, s
 static void fib_switch(Ctx *c) {
     if (!t_thread_fiber) t_thread_fiber = ConvertThreadToFiber(NULL);
     uint64_t next = A0, self = t_fiber;
-    if (next) obj(next)->tp = c->tpidr;               /* the thread block (errno, ...) belongs to the host thread, not to the fiber */
+    Obj *no = next ? obj(next) : NULL;
+    if (no) no->tp = c->tpidr;                        /* the thread block (errno, ...) belongs to the host thread, not to the fiber */
     t_fiber = next;
-    if (next && !obj(next)->fiber) {                  /* [Recomps#1] say which fiber, instead of SwitchToFiber(NULL) reading address 0 */
-        Obj *n = obj(next);
+    if (no && !no->fiber) {                           /* [Recomps#1] say which fiber, instead of SwitchToFiber(NULL) reading address 0 */
         printf("\nSwitchToFiber(0x%llx) from %llx: no host fiber (entry %llx, stack %llx+%llx; %s)\n", (unsigned long long)next,
-               (unsigned long long)c->x[30], (unsigned long long)n->fn, (unsigned long long)n->stack, (unsigned long long)n->stack_size,
-               n->fn ? "initialised, then finalised" : "never initialised at this address");
+               (unsigned long long)c->x[30], (unsigned long long)no->fn, (unsigned long long)no->stack, (unsigned long long)no->stack_size,
+               no->fn ? "initialised, then finalised" : "never initialised at this address");
         guest_trap("nn::os::SwitchToFiber to a fiber that has no host fiber", c->x[30] - 4);
     }
-    SwitchToFiber(next ? obj(next)->fiber : t_thread_fiber);
+    SwitchToFiber(no ? no->fiber : t_thread_fiber);
     if (self) c->tpidr = obj(self)->tp;               /* resumed, possibly by another thread */
     set_current_guest_ctx(c);                         /* the fiber that ran meanwhile left its own: crash dumps show this one */
     hitch_cur_ctx(c);
