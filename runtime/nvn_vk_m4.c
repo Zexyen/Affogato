@@ -121,14 +121,7 @@ static const char *vkc_file(const char *name) { static char p[4][260]; static LO
 static void compute_pipe_make(VStage *v);
 static uint64_t g_spv_unused;
 static int g_offline;                              /* --prepare-shaders: stages are translated and written to ..\cache\vk, no Vulkan device exists */
-static PFN_vkCmdSetColorBlendEnableEXT vkCmdSetColorBlendEnableEXT;
-static PFN_vkCmdSetColorBlendEquationEXT vkCmdSetColorBlendEquationEXT;
-static PFN_vkCmdSetColorBlendAdvancedEXT vkCmdSetColorBlendAdvancedEXT;
-static PFN_vkCmdSetColorWriteMaskEXT vkCmdSetColorWriteMaskEXT;
-static PFN_vkCmdSetPolygonModeEXT vkCmdSetPolygonModeEXT;
-static PFN_vkCmdSetAlphaToCoverageEnableEXT vkCmdSetAlphaToCoverageEnableEXT;
-static PFN_vkCmdSetDepthClampEnableEXT vkCmdSetDepthClampEnableEXT;
-static PFN_vkCmdSetSampleMaskEXT vkCmdSetSampleMaskEXT;
+/* PFN_vkCmdSet*EXT pointers are declared in nvn_vk_draw.c before nvn_vk_rec.c */
 
 /* ---------------------------------------------------------------- stages: machine code -> Vulkan GLSL -> SPIR-V -> module */
 /* [witchtime] issue 86: the fragment stages the option film_grain acts on, by the hash of their machine code
@@ -639,7 +632,8 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
 
 /* ---------------------------------------------------------------- pipelines */
 typedef struct { uint32_t vs, fs, chanmask, sample_mask; int32_t cfmt[8], dfmt; uint8_t topo_class, ncolor, samples, poly, a2c, dclamp, logic, sshade, blend_on, pad[3]; uint8_t blend[8][8]; } PKey;
-typedef struct Pipe { PKey k; VkPipeline p, p_fast; /* p_fast: the pipeline linked at once, after the optimised one took its place */ VkPipelineLayout layout; VkDescriptorSetLayout dl[2]; int nb[2], push0; VStage *vs, *fs; volatile LONG state; uint8_t recorded, predicted, used, libbed, lib_how; struct Pipe *next; VStage *tcs, *tes; uint32_t patch; uint8_t warm; /* [witchtime] warm_main: the pipeline is not kept */ VStage *gs; /* a pipeline with a geometry stage (ext_pipe_get), as the tessellated ones */ } Pipe;      /* tcs, tes, patch: [witchtime] a tessellated pipeline (ext_pipe_get), never in g_pipes / pipes.bin */      /* libbed: linked from libraries (layout and set layouts belong to the pair library); lib_how: 0 the pair library was there, 1 compiled by this build, 2 waited for */      /* state: 0 queued for a worker, 1 being made, 2 made */
+_Static_assert(__builtin_offsetof(PKey, blend) == 64 && sizeof(PKey) == __builtin_offsetof(PKey, blend) + sizeof(((PKey *)0)->blend), "PKey EDS3 prefix layout");
+typedef struct Pipe { PKey k; VkPipeline p, p_fast; /* p_fast: the pipeline linked at once, after the optimised one took its place */ VkPipelineLayout layout; VkDescriptorSetLayout dl[2]; VkDescriptorUpdateTemplate ut0, ut1; int nb[2], push0; VStage *vs, *fs; volatile LONG state; uint8_t recorded, predicted, used, libbed, lib_how; struct Pipe *next; VStage *tcs, *tes; uint32_t patch; uint8_t warm; /* [witchtime] warm_main: the pipeline is not kept */ VStage *gs; /* a pipeline with a geometry stage (ext_pipe_get), as the tessellated ones */ } Pipe;      /* tcs, tes, patch: [witchtime] a tessellated pipeline (ext_pipe_get), never in g_pipes / pipes.bin */      /* libbed: linked from libraries (layout and set layouts belong to the pair library); lib_how: 0 the pair library was there, 1 compiled by this build, 2 waited for */      /* state: 0 queued for a worker, 1 being made, 2 made */
 static Pipe *g_pipes[1024];
 static void pkey_targets(PKey *k);
 static int pkey_targets_of(PKey *k, int ncol, const TargetRef *col, const TargetRef *depth);
@@ -1700,17 +1694,18 @@ static Pipe *ext_pipe_get(const PKey *k, VStage *vs, VStage *gs, VStage *tcs, VS
 static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
     /* [Recomps#1] finding 93 + render-thread direct-mapped cache: hits skip byte-wise FNV and g_sh_lock
      * even when alternating between pipelines within a pass (render thread only; pipelines live until shutdown). */
-    static Pipe *last, *rt_cache[512];
-    if (last && last->state == 2 && last->used && !memcmp(&last->k, k, sizeof *k)) return last;
+    static Pipe *last, *rt_cache[4096];
+    const size_t klen = D.has_eds3 ? __builtin_offsetof(PKey, blend) : sizeof *k;
+    if (last && last->state == 2 && last->used && !memcmp(&last->k, k, klen)) return last;
     uint64_t rh = 0xcbf29ce484222325ULL;
     {   const uint8_t *kp = (const uint8_t *)k;
-        size_t i = 0;
-        for (; i + 8 <= sizeof *k; i += 8) { uint64_t w; memcpy(&w, kp + i, 8); rh = (rh ^ w) * 0x9E3779B97F4A7C15ull; rh ^= rh >> 29; }
-        for (; i < sizeof *k; i++) rh = (rh ^ kp[i]) * 0x100000001B3ULL;
+        for (size_t i = 0; i + 8 <= klen; i += 8) { uint64_t w; memcpy(&w, kp + i, 8); rh = (rh ^ w) * 0x9E3779B97F4A7C15ull; rh ^= rh >> 29; }
     }
-    unsigned rslot = (unsigned)(rh >> 23) & 511;
+    unsigned rslot = (unsigned)(rh >> 23) & 4095;
     Pipe *rc = rt_cache[rslot];
-    if (rc && rc->state == 2 && rc->used && !memcmp(&rc->k, k, sizeof *k)) { last = rc; return rc; }
+    if (rc && rc->state == 2 && rc->used && !memcmp(&rc->k, k, klen)) { last = rc; return rc; }
+    PKey ck;
+    if (D.has_eds3) { memcpy(&ck, k, __builtin_offsetof(PKey, blend)); memset(ck.blend, 0, sizeof ck.blend); k = &ck; }
     uint64_t h = fnv(0xcbf29ce484222325ULL, k, sizeof *k);
     int mine = 0, waited = 0;
     LONG64 t0 = 0;
@@ -2732,20 +2727,26 @@ static void prewarm_start(void) {
  * follows then finds them made, waits for the one being made, or makes a queued one itself: the work of a frame that needs
  * many new pipelines at once (the first frame of a fight) is spread over all cores instead of done one by one at the draws.
  * Not followed: integer texture formats (taken as bound now) and, without extended dynamic state 3, anything. */
-typedef struct { Prog *prog[5]; uint32_t patch; int ncol, nattr, sig_ok, attr_new; TargetRef col[8], depth; uint32_t vattr[32], ints, sints, sig_tag; uint8_t logic; PKey sig; uint32_t vstream[64], vbuf_on; uint32_t tex_int[2], tex_sint[2]; TexPool *tpool; } Scan;      /* vstream, vbuf_on (finding 116): {stride, divisor} per stream, streams with a buffer */
+typedef struct { Prog *prog[5], *last_p0, *last_p1; uint32_t patch; int ncol, nattr, sig_ok, attr_new, last_ok; TargetRef col[8], depth; uint32_t vattr[32], ints, sints, sig_tag; uint8_t logic, last_tc, last_logic; uint32_t last_sig, last_ints, last_sints, last_ti[2], last_tsi[2]; PKey sig; uint32_t vstream[64], vbuf_on; uint32_t tex_int[2], tex_sint[2]; TexPool *tpool; } Scan;      /* vstream, vbuf_on (finding 116): {stride, divisor} per stream, streams with a buffer */
 static uint64_t g_scan_seen[8192];
-static struct { LONG64 gen1; TexPool *tp; Tex *t; uint64_t nh; uint8_t isint; } g_scan_tm[1024];
+static struct { LONG64 gen1; TexPool *tp; Tex *t; uint32_t tid; uint8_t isint; } g_scan_tm[4096];
 static void scan_sig(Scan *s) {
     memset(&s->sig, 0, sizeof s->sig);
     s->sig_ok = pkey_targets_of(&s->sig, s->ncol, s->col, &s->depth) && (s->ncol || s->depth.tex);
-    s->sig_tag = (uint32_t)fnv(0xcbf29ce484222325ULL, &s->sig, sizeof s->sig);
+    uint64_t h = 0xcbf29ce484222325ULL;
+    const uint8_t *kp = (const uint8_t *)&s->sig + __builtin_offsetof(PKey, cfmt);
+    for (size_t i = 0; i < 40; i += 8) { uint64_t w; memcpy(&w, kp + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
+    s->sig_tag = (uint32_t)h;
 }
 static void scan_begin(Scan *s) {
     for (int i = 0; i < 5; i++) s->prog[i] = R.prog[i];
+    s->last_ok = 0;
     s->patch = R.patch; s->ncol = R.ncol; memcpy(s->col, R.col, sizeof s->col); s->depth = R.depth;
     s->nattr = R.nattr; memcpy(s->vattr, R.vattr, sizeof s->vattr); s->attr_new = 1; s->logic = R.logic;
-    memcpy(s->vstream, R.vstream, sizeof s->vstream); s->vbuf_on = 0;
-    for (int i = 0; i < 32; i++) if (R.vbuf[i].addr && R.vbuf[i].size) s->vbuf_on |= 1u << i;
+    if (!D.has_vids) {
+        memcpy(s->vstream, R.vstream, sizeof s->vstream); s->vbuf_on = 0;
+        for (int i = 0; i < 32; i++) if (R.vbuf[i].addr && R.vbuf[i].size) s->vbuf_on |= 1u << i;
+    }
     s->tex_int[0] = R.tex_int[0]; s->tex_int[1] = R.tex_int[1];
     s->tex_sint[0] = R.tex_sint[0]; s->tex_sint[1] = R.tex_sint[1];
     s->tpool = R.tpool;
@@ -2783,6 +2784,11 @@ static void scan_draw(Scan *s, unsigned prim) {
         }
     }
     uint8_t tc = tess ? 3 : tclass[prim];
+    if (!tess && !p2 && D.has_vids && s->last_ok && s->last_p0 == p0 && s->last_p1 == p1 &&
+        s->last_sig == s->sig_tag && s->last_tc == tc && s->last_logic == s->logic &&
+        s->last_ints == s->ints && s->last_sints == s->sints &&
+        s->last_ti[0] == s->tex_int[0] && s->last_ti[1] == s->tex_int[1] &&
+        s->last_tsi[0] == s->tex_sint[0] && s->last_tsi[1] == s->tex_sint[1]) return;
     uint64_t tag = 0xcbf29ce484222325ULL;
 #define SCK(v) (tag = (tag ^ (uint64_t)(v)) * 0x9E3779B97F4A7C15ull, tag ^= tag >> 29)
     SCK((uint64_t)(uintptr_t)p0->st[0].code ^ ((uint64_t)p0->serial << 44));
@@ -2808,7 +2814,13 @@ static void scan_draw(Scan *s, unsigned prim) {
         tag = (tag ^ (uint64_t)vl * 0x9E3779B97F4A7C15ull) | 1;
     }
     unsigned slot = (unsigned)(tag >> 20) & 8191;
-    if (g_scan_seen[slot] == tag) return;
+    if (g_scan_seen[slot] == tag) {
+        if (!tess && !p2 && D.has_vids) {
+            s->last_ok = 1; s->last_p0 = p0; s->last_p1 = p1; s->last_sig = s->sig_tag; s->last_tc = tc; s->last_logic = s->logic;
+            s->last_ints = s->ints; s->last_sints = s->sints; s->last_ti[0] = s->tex_int[0]; s->last_ti[1] = s->tex_int[1]; s->last_tsi[0] = s->tex_sint[0]; s->last_tsi[1] = s->tex_sint[1];
+        }
+        return;
+    }
     g_scan_seen[slot] = tag;
     uint32_t key0[4] = {s->ints, s->sints, s->tex_int[0], s->tex_sint[0]}, key1[4] = {0, 0, s->tex_int[1], s->tex_sint[1]};
     VStage *vs = p0->st[0].vk, *fs = p1 ? p1->st[1].vk : NULL;
@@ -2932,19 +2944,22 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
                     uint64_t h;
                     unsigned u = (unsigned)(first + i);
                     memcpy(&h, BLOB(m) + i * 8, 8);
-                    unsigned sl = (unsigned)((h * 0x9E3779B97F4A7C15ull) >> 54) & 1023u;
                     int isint = 0;
-                    if (g_scan_tm[sl].gen1 == gen1 && g_scan_tm[sl].tp == s->tpool && g_scan_tm[sl].nh == h && (!g_scan_tm[sl].t || !g_scan_tm[sl].t->dead)) {
-                        isint = g_scan_tm[sl].isint;
-                    } else {
-                        Tex *t = NULL; View v;
-                        if (s->tpool && (nvn_front_handle(s->tpool, NULL, h, &t, &v, NULL) & 1) && t && !t->dead) {
-                            int nf = (v.set & 0x84) == 0x84 && v.format ? v.format : t->b.format;
-                            int k = nf >= 0x6D ? nf - 0x6D : (nf - 1) % 12;
-                            if (((nf >= 1 && nf <= 0x30) || (nf >= 0x6D && nf <= 0x78)) && (k == 2 || k == 3 || k == 7 || k == 8 || k == 10 || k == 11)) isint = k == 3 || k == 8 || k == 11 ? 2 : 1;
-                            if (nf == 0x3E) isint = 1;
+                    if (h) {
+                        uint32_t tid = (uint32_t)h & 0xfffffu;
+                        unsigned sl = (unsigned)((tid * 2654435761u) >> 20) & 4095u;
+                        if (g_scan_tm[sl].gen1 == gen1 && g_scan_tm[sl].tp == s->tpool && g_scan_tm[sl].tid == tid && (!g_scan_tm[sl].t || !g_scan_tm[sl].t->dead)) {
+                            isint = g_scan_tm[sl].isint;
+                        } else {
+                            Tex *t = NULL; View v;
+                            if (s->tpool && (nvn_front_handle(s->tpool, NULL, h, &t, &v, NULL) & 1) && t && !t->dead) {
+                                int nf = (v.set & 0x84) == 0x84 && v.format ? v.format : t->b.format;
+                                int k = nf >= 0x6D ? nf - 0x6D : (nf - 1) % 12;
+                                if (((nf >= 1 && nf <= 0x30) || (nf >= 0x6D && nf <= 0x78)) && (k == 2 || k == 3 || k == 7 || k == 8 || k == 10 || k == 11)) isint = k == 3 || k == 8 || k == 11 ? 2 : 1;
+                                if (nf == 0x3E) isint = 1;
+                            }
+                            g_scan_tm[sl].gen1 = gen1; g_scan_tm[sl].tp = s->tpool; g_scan_tm[sl].t = t; g_scan_tm[sl].tid = tid; g_scan_tm[sl].isint = (uint8_t)isint;
                         }
-                        g_scan_tm[sl].gen1 = gen1; g_scan_tm[sl].tp = s->tpool; g_scan_tm[sl].t = t; g_scan_tm[sl].nh = h; g_scan_tm[sl].isint = (uint8_t)isint;
                     }
                     s->tex_int[stage] = (s->tex_int[stage] & ~(1u << u)) | ((uint32_t)(isint != 0) << u);
                     s->tex_sint[stage] = (s->tex_sint[stage] & ~(1u << u)) | ((uint32_t)(isint == 2) << u);
@@ -2961,7 +2976,11 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
             scan_sig(s);
             break;
         }
-        case OP_VATTR: s->nattr = (int)a[0] < 32 ? (int)a[0] : 32; memcpy(s->vattr, BLOB(m), (size_t)s->nattr * 4); s->attr_new = 1; break;
+        case OP_VATTR: {
+            int n = (int)a[0] < 32 ? (int)a[0] : 32;
+            if (n != s->nattr || (n && memcmp(s->vattr, BLOB(m), (size_t)n * 4))) { s->nattr = n; if (n) memcpy(s->vattr, BLOB(m), (size_t)n * 4); s->attr_new = 1; }
+            break;
+        }
         case OP_VBUF: if (!D.has_vids) for (int i = 0; i < (int)a[1] && (int)a[0] + i < 32; i++) { uint64_t r2[2]; memcpy(r2, BLOB(m) + i * 16, 16); if (r2[0] && r2[1]) s->vbuf_on |= 1u << (a[0] + i); else s->vbuf_on &= ~(1u << (a[0] + i)); } break;
         case OP_VSTREAM: if (!D.has_vids) for (int i = 0; i < (int)a[0] && i < 32; i++) memcpy(&s->vstream[i * 2], BLOB(m) + i * 8, 8); break;
         case OP_COLOR: s->logic = ((const uint8_t *)&a[0])[1]; break;

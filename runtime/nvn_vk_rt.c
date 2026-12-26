@@ -1093,6 +1093,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
         if (l) {
             if (l->skip) continue;
             if (l != xfb_l) {
+                rc_flush();
                 if (xfb_active) { rt_EndXfb(R.cmd, 0, 0, NULL, NULL); xfb_active = 0; }
                 dst = l->geo.vb.buf;
                 VkDeviceSize o = (VkDeviceSize)l->verts * (RT_VF * 4), size = l->geo.vb.size - o;
@@ -1149,9 +1150,9 @@ static void rt_scratch_room(uint64_t need) {
     H.scratch = rt_buf(need + need / 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0);
 }
 static void rt_build_barrier(void) {
-    rc_flush();
     fsr_barrier(VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
                 VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+    rc_flush();                                    /* flush after the barrier so unwrapped rt_BuildAs records after it */
 }
 static void rt_split_dispatch(RtBuf *pvis, RtBuf *pback, uint32_t base_tri, uint32_t tris, uint32_t cull_tris, const float *cam) {
     uint64_t need = (uint64_t)tris * 36;

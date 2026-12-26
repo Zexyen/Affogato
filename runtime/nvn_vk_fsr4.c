@@ -176,8 +176,7 @@ static int fsr4_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset)
     }
     vt_layout(mv, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);      /* AMD: inputs read-only, the output general (as FI_OUT is) */
     struct ffxDispatchDescUpscale d; memset(&d, 0, sizeof d);
-    rc_flush();                                    /* the SDK records into the command buffer itself */
-    d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE; d.commandList = R.cmd;
+    d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
     if (vc->gfmt) {                                /* color_depth = 16: the scene's colour goes in as an RGBA16F copy, in vc's layout */
         VkImageLayout l0 = vc->layout;
         if (!A4.col16.vt || A4.col16.vt->w != vc->w || A4.col16.vt->h != vc->h) { if (A4.col16.vt) vt_garbage(A4.col16.vt); fsr_img(&A4.col16, VK_FORMAT_R16G16B16A16_SFLOAT, vc->w, vc->h, 1, 0); }
@@ -197,6 +196,8 @@ static int fsr4_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset)
         if (!(zn > 0) || !(zf > zn)) { zn = 0.1f; zf = 5000.0f; }
         d.cameraNear = zn; d.cameraFar = zf; d.cameraFovAngleVertical = 2.0f * atanf(F.k.deviceToViewDepth[3]);
     }
+    rc_flush();                                    /* the SDK records into the command buffer itself (after optional 16-bit blit/vt_layout) */
+    d.commandList = R.cmd;
     ffxReturnCode_t r = A4.dispatch(&A4.cur->c, &d.header);
     R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;      /* AMD leaves bindings of its own in the command buffer */
     vt_layout(mv, VK_IMAGE_LAYOUT_GENERAL);

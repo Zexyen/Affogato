@@ -201,8 +201,7 @@ static void fga_prepare(VTex *vd, int w, int h, int reset) {
     ffxReturnCode_t r = A4.configure(&GA.c, &cf.header);
     if (r != FFX_API_RETURN_OK) { fga_off("AMD's frame generation took no setup without its swapchain", r); return; }
     struct ffxDispatchDescFrameGenerationPrepareV2 p; memset(&p, 0, sizeof p);
-    rc_flush();                                    /* the SDK records into the command buffer itself */
-    p.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2; p.frameID = G.id; p.commandList = R.cmd;
+    p.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2; p.frameID = G.id;
     p.renderSize.width = (uint32_t)w; p.renderSize.height = (uint32_t)h;
     p.jitterOffset.x = F.k.jitterOffset[0]; p.jitterOffset.y = F.k.jitterOffset[1]; p.motionVectorScale.x = (float)w; p.motionVectorScale.y = (float)h;      /* as FSR 4 takes them (nvn_vk_fsr4.c) */
     p.frameTimeDelta = F.k.deltaTime * 1000.0f; p.reset = reset != 0; p.viewSpaceToMetersFactor = 1.0f;
@@ -213,6 +212,8 @@ static void fga_prepare(VTex *vd, int w, int h, int reset) {
     {   const float *m = F.c3;                     /* c3: the view matrix in rows [0..15], its inverse in [48..63] (fsr_run) */
         p.cameraRight[0] = m[0]; p.cameraRight[1] = m[1]; p.cameraRight[2] = m[2]; p.cameraUp[0] = m[4]; p.cameraUp[1] = m[5]; p.cameraUp[2] = m[6];
         p.cameraForward[0] = -m[8]; p.cameraForward[1] = -m[9]; p.cameraForward[2] = -m[10]; p.cameraPosition[0] = m[51]; p.cameraPosition[1] = m[55]; p.cameraPosition[2] = m[59]; }
+    rc_flush();                                    /* the SDK records into the command buffer itself (after vt_layout) */
+    p.commandList = R.cmd;
     r = bad ? FFX_API_RETURN_ERROR_PARAMETER : A4.dispatch(&GA.c, &p.header);
     R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;      /* AMD leaves bindings of its own in the command buffer */
     vt_layout(mv, VK_IMAGE_LAYOUT_GENERAL);
@@ -224,8 +225,7 @@ static int fga_run(VTex *vt, VTex *out, int reset) {
     int bad = 0;
     if (GA.ok != 1 || !GA.c || GA.prep != G.scene_frame || GA.dw != vt->w || GA.dh != vt->h || GA.fmt != vt->fmt) return 0;      /* (a new window size: the context follows at the next scene) */
     struct ffxDispatchDescFrameGeneration d; memset(&d, 0, sizeof d);
-    rc_flush();
-    d.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION; d.commandList = R.cmd;
+    d.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;
     /* An sRGB window texture: AMD reads the frame through sRGB views (linear values) and writes its picture in those LINEAR
      * values, not encoded (far too dark on an Intel Arc in Hotel Luigi). So it writes into G.lin, an image made UNORM, and a
      * blit from there into the sRGB `out` encodes them. */
@@ -237,6 +237,8 @@ static int fga_run(VTex *vt, VTex *out, int reset) {
     d.outputs[0] = fsr4_res(dst, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, &bad); d.outputs[0].description.usage |= FFX_API_RESOURCE_USAGE_RENDERTARGET;
     d.numGeneratedFrames = 1; d.reset = reset != 0; d.backbufferTransferFunction = vt_hdr(vt) ? FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB : FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB; d.minMaxLuminance[1] = vt_hdr(vt) && g_hdr_var ? 80.0f * (float)(g_hdr_var & 0xffff) / 8.0f : 200.0f;      /* (scRGB: 1.0 is 80 nits) */
     d.generationRect.width = vt->w; d.generationRect.height = vt->h; d.frameID = G.id;
+    rc_flush();                                    /* the SDK records into the command buffer itself (after fg_copy + vt_layout) */
+    d.commandList = R.cmd;
     ffxReturnCode_t r = bad ? FFX_API_RETURN_ERROR_PARAMETER : A4.dispatch(&GA.c, &d.header);
     R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;
     if (r != FFX_API_RETURN_OK) { fga_off("AMD's frame generation pass failed", r); return 0; }
