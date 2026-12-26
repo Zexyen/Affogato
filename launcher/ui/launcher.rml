@@ -33,7 +33,7 @@
 			<p class="hero-desc">{{ status_line }}</p>
 			<div class="status-pill" data-class-ready="built &amp;&amp; !stale" data-class-bad="status_bad">
 				<div class="dot"></div>
-				<span>{{ built &amp;&amp; !stale ? 'Ready to play' : stale ? 'Rebuild required after update' : 'Setup required' }}</span>
+				<span>{{ built &amp;&amp; !stale ? 'Ready to play' : stale ? 'Rebuild required' : 'Setup required' }}</span>
 			</div>
 		</div>
 	</div>

@@ -542,17 +542,22 @@ pub struct Switches {
     pub names: Vec<String>,
     /// blocks patched into main.elf (on, not switches): code mods on for the whole run
     pub patched: usize,
+    /// the files of those blocks (norm_key)
+    pub patched_files: Vec<String>,
 }
 
 const SWITCHES_HEAD: &str = "# Affogato: code mods compiled in as switches (agbuild mods step, tools/agbuild/src/pchtxt.rs)\n";
 
 impl Switches {
     /// the file beside main.elf (main.switches) the lift reads: `s <default> <mod> <file> <block> <mod's name>` (tabs),
-    /// `w <offset> <switch> <word>`
+    /// `w <offset> <switch> <word>`, `p <blocks patched in>`, `f <file of one>`
     pub fn to_text(&self) -> String {
         let mut t = String::from(SWITCHES_HEAD);
         if self.patched > 0 {
             t += &format!("p {}\n", self.patched);
+        }
+        for f in &self.patched_files {
+            t += &format!("f {}\n", f.replace(['\n', '\r'], " "));
         }
         for (i, (d, k)) in self.keys.iter().enumerate() {
             let f: Vec<String> = k.iter().chain(self.names.get(i)).map(|s| s.replace(['\t', '\n', '\r'], " ")).collect();
@@ -581,6 +586,8 @@ impl Switches {
                 sw.names.push(name.to_string());
             } else if let Some(r) = l.strip_prefix("p ") {
                 sw.patched = r.parse().map_err(|_| bad())?;
+            } else if let Some(r) = l.strip_prefix("f ") {
+                sw.patched_files.push(r.to_string());
             } else if let Some(r) = l.strip_prefix("w ") {
                 let f: Vec<&str> = r.split(' ').collect();
                 let [o, k, w] = f[..] else { return Err(bad()) };
@@ -610,6 +617,20 @@ impl Switches {
     pub fn on(&self, settings: &HashMap<String, bool>) -> Vec<bool> {
         let get = |k: &str, d: bool| *settings.get(k).unwrap_or(&d);
         self.keys.iter().map(|(d, [m, f, b])| get(m, true) && get(f, true) && get(b, *d)).collect()
+    }
+
+    /// the mods still on in this build whose file is no longer in the mods folder: only a rebuild takes them out
+    pub fn gone(&self, folder: &Path, settings: &HashMap<String, bool>) -> Vec<String> {
+        let files: Vec<String> = find_mods(folder).iter().map(|p| norm_key(&rel(folder, p))).collect();
+        let on = self.on(settings);
+        let switched = self.keys.iter().zip(&self.names).zip(on).filter(|(_, on)| *on).map(|(((_, k), name), _)| (&k[1], name.clone()));
+        let mut out: Vec<String> = Vec::new();
+        for (file, name) in switched.chain(self.patched_files.iter().map(|f| (f, mod_of(f)))) {
+            if !files.contains(file) && !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        out
     }
 
     /// the words of the switches on, written into an ELF of main (the Android table runs main's code in place: no lift)
@@ -716,6 +737,8 @@ pub fn split(elf: &[u8], blocks: Vec<Blk>) -> (Vec<Mod>, Switches) {
         }
     }
     sw.patched = build.len();
+    sw.patched_files = build.iter().map(|b| norm_key(&b.0)).collect();
+    sw.patched_files.dedup();
     (build, sw)
 }
 
@@ -750,9 +773,11 @@ fn has_romfs(m: &Path) -> bool {
 /// every mod, file and block with its switch: the launcher's Mods window (`agbuild mods-tree`). With `compiled` (the
 /// switches the game was linked with, build/main.switches): a mod line ends in `switch` when every block of its code is one
 /// of them, so switching the mod needs no rebuild. Only while the mods as they are now give those same switches: a
-/// mod file changed since (other bytes, a new block) needs a rebuild to be switched.
+/// mod file changed since (other bytes, a new block) needs a rebuild to be switched. A `gone` line names each mod that is
+/// still in the build but no longer in the folder.
 pub fn tree(folder: &Path, main_nso: Option<&Path>, settings: &HashMap<String, bool>, compiled: Option<&Switches>) -> R<Vec<String>> {
     let want = main_nso.map(nso_build_id).transpose()?;
+    let gone = compiled.map(|c| c.gone(folder, settings)).unwrap_or_default();
     let compiled = compiled.filter(|c| {
         !c.keys.is_empty()
             && main_nso.is_some_and(|nso| {
@@ -852,6 +877,7 @@ pub fn tree(folder: &Path, main_nso: Option<&Path>, settings: &HashMap<String, b
     for l in lines.iter_mut().filter(|l| l[0] == "mod" && live.get(&l[1]) == Some(&true)) {
         l.push("switch".into());
     }
+    lines.extend(gone.into_iter().map(|m| vec!["gone".into(), m]));
     match load_mods(folder, main_nso, settings) {
         Ok(mods) => lines.push(vec!["state".into(), fingerprint(&mods).unwrap_or_else(|| "none".into()), String::new()]),
         Err(ModError(e)) => lines.push(vec!["state".into(), "error".into(), e]),
@@ -1452,6 +1478,26 @@ mod tests {
         assert_eq!(flags(Some(&sw)), ["a false", "b false", "c false"]);
         put("c/exefs/z.pchtxt", &format!("// Z\n@enabled\n{:08X} 1F2003D5\n", 0x10));
         assert_eq!(flags(Some(&sw)), ["a true", "b false", "c true"]);
+        // a mod deleted since the build is still in it, a switch as well as one patched in; not when it is off
+        let gone = |ini: &str| {
+            fs::write(dir.join("mods.ini"), ini).unwrap();
+            let t = tree(&dir, Some(&nso_p), &read_settings(&dir.join("mods.ini")), Some(&sw)).unwrap();
+            t.iter().filter_map(|l| l.strip_prefix("gone\t").map(String::from)).collect::<Vec<_>>()
+        };
+        assert!(gone("").is_empty());
+        for m in ["a", "b", "c"] {
+            fs::rename(dir.join(m), dir.join(format!("{}.kept", m))).unwrap();
+            for f in fs::read_dir(dir.join(format!("{}.kept/exefs", m))).unwrap().flatten() {
+                fs::rename(f.path(), f.path().with_extension("off")).unwrap();
+            }
+        }
+        assert_eq!(gone(""), ["a", "c", "b"]);
+        assert_eq!(gone("[mods]\nc = off\n"), ["a", "b"]);
+        assert_eq!(sw.gone(&dir.join("none"), &HashMap::new()), ["a", "c", "b"]); // the whole mods folder deleted
+        for (m, f) in [("a", "x"), ("b", "y"), ("c", "z")] {
+            fs::rename(dir.join(format!("{}.kept", m)), dir.join(m)).unwrap();
+            fs::rename(dir.join(format!("{}/exefs/{}.off", m, f)), dir.join(format!("{}/exefs/{}.pchtxt", m, f))).unwrap();
+        }
         // a file for another build: refused when on, left out when off
         fs::create_dir_all(dir.join("d/exefs")).unwrap();
         fs::write(dir.join("d/exefs/w.pchtxt"), "@nsobid-0123\n@enabled\n00000010 1F2003D5\n").unwrap();

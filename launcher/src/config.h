@@ -37,8 +37,9 @@ struct ModEntry {
 	bool builtin = false;               // one of project.h's GAME_BUILTIN_MODS: the game reads config/mods.ini itself, at its start
 	bool live = false;                  // its code is all switches the last build compiled in: on or off at the next start
 };
-// agbuild mods-tree: the mods the build would use. error: what went wrong, or empty.
-std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir, std::string& error);
+// agbuild mods-tree: the mods the build would use. error: what went wrong, or empty. gone: a code mod that is still built
+// into the game though its files were deleted (only a rebuild takes it out), or empty.
+std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir, std::string& error, std::string* gone = nullptr);
 
 bool file_exists(const std::string& path);
 // The build tool and the arguments before a command's own: agbuild (tools/agbuild; the release ships it in build/).

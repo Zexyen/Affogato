@@ -299,7 +299,7 @@ std::string run_capture(const std::vector<std::string>& argv, const std::string&
 #endif
 }
 
-std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir, std::string& error)
+std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir, std::string& error, std::string* gone)
 {
 	std::vector<ModEntry> mods;
 	error.clear();
@@ -314,7 +314,7 @@ std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir,
 	}
 	GAME_BUILTIN_MODS(BUILTIN)
 #undef BUILTIN
-	if (!file_exists(mods_dir))
+	if (!file_exists(mods_dir) && !file_exists(paths.build + "/main.switches"))   // (deleted whole: its mods are still built in)
 		return mods;
 	int code = 0;
 	std::vector<std::string> argv = build_command(paths.repo, "mods-tree");
@@ -357,6 +357,8 @@ std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir,
 			m.live = f.size() >= 7 && f[6] == "switch";
 			mods.push_back(m);
 		}
+		else if (f.size() >= 2 && f[0] == "gone" && gone && gone->empty())
+			*gone = f[1];
 		else if (f.size() >= 3 && f[0] == "state" && f[1] == "error")
 			error = f[2];
 	}
