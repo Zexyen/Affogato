@@ -190,9 +190,11 @@ static const Row k_rows[] = {
     {"ambient_occlusion", "Ambient occlusion", "Soft shadows where surfaces meet: corners, creases and the ground under characters, worked out from the scene's depth. Costs some GPU time.", "AG_AO", "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}, PG_GRAPHICS},      /* from Moon River #91 (nvn_vk_ao.c) */
     {"ambient_occlusion_strength", "Ambient occlusion: strength", "How dark the ambient occlusion gets. 100 % is the full effect; lower is subtler.", NULL, "75", A_LIVE, 0,
-     {"25", "50", "75", "100"}, {"25 %", "50 %", "75 %", "100 %"}, PG_GRAPHICS},
+     {"5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100"},
+     {"5 %", "10 %", "15 %", "20 %", "25 %", "30 %", "35 %", "40 %", "45 %", "50 %", "55 %", "60 %", "65 %", "70 %", "75 %", "80 %", "85 %", "90 %", "95 %", "100 %"}, PG_GRAPHICS},
     {"ambient_occlusion_radius", "Ambient occlusion: radius", "How far the shading reaches. Small keeps it to creases and contact shadows; large also darkens wide corners and the ground around characters.", NULL, "1", A_LIVE, 0,
-     {"0.25", "0.5", "1", "2"}, {"0.25 m", "0.5 m", "1 m", "2 m"}, PG_GRAPHICS},
+     {"0.1", "0.15", "0.2", "0.25", "0.3", "0.4", "0.5", "0.75", "1", "1.5", "2", "3", "4"},
+     {"0.1 m", "0.15 m", "0.2 m", "0.25 m", "0.3 m", "0.4 m", "0.5 m", "0.75 m", "1 m", "1.5 m", "2 m", "3 m", "4 m"}, PG_GRAPHICS},
     {"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU (edge-directed + neural filter). 2\xC3\x97 uses less VRAM; 4\xC3\x97 is sharpest for 4K. Applies live.", "AG_HUD_UPSCALE", "off", A_LIVE, 0,
      {"off", "2x", "4x"}, {"Off", "2\xC3\x97", "4\xC3\x97"}, PG_GRAPHICS},
     {"model_lod", "Model detail", "Highest: models keep their finest detail at any distance and far ones stay drawn. Weaker GPUs may lose frame rate.", "AG_MODEL_LOD", "game", A_MODEL, 0,

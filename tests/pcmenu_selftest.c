@@ -567,12 +567,14 @@ int main(int argc, char **argv) {
         assert(on >= 0 && g_shown[on] && row_count(on) == 2 && gfx_options()->ambient_occlusion == 0);
         change(on, 1, 0); assert(gfx_options()->ambient_occlusion == 1 && !row_restart(on) && gfx_ini_get("ambient_occlusion", v, sizeof v) && !strcmp(v, "on"));
         set_value(on, 0); assert(gfx_options()->ambient_occlusion == 0);
-        assert(st >= 0 && g_shown[st] && row_count(st) == 4 && gfx_options()->ao_strength == 0.75f && !strcmp(k_rows[st].val[g_cur[st]], "75"));
-        assert(ra >= 0 && g_shown[ra] && row_count(ra) == 4 && gfx_options()->ao_radius == 1.0f && !strcmp(k_rows[ra].val[g_cur[ra]], "1"));
-        change(st, 1, 0); assert(gfx_options()->ao_strength == 1.0f && !row_restart(st));
-        set_value(ra, 1); assert(gfx_options()->ao_radius == 0.5f && !row_restart(ra));
+        assert(st >= 0 && g_shown[st] && row_count(st) == 20 && gfx_options()->ao_strength == 0.75f && !strcmp(k_rows[st].val[g_cur[st]], "75"));
+        assert(ra >= 0 && g_shown[ra] && row_count(ra) == 13 && gfx_options()->ao_radius == 1.0f && !strcmp(k_rows[ra].val[g_cur[ra]], "1"));
+        change(st, 1, 0); assert(gfx_options()->ao_strength == 0.8f && !row_restart(st));      /* steps of 5 % (Moon River #90) */
+        set_value(st, 0); assert(gfx_options()->ao_strength == 0.05f && gfx_ini_get("ambient_occlusion_strength", v, sizeof v) && !strcmp(v, "5"));
+        set_value(ra, 6); assert(gfx_options()->ao_radius == 0.5f && !row_restart(ra));
+        set_value(ra, 0); assert(gfx_options()->ao_radius == 0.1f && gfx_ini_get("ambient_occlusion_radius", v, sizeof v) && !strcmp(v, "0.1"));
         assert(gfx_option_set("ambient_occlusion_strength", "nan") && gfx_options()->ao_strength == 0.0f && gfx_option_set("ambient_occlusion_radius", "nan") && gfx_options()->ao_radius == 0.1f);
-        set_value(st, 2); set_value(ra, 2); assert(gfx_options()->ao_strength == 0.75f && gfx_options()->ao_radius == 1.0f);
+        set_value(st, 14); set_value(ra, 8); assert(gfx_options()->ao_strength == 0.75f && gfx_options()->ao_radius == 1.0f);
     }
     {   /* audio_output (next start) and volume (live, 0 .. 200 %) */
         int ao = row_of("audio_output"), vo = row_of("volume");
