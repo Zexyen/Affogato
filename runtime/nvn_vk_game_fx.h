@@ -4,8 +4,9 @@
  * games/<slug>/runtime/game_fx.h, which comes first; it also #defines the name of a function it has (#define game_shadow_map
  * game_shadow_map), so the default here is left out. */
 enum { FX_GRAIN = 1, FX_DOWN,                      /* what game_stage_fx names: the tone map (with the film grain, if any), the bloom's first step */
-       FX_TAA_T0, FX_TAA_T1, FX_DOF };             /* for a game with these passes (from Hotel Luigi): its own temporal anti-aliasing, reading the scene at texture unit 0 / 1;
-                                                    * the depth of field blended onto what that wrote (nvn_vk_fsr.c fsr_dof_target) */
+       FX_TAA_T0, FX_TAA_T1, FX_DOF, FX_RESOLVE };             /* for a game with these passes (from Hotel Luigi): its own temporal anti-aliasing, reading the scene at texture unit 0 / 1;
+                                                    * the depth of field blended onto what that wrote (nvn_vk_fsr.c fsr_dof_target).
+                                                    * FX_RESOLVE: GAME_AO_RESOLVE below */
 #if __has_include("game_fx.h")
 #include "game_fx.h"
 #endif
@@ -169,6 +170,27 @@ static int game_shadow_map(int format, int target, int w, int h, int layers) {
 static int game_ao_opaque(int depth_test, unsigned func, int depth_write, int blend) {
     return depth_test && (func == 3 || (depth_write && !blend));
 }
+#endif
+
+/* 1: the opaque scene is finished at one full-screen draw that reads it into a second colour target (game_stage_fx FX_RESOLVE), and
+ * AO goes on right before that draw; a frame without it gets none (Witch Time: the fog is laid over there). */
+#ifndef GAME_AO_RESOLVE
+#define GAME_AO_RESOLVE 0
+#endif
+/* the visibility's power, as GLSL text: 1.5 on a display-referred scene (GAME_SCENE_LDR), 3.3 on linear light for the same look */
+#ifndef GAME_AO_POWER
+#define GAME_AO_POWER "1.5"
+#endif
+
+/* 1: a tessellation stage's subgroup shuffles read its own value on every GPU: a subgroup's lanes are other vertices there, not the
+ * quad the game means (Witch Time #207: clouds displaced by a neighbour's noise, slivers between the patches). */
+#ifndef GAME_TESS_LONE_LANE
+#define GAME_TESS_LONE_LANE 0
+#endif
+/* Fragment stages with only forward jumps that run their blocks in order, without the dispatcher's loop (MxIn.seq_all): a full-screen
+ * filter whose loop costs a GPU a lot. Named by the length of its code and hash (AG_VK_GLSLDUMP); 1 for each. */
+#ifndef game_fs_in_order
+static int game_fs_in_order(int code_len, uint64_t hash) { (void)code_len; (void)hash; return 0; }
 #endif
 
 /* Motion vectors of moving objects: the vertex stage's constant buffers (NVN's bindings + 3) that hold the camera and an object's

@@ -5,6 +5,7 @@
 #include "plat.h"
 #include "runtime.h"
 #include "hostrt.h"
+#include "native.h"
 
 #define FILE_OFF 0x1000ULL
 #include "sdklift.h"               /* [Recomps#1] SDK_BASE / SDK_IMAGE_SIZE for the dispatch range below */
@@ -234,6 +235,7 @@ static void bad_icall(Ctx *c, uint64_t addr) {
 void call_indirect(Ctx *c, uint64_t addr) {
     if (g_icall_mode) icall_record(c, addr);
     if (addr - GUEST_BASE < IMAGE_SIZE) {            /* P3: the common case first (a function of main); the ranges tested below do not overlap it */
+        if (ag_native_enter(c, addr)) return;        /* [witchtime] main's own code in place (native.c) */
         void (*fn)(Ctx *) = lookup_guest(addr);
         if (!fn) bad_icall(c, addr);                      /* [Recomps#1] reports the objects behind the call, then traps */
         fn(c);
@@ -499,7 +501,7 @@ void report_and_exit(int code) {
 /* who asked: the guest functions on the host stack of the trapping thread, and host frames (lifted SDK code is in
  * game.so: addr2line). Printed before the exception is raised, which loses the frames. */
 static void trap_stack(void) {
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__ANDROID__)      /* execinfo.h is Android 13+ */
     void *pcs[96]; int backtrace(void **, int);
     int n = backtrace(pcs, 96);
     uint64_t last = 0;
@@ -533,13 +535,31 @@ void guest_svc(Ctx *c, uint32_t number) {
  * return when it takes the fault; otherwise the crash report goes on */
 void (*host_fault_hook)(unsigned long code, const char *what);
 #ifndef _WIN32
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#include <ucontext.h>
+static int backtrace(void **pcs, int n) { (void)pcs; (void)n; return 0; }   /* [witchtime] execinfo.h is Android 13+: no host chain in the report */
+#else
 #include <execinfo.h>
+#endif
 #include <signal.h>
 #include <dlfcn.h>
 /* Linux: the same report from a signal handler, on a stack of its own (a guest stack overflow lands here too) */
 static void crash_signal(int sig, siginfo_t *si, void *uc) {
     (void)uc;
     printf("\nHOST SIGNAL %d (%s) at address 0x%llx\n", sig, strsignal(sig), (unsigned long long)(uintptr_t)si->si_addr);
+#ifdef __ANDROID__
+    {   /* [witchtime] no backtrace() there: at least the faulting instruction and its library (llvm-addr2line -e <lib> <offset>) */
+        void *pc = (void *)(uintptr_t)((ucontext_t *)uc)->uc_mcontext.pc, *lr = (void *)(uintptr_t)((ucontext_t *)uc)->uc_mcontext.regs[30];
+        for (int k = 0; k < 2; k++) {
+            void *a = k ? lr : pc;
+            Dl_info di;
+            if (dladdr(a, &di) && di.dli_fname)
+                printf("  %s %p = %s+0x%llx (%s)\n", k ? "lr" : "pc", a, di.dli_fname, (unsigned long long)((uintptr_t)a - (uintptr_t)di.dli_fbase), di.dli_sname ? di.dli_sname : "?");
+            else printf("  %s %p\n", k ? "lr" : "pc", a);
+        }
+    }
+#endif
 #ifdef __APPLE__
     {   /* macOS: the instruction that faulted (backtrace() from a handler starts at its caller) */
         void *pc = (void *)(uintptr_t)((ucontext_t *)uc)->uc_mcontext->__ss.__pc;
@@ -627,8 +647,12 @@ static void stacks_signal(int sig) {
     }
     if (d) closedir(d);
 }
+void host_dump_stacks(void) { stacks_signal(0); }   /* [witchtime] AG_STACKS_AT: Android's runtime takes SIGUSR1 itself */
+#else
+void host_dump_stacks(void) {}                      /* macOS: no /proc/self/task */
 #endif
-static void segv_signal(int sig, siginfo_t *si, void *uc) {      /* [issue 368] no SA_RESETHAND, so a caught driver fault leaves the handler in place */
+static void segv_signal(int sig, siginfo_t *si, void *uc) {
+    if (plat_ww_fault((uintptr_t)si->si_addr)) return;   /* [witchtime] the software write watch (plat_posix.c) */
     if (host_fault_hook) { char d[96]; snprintf(d, sizeof d, "signal %d at address %p", sig, si->si_addr); host_fault_hook((unsigned long)sig, d); }
     signal(sig, SIG_DFL);                             /* SA_RESETHAND's effect, for the crash report */
     crash_signal(sig, si, uc);
@@ -727,8 +751,9 @@ void runtime_init(const char *elf, const char *trace_path) {
     {   /* sanity: host code addresses must be strictly increasing after the sort */
         int bad = 0;
         for (int i = 1; i < fn_table_count; i++) if ((uintptr_t)g_by_host[i].fn <= (uintptr_t)g_by_host[i - 1].fn) bad++;
-        printf("host address table: %d entries, %d out of order, span %p..%p\n", fn_table_count, bad,
-               (void *)g_by_host[0].fn, (void *)g_by_host[fn_table_count - 1].fn);
+        if (fn_table_count)                          /* [witchtime] none: main runs in place (native.c) */
+            printf("host address table: %d entries, %d out of order, span %p..%p\n", fn_table_count, bad,
+                   (void *)g_by_host[0].fn, (void *)g_by_host[fn_table_count - 1].fn);
     }
     g_trace = fopen(trace_path, "w");
 #ifdef _WIN32
@@ -780,6 +805,7 @@ void runtime_init(const char *elf, const char *trace_path) {
         if (!plat_protect((void *)GUEST_BASE, GUEST_RO_END, PLAT_RO)) { fprintf(stderr, "cannot protect the image's text and read-only data\n"); exit(1); }
         printf("image protection: 0x%llx..0x%llx read-only (text, read-only data), data and bss read-write\n", GUEST_BASE, GUEST_BASE + GUEST_RO_END);
     }
+    ag_native_init();
     {   const char *e = getenv("AG_CODE_PREFETCH");      /* after the image read: on a hard disk the two would take turns */
         HANDLE t = fn_table_count && !(e && !atoi(e)) ? CreateThread(NULL, 0, code_prefetch, NULL, 0, NULL) : NULL;
         if (t) CloseHandle(t); }

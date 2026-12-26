@@ -14,6 +14,10 @@
  *     samples are pushed raw/unscaled, and strength changes recreate only the DSP handle while keeping
  *     the USB audio stream open. */
 
+#include "nnpad_renhdrum.h"
+#if __has_include("game_hd_rumble.c")            /* the game's own backend behind the same functions (Witch Time: RenHDrum's bridge, for more pads) */
+#include "game_hd_rumble.c"
+#else
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -1413,3 +1417,4 @@ int nnpad_rh_selftest(void) {
     g_rh.ds_destroy(dsp);
     return fails;
 }
+#endif

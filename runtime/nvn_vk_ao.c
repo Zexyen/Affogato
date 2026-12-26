@@ -23,8 +23,7 @@
  *    image; its alpha may be the bloom's mask and stays).
  * The scene is display-referred, so the visibility multiplies the stored values as XeGTAO's vis^2.2 would the light; vis^1.5 makes
  * it read at a normal viewing distance (tuned by eye on one game).
- * shortcut: RGBA8 scenes only (or their 16-bit form); a scene in linear light (R11G11B10F, RGBA16F) needs its image format in the
- * apply pass and a steeper power, when a game that draws one wants this.
+ * A scene in linear light (R11G11B10F, RGBA16F) needs a steeper power: GAME_AO_POWER (nvn_vk_game_fx.h).
  * Radius 1 m by default; ambient_occlusion_strength and _radius (graphics.ini, the settings panel) scale it live. Thickness 3 (gen):
  * no dark halo on the ground or a wall behind a character.
  * AG_AO = 0 | 1 | show (the AO term as the picture) | alt (on and off every 30 frames, an A/B in one run) wins over the option. */
@@ -147,7 +146,7 @@ static const char k_ao_apply[] = AO_HEAD AO_W
     "      sum += w * s.x; ws += w;\n"
     "    }\n"
     "    float vis = sum / ws;\n"
-    "    m = mix(1.0, pow(vis, 1.5), pc.x.x * (1.0 - smoothstep(60.0, 100.0, L)));\n"
+    "    m = mix(1.0, pow(vis, " GAME_AO_POWER "), pc.x.x * (1.0 - smoothstep(60.0, 100.0, L)));\n"
     "  }\n"
     "  if (pc.k.w > 1.5) { imageStore(scene, p, vec4(vec3(m), imageLoad(scene, p).a)); return; }\n"
     "  if (m > 0.999) return;\n"
@@ -155,13 +154,17 @@ static const char k_ao_apply[] = AO_HEAD AO_W
     "  imageStore(scene, p, vec4(c.rgb * m, c.a));\n"
     "}\n";
 
+static const char *ao_format(VkFormat f) {          /* the scene's format in GLSL, NULL: not one AO can draw on */
+    return f == VK_FORMAT_R8G8B8A8_UNORM ? "rgba8" : f == VK_FORMAT_R16G16B16A16_UNORM ? "rgba16" : f == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ? "r11f_g11f_b10f" : f == VK_FORMAT_R16G16B16A16_SFLOAT ? "rgba16f" : NULL;
+}
 static int ao_setup(void) {
     if (!D.has_push) { printf("nvn_vk_ao: ambient occlusion is off: the device has no VK_KHR_push_descriptor\n"); return 0; }
     static const VkDescriptorType k[3][3] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
                                              {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}};
-    static char apply16[sizeof k_ao_apply + 1];      /* the scene in 16 bits (color_depth = 16): rgba16 */
-    if (A.scene_fmt == VK_FORMAT_R16G16B16A16_UNORM && !apply16[0]) { const char *q = strstr(k_ao_apply, "rgba8)"); size_t n = (size_t)(q - k_ao_apply); memcpy(apply16, k_ao_apply, n); snprintf(apply16 + n, sizeof apply16 - n, "rgba16)%s", q + 6); }
-    const char *src[3] = {k_ao_gen, k_ao_blur, A.scene_fmt == VK_FORMAT_R16G16B16A16_UNORM ? apply16 : k_ao_apply}, *name[3] = {"ambient occlusion", "ambient occlusion: blur", "ambient occlusion: apply"};
+    static char apply2[sizeof k_ao_apply + 16];      /* the apply pass with the scene's own format, not RGBA8 */
+    const char *sf = ao_format(A.scene_fmt);
+    if (strcmp(sf, "rgba8") && !apply2[0]) { const char *q = strstr(k_ao_apply, "rgba8)"); size_t n = (size_t)(q - k_ao_apply); memcpy(apply2, k_ao_apply, n); snprintf(apply2 + n, sizeof apply2 - n, "%s%s", sf, q + 5); }
+    const char *src[3] = {k_ao_gen, k_ao_blur, apply2[0] ? apply2 : k_ao_apply}, *name[3] = {"ambient occlusion", "ambient occlusion: blur", "ambient occlusion: apply"};
     for (int p = 0; p < 3; p++) {
         int nb = p ? 3 : 2;
         VkDescriptorSetLayoutBinding lb[3];
@@ -211,7 +214,7 @@ static void ao_run(Tex *col, Tex *depth, int mode) {
     }
     VTex *vc = vt_get(col), *vd = vt_get(depth);
     int w = vc->w, h = vc->h;
-    if ((vc->fmt != VK_FORMAT_R8G8B8A8_UNORM && vc->gfmt != VK_FORMAT_R8G8B8A8_UNORM) || (vc->fmt != A.scene_fmt && A.ok > 0) || (vc->fmt == VK_FORMAT_R16G16B16A16_UNORM && !D.f2.features.shaderStorageImageExtendedFormats) || !(vc->storage & 1) || vc->samples != 1 || vd->samples != 1 || vd->w != w || vd->h != h || !(vd->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
+    if (!ao_format(vc->fmt) || (vc->gfmt && vc->gfmt != VK_FORMAT_R8G8B8A8_UNORM && !fsr_hdr(vc)) || (vc->fmt != A.scene_fmt && A.ok > 0) || ((vc->fmt == VK_FORMAT_R16G16B16A16_UNORM || vc->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32) && !D.f2.features.shaderStorageImageExtendedFormats) || !(vc->storage & 1) || vc->samples != 1 || vd->samples != 1 || vd->w != w || vd->h != h || !(vd->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
         static int said; if (!said++) printf("nvn_vk_ao: the scene (%dx%d, format %d, storage %d; depth %dx%d) is not one AO can draw on: skipped\n", w, h, (int)vc->fmt, vc->storage, vd->w, vd->h);
         A.skipped++; return;
     }

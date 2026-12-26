@@ -9,6 +9,7 @@
 
 use super::{extent, fps, lift_lines, lift_pcs, CallEnv, Fn, Image, Plt, Unimpl};
 use crate::game::HOST_OVERRIDES;
+use crate::game_hooks::{edit_function, native_edit, GUARDS};
 use crate::util::{hx, i32_at, sext, u32_at, u64_at};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -358,7 +359,21 @@ struct Ctx<'a> {
     eh: &'a EhInfo,
 }
 
-/// [affogato] the words code mods switch (Image::switches) as `if (game_mod_on[k]) { the mod's } else { the game's }`,
+/// The edits of one function's statements: the game's own (agbuild/mod.rs edit_function), then the frame counters. Returns
+/// how many of its GUARDS the game's part applied
+fn port_edits(im: &Image, entry: i64, end: i64, lines: &mut [(i64, String)]) -> usize {
+    let guards = if im.game { edit_function(im, entry, lines) } else { 0 };
+    let listed = &im.fps_counters;
+    if lines.iter().any(|(pc, _)| listed.contains(pc)) {
+        for s in fps::sites(im, entry, end).into_iter().filter(|s| listed.contains(&s.store)) {
+            let i = ((s.op - entry) / 4) as usize;
+            lines[i].1 = fps::patch_op(&s, &lines[i].1).unwrap_or_else(|e| panic!("{}", e));
+        }
+    }
+    guards
+}
+
+/// [witchtime] the words code mods switch (Image::switches) as `if (game_mod_on[k]) { the mod's } else { the game's }`,
 /// the last switch of a word first (a later file wins, as when it is patched in). Not where the port patches the word
 /// itself (Image::patches), which wins as it does over a mod patched in. -> whether the function's last statement is one
 fn switch_lines(im: &Image, env: &mut dyn CallEnv, f: &mut Fn, lines: &mut [(i64, String)]) -> bool {
@@ -377,8 +392,9 @@ fn switch_lines(im: &Image, env: &mut dyn CallEnv, f: &mut Fn, lines: &mut [(i64
     last
 }
 
-/// One function: (text, instruction count, words not translated, [(pad, entry)], (br sites, decoded sites, cases from the tables))
-fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (String, usize, usize, Vec<(i64, i64)>, (usize, usize, bool)) {
+/// One function: (text, instruction count, words not translated, [(pad, entry)], (br sites, decoded sites, cases from the
+/// tables, guards applied))
+fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (String, usize, usize, Vec<(i64, i64)>, (usize, usize, bool, usize)) {
     let im = cx.im;
     let is_cave = entry >= im.orig_text_end();
     if !is_cave {
@@ -386,9 +402,9 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
             // a PLT stub: a jump to the function it binds, or to the host import
             if shndx != 0 {
                 env.want(im.base + value as i64);
-                return (format!("void f_{}(Ctx *c) {{ f_{}(c); }}", hx(entry), hx(im.base + value as i64)), 0, 0, vec![], (0, 0, false));
+                return (format!("void f_{}(Ctx *c) {{ f_{}(c); }}", hx(entry), hx(im.base + value as i64)), 0, 0, vec![], (0, 0, false, 0));
             }
-            return (format!("void f_{}(Ctx *c) {{ host_import(c, {}); }}", hx(entry), sym), 0, 0, vec![], (0, 0, false));
+            return (format!("void f_{}(Ctx *c) {{ host_import(c, {}); }}", hx(entry), sym), 0, 0, vec![], (0, 0, false, 0));
         }
     }
     let (end, mut f, lines, bad) = if is_cave {
@@ -420,17 +436,10 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     let census = if !is_cave && fps::census_on() { fps::sites(im, entry, end) } else { Vec::new() };
     let mut lines = lines;
     let lifted = if f.has_br { lines.clone() } else { Vec::new() };
-    let listed = &im.fps_counters;
-    if !is_cave && lines.iter().any(|(pc, _)| listed.contains(pc)) {
-        for s in fps::sites(im, entry, end).into_iter().filter(|s| listed.contains(&s.store)) {
-            let i = ((s.op - entry) / 4) as usize;
-            lines[i].1 = fps::patch_op(&s, &lines[i].1).unwrap_or_else(|e| panic!("{}", e));
-        }
-    }
+    let guards = if is_cave { 0 } else { port_edits(im, entry, end, &mut lines) };
     // a switched last word may fall through where the game's did not: the call to what follows, after it (dead otherwise)
     let switched_last = !is_cave && !im.switches.words.is_empty() && switch_lines(im, env, &mut f, &mut lines);
     let falls = falls || (switched_last && end < im.orig_text_end());
-    // the statements the frame counters and the switches edited are taken as unknown by the decoder (the only edits of main here)
     let tables = if f.has_br && !is_cave {
         let edited: HashSet<i64> = lines.iter().zip(&lifted).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect();
         super::jumptable::decode(im, entry, &lines, &edited, pads)
@@ -515,12 +524,12 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         env.want(end);
     }
     let n = lines.len();
-    let jt = (tables.sites, tables.decoded, tables.targets.is_some());
+    let jt = (tables.sites, tables.decoded, tables.targets.is_some(), guards);
     (out, n, bad.len(), pads.iter().map(|&lp| (lp, entry)).collect(), jt)
 }
 
-/// lift every function of main into outdir.
-pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
+/// every function of main: the exception tables, the sorted entries the extents are cut by, and the functions to lift
+fn discover(im: &Image, log: &mut dyn FnMut(String)) -> Result<(EhInfo, Vec<i64>, Vec<i64>, usize, usize), String> {
     let t0 = std::time::Instant::now();
     let el = || t0.elapsed().as_secs_f64();
     let info = parse_main_eh(im, log)?;
@@ -530,12 +539,6 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     let mut starts: Vec<i64> = set.into_iter().collect();
     starts.sort_unstable();
     log(format!("function entries: {}  ({:.0}s)", starts.len(), el()));
-    fs::create_dir_all(outdir).map_err(|e| format!("{}: {}", outdir.display(), e))?;
-    let cx = Ctx {
-        im,
-        starts: &starts,
-        eh: &info,
-    };
     let mut known: HashSet<i64> = starts.iter().cloned().collect();
     let mut pending: Vec<i64> = starts.clone();
     let mut all_funcs: Vec<i64> = Vec::new();
@@ -543,6 +546,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     let in_text = |a: i64| im.base <= a && a < im.text_end() && (a & 3) == 0;
     while !pending.is_empty() {
         pending.sort_unstable();
+        let cx = Ctx { im, starts: &starts, eh: &info };
         let results: Vec<(usize, usize, Vec<i64>)> = pending
             .par_chunks(400)
             .map(|part| {
@@ -595,24 +599,38 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         }
         log(format!("fps counters: {} sites move by the game time due above 60 fps (lifter/fps_counters.txt of the game)", found.len()));
     }
+    Ok((info, starts, all_funcs, total, bad))
+}
+
+/// lift every function of main into outdir.
+pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
+    let t0 = std::time::Instant::now();
+    let el = || t0.elapsed().as_secs_f64();
+    let (info, starts, all_funcs, total, bad) = discover(im, log)?;
+    fs::create_dir_all(outdir).map_err(|e| format!("{}: {}", outdir.display(), e))?;
+    let cx = Ctx {
+        im,
+        starts: &starts,
+        eh: &info,
+    };
     const BUCKET: i64 = 0xC000; // one output file per 48 KB of guest code: file contents stay stable across runs
     let mut buckets: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
     for &a in &all_funcs {
         buckets.entry((a - im.base) / BUCKET).or_default().push(a);
     }
     let jobs: Vec<(String, Vec<i64>)> = buckets.into_iter().map(|(b, e)| (format!("c_{:04x}.c", b), e)).collect();
-    let written: Vec<Result<(String, bool, Vec<(i64, i64)>, [usize; 4]), String>> = jobs
+    let written: Vec<Result<(String, bool, Vec<(i64, i64)>, [usize; 5]), String>> = jobs
         .par_iter()
         .map(|(name, entries)| {
             let (mut plt, mut env) = (Plt::new(), FullEnv::new(im, im.game));
             let mut texts = Vec::with_capacity(entries.len());
             let mut resume = Vec::new();
-            let mut jt = [0usize; 4];
+            let mut jt = [0usize; 5];
             for &a in entries {
-                let (t, _, _, r, (sites, decoded, ok)) = lift_function(&cx, &mut plt, &mut env, a);
+                let (t, _, _, r, (sites, decoded, ok, guards)) = lift_function(&cx, &mut plt, &mut env, a);
                 texts.push(t);
                 resume.extend(r);
-                jt = [jt[0] + sites, jt[1] + decoded, jt[2] + (sites > 0) as usize, jt[3] + ok as usize];
+                jt = [jt[0] + sites, jt[1] + decoded, jt[2] + (sites > 0) as usize, jt[3] + ok as usize, jt[4] + guards];
             }
             let mut decls = String::new();
             if entries.iter().any(|a| *a < im.orig_text_end() && cx.eh.catchers.contains(a)) {
@@ -643,13 +661,13 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
             Ok((name.clone(), changed, resume, jt))
         })
         .collect();
-    let (mut files, mut changed, mut resume, mut jt) = (Vec::new(), 0, Vec::new(), [0usize; 4]);
+    let (mut files, mut changed, mut resume, mut jt) = (Vec::new(), 0, Vec::new(), [0usize; 5]);
     for r in written {
         let (name, ch, res, j) = r?;
         files.push(name);
         changed += ch as usize;
         resume.extend(res);
-        for k in 0..4 {
+        for k in 0..5 {
             jt[k] += j[k];
         }
     }
@@ -717,7 +735,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     t += "const FnEntry fn_table[] = {\n";
     for a in &all_funcs {
         // an overridden function is reached through a pointer too (LM3's screen shape has no direct call at all)
-        match HOST_OVERRIDES.iter().find(|o| o.0 == *a) {
+        match HOST_OVERRIDES.iter().find(|o| im.game && o.0 == *a) {
             Some(o) => t += &format!("  {{ 0x{}ULL, h_{} }},\n", hx(*a), o.1),
             None => t += &format!("  {{ 0x{}ULL, f_{} }},\n", hx(*a), hx(*a)),
         }
@@ -764,6 +782,10 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         jt[2] - jt[3],
         if super::jumptable::on() { "" } else { " (AGBUILD_JUMP_TABLES=0)" }
     ));
+    if im.game && GUARDS > 0 {
+        // a guard whose site no longer matches the lifted text is silent otherwise
+        log(format!("port guards: {} of {} applied{}", jt[4], GUARDS, if jt[4] == GUARDS { "" } else { " -- WARNING: a guarded crash can come back" }));
+    }
     if !im.switches.keys.is_empty() {
         log(format!(
             "code mod switches: {} ({} words), on or off at the game's start (main.switches, mod_switches.c)",
@@ -780,7 +802,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     Ok(())
 }
 
-/// [affogato] the switches' table: the runtime sets game_mod_on from config/mods.ini at the game's start
+/// [witchtime] the switches' table: the runtime sets game_mod_on from config/mods.ini at the game's start
 /// (runtime/nnfs.c mod_switches_init). Always written (empty without mods): the runtime reads it from every game library.
 fn mod_switches_c(im: &Image) -> String {
     let k = &im.switches.keys;
@@ -806,6 +828,148 @@ fn mod_switches_c(im: &Image) -> String {
     }
     t += "  0\n};\n";
     t
+}
+
+/// [witchtime] main's own code run in place (runtime/native.c; Android, whose processor is the console's): nothing is
+/// lifted but the port's edits, written as the `p` lines of the game's table file (runtime/game_tbl.c reads it; no C, so
+/// a phone makes it without a compiler). Every function is lifted twice, as the binary has it and with the edits; each
+/// statement that differs must be one of the forms below, which the runtime runs in place of that instruction or before
+/// it. Also: the instruction patches (Image::patches) as words, every `mrs xN, tpidr_el0` (bionic owns that register),
+/// and main's dynamic symbols.
+///   p <pc> <kind> <old word> <other exit> <a> <b> <c> <d> <name>     (hex; name "-" for none)
+pub fn native_table(im: &Image, log: &mut dyn FnMut(String)) -> Result<String, String> {
+    let (info, starts, all_funcs, _, _) = discover(im, &mut |_| {})?;
+    let cx = Ctx { im, starts: &starts, eh: &info };
+    let recs: Vec<Result<Vec<(i64, String)>, String>> = all_funcs
+        .par_chunks(400)
+        .map(|part| {
+            let (mut plt, mut plain, mut port) = (Plt::new(), FullEnv::new(im, false), FullEnv::new(im, im.game));
+            let mut out = Vec::new();
+            for &entry in part {
+                if entry >= im.orig_text_end() {
+                    let pcs = cave_reachable(im, entry);
+                    let (a, _) = lift_pcs(im, &mut plain, &mut Fn::new(im.orig_text_end(), im.text_end()), &pcs, |_, _| None);
+                    let (b, _) = lift_pcs(im, &mut port, &mut Fn::new(im.orig_text_end(), im.text_end()), &pcs, |_, _| None);
+                    for (a, b) in a.iter().zip(&b).filter(|(a, b)| a.1 != b.1) {
+                        out.push((a.0, native_record(im, entry, a.0, &a.1, &b.1, &[])?));
+                    }
+                    continue;
+                }
+                if plt.entry(im, entry).is_some() {
+                    continue;
+                }
+                let end = extent(cx.starts, entry, im.orig_text_end());
+                let (a, _) = lift_lines(im, &mut plain, &mut Fn::new(entry, end), |_, _| None);
+                let (mut b, _) = lift_lines(im, &mut port, &mut Fn::new(entry, end), |_, _| None);
+                port_edits(im, entry, end, &mut b);
+                let counters = fps::sites(im, entry, end);
+                for (a, b) in a.iter().zip(&b).filter(|(a, b)| a.1 != b.1) {
+                    out.push((a.0, native_record(im, entry, a.0, &a.1, &b.1, &counters)?));
+                }
+            }
+            Ok(out)
+        })
+        .collect();
+    // a statement lifted in two functions (an extra branch target): the same edit, or the function it belongs to
+    let mut sites: BTreeMap<i64, String> = BTreeMap::new();
+    for r in recs {
+        for (pc, rec) in r? {
+            sites.entry(pc).or_insert(rec);
+        }
+    }
+    let mut t = format!("text {:x}\n", im.text_size);
+    let nsym = (im.strtab - im.symtab) / 24;
+    for i in 0..nsym {
+        let (name_off, _, shndx, value) = im.sym(i);
+        t += &format!("sym {:x} {} {}\n", value, if shndx != 0 { 1 } else { 0 }, im.sym_name(name_off));
+    }
+    let mut words: Vec<(&i64, &u32)> = im.patches.iter().filter(|(a, _)| !sites.contains_key(a)).collect();
+    words.sort();
+    let mut n = [words.len(), 0, sites.len()];
+    for (&pc, &new) in words {
+        t += &format!("p {} word {:x} 0 {:x} 0 0 0 -\n", hx(pc), im.raw_word(pc), new);
+    }
+    for (_, rec) in &sites {
+        t += rec;
+    }
+    let mut pc = im.base;
+    while pc < im.orig_text_end() {
+        let w = im.word(pc);
+        if w & 0xffffffe0 == 0xd53bd040 {
+            if sites.contains_key(&pc) || im.patches.contains_key(&pc) {
+                return Err(format!("native: {} reads the thread pointer and is edited", hx(pc)));
+            }
+            t += &format!("p {} tpidr {:x} 0 {:x} 0 0 0 -\n", hx(pc), w, w & 31);
+            n[1] += 1;
+        }
+        pc += 4;
+    }
+    // Only scan reachable instructions in code caves (never literal pool data) for mrs xN, tpidr_el0
+    let mut cave_pcs = BTreeSet::new();
+    for &entry in all_funcs.iter().filter(|&&a| a >= im.orig_text_end()) {
+        cave_pcs.extend(cave_reachable(im, entry));
+    }
+    for pc in cave_pcs {
+        let w = im.word(pc);
+        if w & 0xffffffe0 == 0xd53bd040 {
+            if sites.contains_key(&pc) || im.patches.contains_key(&pc) {
+                return Err(format!("native: {} reads the thread pointer and is edited", hx(pc)));
+            }
+            t += &format!("p {} tpidr {:x} 0 {:x} 0 0 0 -\n", hx(pc), w, w & 31);
+            n[1] += 1;
+        }
+    }
+    log(format!("native: {} words, {} thread pointer reads, {} edits of the port run in place", n[0], n[1], n[2]));
+    Ok(t)
+}
+
+/// a game's edited statement as main runs it in place: the `p` line's fields after the word (runtime/game_tbl.c g_kinds): the
+/// handler, the other exit (0: none; its kinds that have one go there when the condition holds), and what it is given
+pub struct NativeEdit {
+    pub kind: &'static str,
+    pub alt: i64,
+    pub args: [i64; 4],
+    pub name: &'static str,
+}
+
+/// one edited statement as a `p` line: Err when it is not a form the runtime runs (a new edit needs its form in
+/// the game's native_edit and its handler in runtime/game_tbl.c)
+fn native_record(im: &Image, entry: i64, pc: i64, plain: &str, port: &str, counters: &[fps::Site]) -> Result<String, String> {
+    let w = im.raw_word(pc);
+    let line = |kind: &str, alt: i64, a: i64, b: i64, c: i64, d: i64, name: &str| {
+        Ok(format!("p {} {} {:x} {:x} {:x} {:x} {:x} {:x} {}\n", hx(pc), kind, w, alt, a, b, c, d, name))
+    };
+    // a handler that runs before the instruction moves it: it must mean the same at another address
+    let movable = w & 0x7c000000 != 0x14000000 && w & 0x1f000000 != 0x10000000 && w & 0x7e000000 != 0x34000000 && w & 0x7e000000 != 0x36000000 && w & 0xff000010 != 0x54000000 && w & 0x3b000000 != 0x18000000;
+    if let Some(e) = native_edit(entry, pc, plain, port) {
+        if movable || !port.ends_with(plain) || e.kind == "callstore" {
+            return line(e.kind, e.alt, e.args[0], e.args[1], e.args[2], e.args[3], e.name);
+        }
+    }
+    let bad = || Err(format!("native: the edit at {} is not a form that runs in place: {}", hx(pc), port));
+    if w & 0x7c000000 == 0x14000000 {
+        // a call of a function with a host override
+        let h = port.find("h_").map(|i| port[i + 2..].split('(').next().unwrap_or(""));
+        if let Some(name) = h.filter(|n| plain.replace(&format!("f_{}(c)", hx(pc + sext((w & 0x3ffffff) as i64, 26) * 4)), &format!("h_{}(c)", n)) == port) {
+            return line("call", 0, 0, 0, 0, 0, &format!("h_{}", name));
+        }
+        return bad();
+    }
+    if port == ";" {
+        return Ok(format!("p {} word {:x} 0 d503201f 0 0 0 -\n", hx(pc), w)); // the statement is gone: a nop
+    }
+    // a frame counter: its add or subtract takes the frames due (runtime: the instruction's own fields, the +/- 1 scaled)
+    if let Some(s) = counters.iter().find(|s| s.op == pc && im.fps_counters.contains(&s.store)) {
+        if fps::patch_op(s, plain).as_deref() == Ok(port) {
+            return match s.kind {
+                fps::Kind::Int { delta, .. } => line("fpsci", 0, s.base as i64, s.val as i64, s.off, s.store, &format!("{}", delta)),
+                fps::Kind::F1 { delta } => line("fpscf", 0, s.base as i64, s.val as i64 | (s.one as i64) << 8, s.off, s.store, &format!("{}", delta)),
+                fps::Kind::FReg => line("fpsfs", 0, s.base as i64, s.one as i64, s.off, s.store, "-"),
+                fps::Kind::IntReg { .. } => bad(),
+            };
+        }
+    }
+    bad()
 }
 
 /// every dynamic symbol by index: name, and whether this module defines it
@@ -878,6 +1042,18 @@ mod tests {
         assert!(log.iter().any(|l| l.contains("made these stores a nop") && l.contains(&hx(a))), "{:?}", log);
         assert!(log.iter().any(|l| l.contains("fps counters: 0 sites")));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// the table of the stand-in main: every thread pointer read once with its word, and its dynamic symbols
+    #[test]
+    fn native_table_lists_reads_and_symbols() {
+        let nso = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/fake_main/main.nso")).unwrap();
+        let im = Image::main(crate::nso::nso2elf(&nso).unwrap().elf);
+        let t = native_table(&im, &mut |_| {}).unwrap();
+        let reads = (0..im.text_size / 4).filter(|i| im.word(im.base + i * 4) & 0xffffffe0 == 0xd53bd040).count();
+        assert_eq!(t.matches(" tpidr ").count(), reads);
+        assert_eq!(t.lines().filter(|l| l.starts_with("sym ")).count() as i64, (im.strtab - im.symtab) / 24);
+        assert!(t.starts_with(&format!("text {:x}\n", im.text_size)));
     }
 
     /// a switched word is lifted as if / else, the later switch first; a call a switch makes is lifted as a function;
@@ -957,18 +1133,19 @@ mod tests {
             0x3f800000, // 1.0f (data)
             0x14ffffff, // looks like B way outside .text (data: must not be lifted)
             0x94ffffff, // looks like BL way outside .text (data: must not be lifted)
-            0xd53bd040, // looks like mrs x0, tpidr_el0 (data: must not be lifted)
+            0xd53bd040, // looks like mrs x0, tpidr_el0 (data: must not appear in native_table)
             enc_ldr_s_lit(0, cave1 + 0x18, lit_float),
             enc_bl(cave1 + 0x1c, cave2_entry),
             enc_b(cave1 + 0x20, mid_return),
         ];
         // Cave 2 at cave2_pre (after a zero gap from cave1+0x24..cave2_pre):
         //   cave2_pre+0: add x0, x0, #7
-        //   cave2_pre+4: mrs x1, tpidr_el0  (reachable)
+        //   cave2_pre+4: mrs x1, tpidr_el0  (reachable: must appear in native_table)
         //   cave2_pre+8: ret
         //   cave2_entry+0: cbnz x0, cave2_pre
         //   cave2_entry+4: mov w0, #99
         //   cave2_entry+8: ret
+        let cave2_tpidr = cave2_pre + 4;
         let cave2_words: [u32; 6] = [
             0x91001c00, // add x0, x0, #7
             0xd53bd041, // mrs x1, tpidr_el0
@@ -1026,6 +1203,12 @@ mod tests {
         let cave2_body = &all_c[cave2_pos..all_c.len().min(cave2_pos + 600)];
         assert!(cave2_body.contains(&format!("goto L_{};", hx(cave2_entry))), "missing entry jump in {}", cave2_body);
         assert!(cave2_body.contains(&format!("L_{}:", hx(cave2_pre))));
+
+        // native_table (Android): includes reachable cave tpidr read, excludes literal-pool fake tpidr word
+        let tbl = native_table(&im, &mut |_| {}).unwrap();
+        assert!(tbl.starts_with(&format!("text {:x}\n", im.text_size)));
+        assert!(tbl.contains(&format!("p {} tpidr d53bd041 ", hx(cave2_tpidr))));
+        assert!(!tbl.contains(&format!("p {} tpidr ", hx(lit_tpidr))));
 
         let _ = fs::remove_dir_all(&dir);
     }

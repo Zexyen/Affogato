@@ -1,3 +1,4 @@
+mod android;
 mod compile;
 mod fake;
 mod fps_census;
@@ -21,6 +22,7 @@ mod smoke;
 mod switch;
 mod tables;
 mod target;
+#[allow(dead_code)] // all of it, for a game with a textures hook of its own
 mod textures;
 mod util;
 
@@ -107,6 +109,22 @@ fn main() {
             if patched && im.game {
                 game_hooks::post_lift(Path::new(&args[2]), &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
             }
+        }
+        Some("native-table") if args.len() == 2 => {
+            // the patches of main run in place, as the game's table file has them (lifter/eh.rs native_table; developers)
+            let mut im = lifter::Image::main(std::fs::read(&args[1]).unwrap_or_else(|e| die(format!("{}: {}", args[1], e))));
+            game::patches(&mut im).unwrap_or_else(|e| die(e));
+            print!("{}", lifter::eh::native_table(&im, &mut |l| eprintln!("{}", l)).unwrap_or_else(|e| die(e)));
+        }
+        Some("android") => {
+            // the Android build and the folder the phone's app reads (android.rs): agbuild android [--out <folder>] [--adb]
+            let out = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+            android::run(&repo_root(&args), out, args.iter().any(|a| a == "--adb"), &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
+        }
+        Some("phone") if args.len() >= 2 => {
+            // on the phone: the app's files folder from the player's dump to a game that starts (android.rs)
+            let dump = args.iter().position(|a| a == "--dump").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+            android::phone(Path::new(&args[1]), dump, &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
         }
         Some("setup") => std::process::exit(setup::main(&args[1..])),
         Some("check-freestanding") => std::process::exit(freestanding_check::main(&args)),
@@ -236,7 +254,7 @@ fn main() {
             }
         }
         Some("runtimes") => std::process::exit(runtimes::main(&repo_root(&args), &args[1..])),
-        Some("textures") => textures::main(&args[1..], &repo_root(&args)).unwrap_or_else(|e| die(e)),
+        Some("textures") => game_hooks::textures(&args[1..], &repo_root(&args)).unwrap_or_else(|e| die(e)),
         Some("sha256") if args.len() == 2 => {
             // the launcher's updater checks a downloaded release with it
             println!("{}", util::sha256_file(Path::new(&args[1])).unwrap_or_else(|e| die(format!("{}: {}", args[1], e))));

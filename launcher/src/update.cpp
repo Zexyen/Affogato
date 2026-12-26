@@ -52,7 +52,13 @@ void set(State st, const std::string& message)
 fs::path to_path(const std::string& s)
 {
 #ifdef _WIN32
-	return fs::path(widen(s));
+	// as \\?\C:\...: Windows then takes paths over 260 characters, which an update in a long folder reaches (Witch Time #224).
+	// That form is taken as it is written, so it is made whole first ('\' only, no ".."); a network path stays as it was
+	std::wstring w = widen(s), full(32768, L'\0');
+	DWORD n = GetFullPathNameW(w.c_str(), DWORD(full.size()), full.data(), nullptr);
+	if (n > 2 && n < full.size() && full[1] == L':')
+		w = L"\\\\?\\" + full.substr(0, n);
+	return fs::path(w);
 #else
 	return fs::path(s);
 #endif
@@ -132,9 +138,14 @@ void run_update(Paths paths, std::string tag, std::string url, std::string sha25
 	if (code)
 		return set(State::failed, "Download failed: " + (out.empty() ? "is curl installed?" : out));
 	set(State::working, "Checking " + tag + "...");
-	std::string got = run_capture({paths.build + "/agbuild" AG_EXE, "sha256", archive}, paths.build, &code).substr(0, 64);
-	if (code || got != sha256)
-		return set(State::failed, "The download is damaged (checksum mismatch); try again");
+	std::string got = run_capture({paths.build + "/agbuild" AG_EXE, "sha256", archive}, paths.build, &code);
+	got.erase(got.find_last_not_of("\r\n") + 1);
+	if (size_t at = got.find(archive + ": "); at != std::string::npos)
+		got.erase(at, archive.size() + 2);    // agbuild names the file first, and the band has room for the reason only
+	if (code)    // Witch Time #248: not a damaged download: the file could not be read, or agbuild did not run
+		return set(State::failed, "Cannot check the download: " + (got.empty() ? "build/agbuild" AG_EXE " did not start" : got));
+	if (got.substr(0, 64) != sha256)    // the size tells a cut or replaced download (a few KB) from changed bytes
+		return set(State::failed, "The download is damaged (checksum mismatch, " + std::to_string(fs::file_size(to_path(archive), ec)) + " bytes); try again");
 	set(State::working, "Unpacking " + tag + "...");
 	out = run_capture({"tar", "-xf", archive, "-C", dir + "/new"}, paths.build, &code);
 	if (code)

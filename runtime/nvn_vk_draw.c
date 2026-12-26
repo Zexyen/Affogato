@@ -62,6 +62,7 @@ static struct {
     int sg_known; uint32_t sg_stages, sg_ops;      /* [witchtime] the stages and ops with subgroup operations (nvn_vk_m4.c vk_lone_lane / cs_no_wave) */
     int dyn_a2c;                                   /* [issue 50] alpha to coverage is dynamic state (else part of the pipeline key) */
     int no_fc;                                     /* [witchtime] MxIn.no_fc: the driver has no shaderSignedZeroInfNanPreserveFloat32 (AG_VK_NOFC=0/1 forces it) */
+    int no_switch;                                 /* [witchtime] MxIn.no_switch: Qualcomm (AG_VK_NOSWITCH=0/1 forces it) */
     int cb_ubo;                                    /* [Witch Time #380] MxIn.cb_ubo: the graphics stages' constant buffers as uniform buffers (AG_VK_CBUBO=1) */
 #define CB_DT (D.cb_ubo ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
     VkPhysicalDeviceDriverProperties drv;
@@ -211,8 +212,10 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
          * triangle edges (a dotted mesh): forward-jump fragment stages run in order there. RDNA 2 on the newer driver is fine the usual
          * way (Witch Time #66). Here, before any stage is hashed: the variant is part of the hash. */
         int amd_frozen = D.drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && V.props.vendorID == 0x1002 && V.props.driverVersion == 0x00800117;
-        if (amd_frozen) mx_quadtest_set(4);
-        if (mx_quadtest()) printf("nvn_vk: fragment quad reads (SHFL): variant %d%s\n", mx_quadtest(), getenv("AG_VK_QUADTEST") ? " (AG_VK_QUADTEST)" : ": fragment stages with forward jumps only run in order on AMD's Polaris / Vega Windows driver 2.0.279 (AG_VK_QUADTEST=6 adds float neighbours, 0 = the usual way)");
+        int turnip = strstr(V.props.deviceName, "Turnip") != NULL;      /* a Shibuya street of Bayonetta 3 on an Adreno 740: 17 -> 30 fps; the dispatcher keeps every register live across its loop */
+        if (amd_frozen || turnip) mx_quadtest_set(4);
+        D.no_switch = getenv("AG_VK_NOSWITCH") ? atoi(getenv("AG_VK_NOSWITCH")) != 0 : V.props.vendorID == 0x5143;
+        if (mx_quadtest()) printf("nvn_vk: fragment quad reads (SHFL): variant %d%s\n", mx_quadtest(), getenv("AG_VK_QUADTEST") ? " (AG_VK_QUADTEST)" : turnip ? ": fragment stages with forward jumps only run in order on Turnip (AG_VK_QUADTEST=0 = the usual way)" : ": fragment stages with forward jumps only run in order on AMD's Polaris / Vega Windows driver 2.0.279 (AG_VK_QUADTEST=6 adds float neighbours, 0 = the usual way)");
         D.dyn_a2c = D.has_eds3 && (e && e[0] ? atoi(e) != 0 : !(amd_sc || intel_old));
         printf("nvn_vk: driver: %s, %s (id %d); alpha to coverage: %s\n", D.drv.driverName, D.drv.driverInfo, (int)D.drv.driverID,
                !D.has_eds3 ? "in the pipeline key" : D.dyn_a2c ? "dynamic state" : e && e[0] ? "in the pipeline key (AG_VK_DYN_A2C=0)" : amd_sc ? "in the pipeline key: AMD's driver for RDNA 2 and older applies it while the dynamic state says off (issue 50)" : "in the pipeline key: Intel Windows driver below 101.5000 (issue 55)");
@@ -938,6 +941,14 @@ static LONG64 g_fu_frames, g_fu_total, g_fu_linked, g_fu_made, g_fu_newsig, g_fu
 #define VK_SPLIT_DEFAULT 0
 static LONG64 g_tl_t0, g_tl_first, g_tl_last, g_tl_sum[8], g_tl_n;      /* sums: 0 first submission, 1 last submission, 2 present job, 3 fence waits (count), 4 fence wait ticks, 5 end of a fence wait after the batch start */
 void nvn_front_done_moved(void);                   /* nvn_gl.c (finding 138): R.done moved, a game thread may wait for it */
+/* [witchtime] Has the GPU finished this submission? Turnip on the phone's kernel interface (kgsl) takes over a millisecond
+ * to answer vkGetFenceStatus, and a replay asks dozens of times: there every command buffer ends by writing its number into
+ * a small mapped buffer, and the answer is one read. AG_VK_DONEBUF=0/1 forces it. */
+static VkBuffer g_done_buf; static VMem g_done_mem; static int g_done_on = -1;
+static int slot_done(Slot *s) {
+    if (g_done_on > 0) return ((volatile uint64_t *)g_done_mem.map)[s - R.slot] == s->serial;
+    return vkGetFenceStatus(V.device, s->fence) == VK_SUCCESS;
+}
 /* AG_VK_CHECKPOINTS=1 on a driver without NVIDIA's checkpoints or VK_EXT_device_fault (Intel: the GPU hangs, Windows
  * resets it 2 s later and nothing says where): a wait that lasts over 0.5 s reports, while the device still answers,
  * which submissions are finished and the draws of the first that is not (ckpt_stuck). =2 is the self-test: no 0.5 s. */
@@ -1094,6 +1105,12 @@ static uint64_t cmd_submit(VkSemaphore wait, VkSemaphore signal) {
         vkCmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     }
     if (g_ts_on > 0) vkCmdWriteTimestamp(s->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_ts_pool, (uint32_t)R.cur * 2 + 1);
+    if (g_done_on < 0) {
+        const char *e = getenv("AG_VK_DONEBUF");
+        g_done_on = e ? atoi(e) != 0 : strstr(V.props.deviceName, "Turnip") != NULL;
+        if (g_done_on) { g_done_buf = vbuf_new(NSLOT * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_done_mem); if (!g_done_mem.map) g_done_on = 0; else memset(g_done_mem.map, 0, NSLOT * 8); }
+    }
+    if (g_done_on > 0) { uint64_t v = R.serial + 1; vkCmdUpdateBuffer(s->cmd, g_done_buf, (VkDeviceSize)R.cur * 8, 8, &v); }      /* slot_done */
     if (g_pt_on > 0 && g_pt_slot[R.cur].n) g_pt_draws[g_pt_slot[R.cur].kind[g_pt_slot[R.cur].n - 1]] += g_cmd_draws - g_pt_slot[R.cur].d0;
     if (g_tl_t0) { LONG64 now = tk(); if (!g_tl_first) g_tl_first = now; g_tl_last = now; }
     bc_mark(BC_CMD_END, R.cur, s->up_rec, 0, 0, (uint32_t)g_cmd_draws, 0, 0, 0, 0);
@@ -1195,7 +1212,7 @@ static void ring_enter(int s) {                    /* the ring moves into segmen
     else if (need > R.done) {
         if (need > R.serial) cmd_submit(NULL, NULL);      /* the command buffer being recorded reads it */
         if (need > R.serial) need = R.serial;
-        for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && R.slot[i].serial <= need) { waited |= vkGetFenceStatus(V.device, R.slot[i].fence) != VK_SUCCESS; slot_wait(&R.slot[i]); }
+        for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && R.slot[i].serial <= need) { waited |= !slot_done(&R.slot[i]); slot_wait(&R.slot[i]); }
         if (R.done < need) R.done = need;
     }
     if (waited) { R.ring_waits++; R.ring_wait_ticks += tk() - t0; }
@@ -1293,6 +1310,7 @@ static int fmt_can_blend(VkFormat f) {
 static VkFormat tex_vkfmt(int nf, int *expand, int *decode) {
     static int d24 = -1, d24s8, astc;
     if (d24 < 0) { d24 = fmt_supported(VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT); d24s8 = fmt_supported(VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT); astc = D.f2.features.textureCompressionASTC_LDR != 0;
+        if (getenv("AG_VK_TEST") && (atoi(getenv("AG_VK_TEST")) & 16)) { astc = 0; printf("nvn_vk: TEST (AG_VK_TEST bit 16): ASTC decoded by the CPU, as on a GPU without it\n"); }      /* [witchtime] */
         if (getenv("AG_VK_TEST") && (atoi(getenv("AG_VK_TEST")) & 8)) { d24 = d24s8 = 0; printf("nvn_vk: TEST (AG_VK_TEST bit 8): 24-bit depth formats not used: D32_SFLOAT / D32_SFLOAT_S8 as on a GPU without them\n"); } }      /* session 14: the missing stage pieces on NVIDIA only */
     *expand = 0; *decode = 0;
     if ((nf >= 0x01 && nf <= 0x30) || (nf >= 0x6D && nf <= 0x78)) {
@@ -1409,6 +1427,7 @@ struct VTex {
     int can_color;                                 /* [issue 398] made with VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT */
     int drawn;                                     /* has been the colour target of a pass */
     uint32_t touch_gen, attach_gen;                /* bumped on layout change / upload / write; matches g_attach_gen while bound as target */
+    int fl; VkFormat fl_twin;                      /* [witchtime] made with a view format list: its own format and fl_twin (Turnip, see vt_get2) */
     int rs; float sx, sy;                          /* track O: rs = 1 when the image is scaled from the game's texture, smaller or larger (w, h are the image's; sx, sy = image / game; PR #8) */
     int post;                                      /* [witchtime] issue 118: of the picture's scale (after FSR), not the scene's (rs_size) */
     int shadow;                                    /* a shadow map scaled by shadow_scale (rs = 1, but no screen image) */
@@ -1521,11 +1540,20 @@ static float rs_shadow_scale(void) {
  * screen's shape, but its scene targets keep 16:9 sizes (1600x896 ...) and are stretched into it: such a target (of the
  * 16:9 class, not of the window's) is made this much wider again (narrower than 16:9: narrower, a 6:5 screen
  * drew 1.5 times the columns it shows), so the scene has the window's pixels across */
+#ifdef GAME_LIVE_ASPECT                             /* project.h: the game library's game_aspect follows a window that changes shape (a foldable) */
+__declspec(dllimport) extern volatile float game_aspect;
+static float rs_aspect(void) {
+    float a = game_aspect;
+    if (a < 0.0f) { const char *e = getenv("RECOMPS_ASPECT"); a = e ? (float)atof(e) : 0.0f; }      /* before the game's first use */
+    return !(a >= 0.25f && a <= 8.0f) || fabsf(a - 16.0f / 9.0f) < 0.005f ? 0.0f : a;
+}
+#else
 static float rs_aspect(void) {
     static float a = -1;
     if (a < 0) { const char *e = getenv("RECOMPS_ASPECT"); a = e ? (float)atof(e) : 0.0f; if (!(a >= 0.25f && a <= 8.0f) || fabsf(a - 16.0f / 9.0f) < 0.005f) a = 0.0f; }
     return a;
 }
+#endif
 static float rs_shape(void) { float a = rs_aspect(); return a > 0.0f ? a * 9.0f / 16.0f : 1.0f; }      /* the picture's width against 16:9's */
 /* from Storybook #6: a game whose window keeps its width at narrower shapes and gets taller (game_options.h
  * GAME_ASPECT_TALLER: 1600x1000): the 16:9 targets as much taller, not narrower */
@@ -1560,15 +1588,19 @@ static float rs_extra_scale(float base) {           /* AG_VK_CLOUD_SCALE=<cap>: 
     float v = base < cap ? base : cap;
     return v < 1.0f && base >= 1.0f ? 1.0f : v;
 }
+/* [witchtime] console_mode = handheld (Android's default): the scene targets are 896x496 and its halves, 56:31, which is
+ * 1.6 % wider than 16:9 and so outside the test below: they stayed at the game's size at any scale */
+static int rs_handheld(int w, int h) { return w >= 40 && h >= 22 && w * 31 == h * 56; }
 static int rs_window_class(int w, int h) {
     for (int k = 0; k < 7; k++) if (w == g_rs_bw >> k && h == g_rs_bh >> k) return 1;
     if (w < 40 || h < 22) return 0;
-    double a = (double)w / h, b = (double)g_rs_bw / g_rs_bh;
-    return a > b * 0.985 && a < b * 1.015;
+    /* the shape of the picture, which the window textures have unless they are made for a wider one (game_shim_eh.c aspect_max) */
+    double a = (double)w / h, b = rs_aspect() > 0.0f ? (double)rs_aspect() : 16.0 / 9.0;
+    return (a > b * 0.985 && a < b * 1.015) || (rs_handheld(w, h) && rs_aspect() == 0.0f);
 }
 static int rs_169_class(int w, int h) {                  /* [witchtime] a scene target of 16:9 in a window of another shape (rs_xstretch) */
     double a = (double)w / h, b = 16.0 / 9.0;
-    return !rs_window_class(w, h) && w >= 40 && h >= 22 && a > b * 0.985 && a < b * 1.015;
+    return !rs_window_class(w, h) && w >= 40 && h >= 22 && ((a > b * 0.985 && a < b * 1.015) || rs_handheld(w, h));
 }
 static int rs_screen_class(int w, int h) { return rs_extra_class(w, h) || rs_window_class(w, h) || rs_169_class(w, h); }
 /* [witchtime] issue 118: the image size of a screen-class texture of game size gw x gh, of the picture's scale (post) or the scene's */
@@ -2261,6 +2293,18 @@ static VTex *vt_get2(Tex *t, int sync) {
         if (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT) ci.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         if (can_color && vt->samples == 1 && fmt_supported(vt->fmt, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) { ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT; vt->storage = 1; }      /* [witchtime] SULD / SUST */
         if (vt->aspect == VK_IMAGE_ASPECT_COLOR_BIT) ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        /* [witchtime] Turnip keeps no framebuffer compression (UBWC) on a mutable image whose view formats are not listed
+         * (tu_image.cc): every render target of ours lost it. They list their own format and its sRGB / UNORM twin; a view
+         * asked for in any other format gets the image's own (vt_view says so). 720p Shibuya street, an Adreno 740: 4 % more
+         * frames. AG_VK_FMTLIST=0: no list. */
+        static int fl_on = -1; VkFormat flf[2]; VkImageFormatListCreateInfo fl = {VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
+        if (fl_on < 0) { const char *fe = getenv("AG_VK_FMTLIST"); fl_on = fe ? atoi(fe) != 0 : strstr(V.props.deviceName, "Turnip") != NULL; }
+        if (fl_on && can_color) {
+            static const VkFormat tw[][2] = {{VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB}, {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB}};
+            flf[0] = vt->fmt; flf[1] = VK_FORMAT_UNDEFINED;
+            for (int k = 0; k < 2; k++) { if (tw[k][0] == vt->fmt) flf[1] = tw[k][1]; if (tw[k][1] == vt->fmt) flf[1] = tw[k][0]; }
+            fl.viewFormatCount = flf[1] ? 2 : 1; fl.pViewFormats = flf; ci.pNext = &fl; vt->fl = 1; vt->fl_twin = flf[1];
+        }
         if (ci.imageType == VK_IMAGE_TYPE_2D && vt->w == vt->h && vt->layers >= 6 && vt->samples == 1) ci.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
         ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         VkResult r = vkCreateImage(V.device, &ci, NULL, &vt->img);
@@ -2432,13 +2476,19 @@ static void rt16_alt(LONG64 frame) {
     garbage_collect();
     printf("nvn_vk_rt16: TEST: frame %lld: %d screen targets now %d bits\n", (long long)frame, n, want ? 16 : 8);
 }
+/* [witchtime] So also a new shape of the screen (GAME_LIVE_ASPECT), which changes the stretch of the 16:9 targets and which targets
+ * have the window's shape: the game makes its scene targets again for it, the others (the interface's) were left at the old one, the
+ * HUD drawn through them off its place. Images already of their new size are left as they are. */
+static float g_rs_shape = -1.0f;                   /* the shape (rs_aspect) the images were made for */
 static void rs_apply(void) {
-    float was = rs_scale(), was_r = rs_render_scale(), was_sh = rs_shadow_scale();
-    int n = 0, was_on = RS_ON;
+    float was = rs_scale(), was_r = rs_render_scale(), was_sh = rs_shadow_scale(), shape = rs_aspect();
+    int n = 0, was_on = RS_ON, only_shape;
     LONG64 t0 = tk();
     LARGE_INTEGER fq;
     g_rs = -1; g_rs_sh = -1;
-    if (rs_scale() == was && rs_render_scale() == was_r && rs_shadow_scale() == was_sh) return;      /* (the upscaler mode is latched again either way) */
+    only_shape = rs_scale() == was && rs_render_scale() == was_r && rs_shadow_scale() == was_sh;
+    if (only_shape && (g_rs_shape < 0.0f || shape == g_rs_shape)) return;      /* (the upscaler mode is latched again either way) */
+    g_rs_shape = shape;
     if (was_on != RS_ON) g_rs_flips++;
     cmd_wait_all();
     nvn_front_take_dead(vk_drop);
@@ -2456,6 +2506,7 @@ static void rs_apply(void) {
             vt->t = t = o;
         }
         if (!nvn_front_fmt(t->b.format, &f) || !(vt->rs || rs_wants(t, vt, t->b.width, t->b.height, f.kind))) continue;
+        if (only_shape && vt->rs) { int w, h; rs_size(t->b.width, t->b.height, vt->post, &w, &h); if (w == vt->w && h == vt->h) continue; }
         /* [standin] issue 55: multiple Tex records over the same pool memory share one VTex (vt_get2 / nvn_front_tex_same).
          * Detach every alias pointing to vt before calling vt_get2(t, 0); otherwise nvn_front_tex_same(t) finds a
          * still-attached alias and hands back the old vt (nv == vt), which vt_garbage(vt) then destroys while all
@@ -2636,6 +2687,10 @@ static VkImageView vt_view(VTex *vt, const EView *e, int dim, int attach) {
         else ci.format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     }
     if (attach >= 2) ci.format = (VkFormat)(attach - 2);      /* [witchtime] a storage view in the shader's typed format (resolve_image) */
+    if (vt->fl && ci.format != vt->fmt && ci.format != vt->fl_twin) {      /* [witchtime] not in the image's list: the image's own format (see vt_get2) */
+        static int n; if (n++ < 20) printf("nvn_vk: a view in format %d of a render target made in format %d (%dx%d, attach %d) is made in the target's own: its view formats are listed (AG_VK_FMTLIST=0 lists none)\n", (int)ci.format, (int)vt->fmt, vt->w, vt->h, attach);
+        ci.format = vt->fmt;
+    }
     if (attach == 1) {
         ci.viewType = VK_IMAGE_VIEW_TYPE_2D; ci.subresourceRange.aspectMask = vt->aspect;
         ci.subresourceRange.baseMipLevel = (uint32_t)e->lvl0; ci.subresourceRange.levelCount = 1; ci.subresourceRange.baseArrayLayer = (uint32_t)(vt->is3d ? 0 : e->lay0); ci.subresourceRange.layerCount = 1;
@@ -3041,7 +3096,7 @@ static VkBlendFactor blend_factor(unsigned f) {
 static VkBlendOp blend_op(unsigned e) { static const uint8_t m[6] = {VK_BLEND_OP_ADD, VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX}; return (VkBlendOp)m[e < 6 ? e : 1]; }
 static void layout_bindings(VStage *v, int s, VkDescriptorSetLayoutBinding *b0, int *n0, VkDescriptorSetLayoutBinding *b1, int *n1) {
     VkFlags sf = s ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
-    for (unsigned n = 1; n < 18; n++) if (v->cbufs >> n & 1) { VkDescriptorSetLayoutBinding b = {40u * (unsigned)s + n, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, sf, NULL}; b0[(*n0)++] = b; }
+    for (unsigned n = 1; n < 18; n++) if (v->cbufs >> n & 1) { VkDescriptorSetLayoutBinding b = {40u * (unsigned)s + n, CB_DT, 1, sf, NULL}; b0[(*n0)++] = b; }
     for (unsigned k = 0; k < 16; k++) if (v->ssbos >> k & 1) { VkDescriptorSetLayoutBinding b = {40u * (unsigned)s + 20 + k, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, sf, NULL}; b0[(*n0)++] = b; }
     for (int i = 0; i < v->nsmp; i++) { VkDescriptorSetLayoutBinding b = {v->smp[i].binding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, sf, NULL}; b1[(*n1)++] = b; }
 }
@@ -3651,6 +3706,7 @@ static int is_movie_y(const Tex *t) {      /* a movie's Y plane, of any 16:9 siz
     return t->b.format == 0x1 && t->b.target == 1 && !t->b.packaged && !(t->vk && ((const VTex *)t->vk)->drawn) && t->b.width >= 640 &&
            (t->b.width * 9 == t->b.height * 16 || t->b.height == (t->b.width * 9 / 16 + 15 & ~15));      /* or its height rounded up to 16 rows (Moon River: 1280x736) */
 }
+static int g_movie_y, g_movie_draw, g_movie_box[4], g_movie_area[4];      /* box: x, y, w, h in the pass's pixels; area: the game's window crop (its viewport) the box is centred in */
 /* [witchtime] aspect ratios: the game's screen filters (the Clouds of Erasure's tint, a fight's opening) are effect quads in front
  * of the camera, sized for a 16:9 view, drawn into the half-size target bloom reads: under the wider camera they stopped at the
  * middle 16:9 with a hard edge. Their fragment stages read the screen by gl_FragCoord, so the draw's viewport is simply as
@@ -4013,11 +4069,17 @@ static void set_dynamic_state(void) {
     n.sc.offset.x = sx; n.sc.offset.y = sy; n.sc.extent.width = (uint32_t)(sw > 0 ? sw : 0); n.sc.extent.height = (uint32_t)(sh > 0 ? sh : 0);
     if (g_fsr_jit_draw) { n.vp.x += g_fsr_jit[0]; n.vp.y += g_fsr_jit[1]; }      /* the same as a jittered projection, with no hook in the game (Storybook #21) */
     if (g_movie_draw && R.pass_w > 0 && R.pass_h > 0) {      /* [witchtime] the movie in a centred 16:9 box (resolve_sampler) */
-        int vw = R.pass_w, vh = R.pass_h;
-        if (R.have_viewport && R.viewport[0] == 0 && R.viewport[1] == 0 && w >= 1.0f && h >= 1.0f && w < R.pass_w + 0.5f && h < R.pass_h + 0.5f) { vw = (int)(w + 0.5f); vh = (int)(h + 0.5f); }      /* a handheld picture fills a part of the window texture (Storybook #33) */
-        int bw = vw, bh = vh;
-        if ((double)vw * 9 > (double)vh * 16) bw = (int)((double)vh * 16 / 9 + 0.5); else bh = (int)((double)vw * 9 / 16 + 0.5);
-        g_movie_box[0] = (vw - bw) / 2; g_movie_box[1] = (vh - bh) / 2; g_movie_box[2] = bw; g_movie_box[3] = bh;
+        /* of the game's window crop, its viewport: the window texture is larger (handheld: a 720-high crop of a 900-high texture;
+         * a live shape: made for the widest) */
+        int ax = (int)(n.vp.x + 0.5f), aw = (int)((n.vp.width < 0 ? -n.vp.width : n.vp.width) + 0.5f), ah = (int)((n.vp.height < 0 ? -n.vp.height : n.vp.height) + 0.5f);
+        int ay = (int)((n.vp.height < 0 ? n.vp.y + n.vp.height : n.vp.y) + 0.5f);
+        if (ax < 0) { aw += ax; ax = 0; } if (ay < 0) { ah += ay; ay = 0; }
+        if (aw > R.pass_w - ax) aw = R.pass_w - ax; if (ah > R.pass_h - ay) ah = R.pass_h - ay;
+        if (aw <= 0 || ah <= 0) { ax = ay = 0; aw = R.pass_w; ah = R.pass_h; }
+        int bw = aw, bh = ah;
+        if ((double)aw * 9 > (double)ah * 16) bw = (int)((double)ah * 16 / 9 + 0.5); else bh = (int)((double)aw * 9 / 16 + 0.5);
+        g_movie_box[0] = ax + (aw - bw) / 2; g_movie_box[1] = ay + (ah - bh) / 2; g_movie_box[2] = bw; g_movie_box[3] = bh;
+        g_movie_area[0] = ax; g_movie_area[1] = ay; g_movie_area[2] = aw; g_movie_area[3] = ah;
         n.sc.offset.x = g_movie_box[0]; n.sc.offset.y = g_movie_box[1]; n.sc.extent.width = (uint32_t)bw; n.sc.extent.height = (uint32_t)bh;
     }
     if (R.pass_rs && D.f2.features.wideLines) { float lw = R.line_width * R.pass_sx; n.lw = lw < V.props.limits.lineWidthRange[0] ? V.props.limits.lineWidthRange[0] : lw; }
@@ -4449,7 +4511,7 @@ static LONG64 g_cb_lazy_n, g_cb_ready_waits, g_ck_discarded;
 static int cb_defer_pending(void) {
     if (g_cb_lazy < 0) g_cb_lazy = getenv("AG_VK_CBLAZY") ? atoi(getenv("AG_VK_CBLAZY")) : CBLAZY_DEFAULT;
     if (!g_cb_lazy || g_cb_keep != 1 || g_cb_merge <= 0 || g_cb_live || !g_cb_pending) return 0;      /* merge: a buffer counted as written gives back only the bytes compute changed */
-    if (R.done < g_cb_serial) for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && R.slot[i].serial <= g_cb_serial && vkGetFenceStatus(V.device, R.slot[i].fence) == VK_SUCCESS) slot_wait(&R.slot[i]);
+    if (R.done < g_cb_serial) for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && R.slot[i].serial <= g_cb_serial && slot_done(&R.slot[i])) slot_wait(&R.slot[i]);
     if (R.done >= g_cb_serial) return 0;           /* finished already: cb_sync lands it with the exact masks, without a wait */
     for (int i = 0; i < CB_N; i++) {
         CB *c = &g_cb[i];
@@ -4605,7 +4667,7 @@ static int gcp_add(uint64_t src, uint64_t dst, uint64_t size) {      /* 1 = the 
     CB *s = NULL;
     for (int i = 0; i < CB_N && !s; i++) if (g_cb[i].state == 3 && src >= g_cb[i].addr && src + size <= g_cb[i].addr + g_cb[i].size) s = &g_cb[i];
     if (!s || R.done >= s->wserial || cb_kept_wrote(s)) return 0;      /* no kept buffer holds the source, the GPU has finished it, or the game wrote into it (landed with the merge): the CPU copies at once */
-    for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && R.slot[i].serial <= s->wserial && vkGetFenceStatus(V.device, R.slot[i].fence) == VK_SUCCESS) slot_wait(&R.slot[i]);
+    for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && R.slot[i].serial <= s->wserial && slot_done(&R.slot[i])) slot_wait(&R.slot[i]);
     if (R.done >= s->wserial) return 0;
     if (g_cb_live && cb_overlap(dst, size)) return 0;      /* the destination is a compute buffer's of this batch */
     for (int i = 0; i < CB_N; i++) if (g_cb[i].state >= 3 && dst < g_cb[i].addr + g_cb[i].size && g_cb[i].addr < dst + size) return 0;      /* or a kept one's */
@@ -4735,7 +4797,7 @@ static void cb_kept_land(CB *c, int cause) {
 static void cb_landing_poll(void) {                /* at the start of a batch: landings whose copy has finished; never waits */
     int open = 0;
     for (int i = 0; i < CB_N; i++) if (g_cb[i].state == 4 && R.done < g_cb[i].lserial) open = 1;
-    if (open) for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && vkGetFenceStatus(V.device, R.slot[i].fence) == VK_SUCCESS) slot_wait(&R.slot[i]);
+    if (open) for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && slot_done(&R.slot[i])) slot_wait(&R.slot[i]);
     for (int i = 0; i < CB_N; i++) if (g_cb[i].state == 4 && R.done >= g_cb[i].lserial) cb_land_finish(&g_cb[i]);
 }
 /* The kept and landing buffers as they are at the START of the batch (cb_kept_index, from vk_submit): during a batch the
@@ -4952,12 +5014,12 @@ static void cb_kept_age(void) {                    /* at the start of a batch */
 static void oq_poll(void) {
     int any = 0;
     for (int i = 0; i < NSLOT; i++) if ((g_oq_nev[i] || g_lr_nev[i] || g_cbrb_nev[i]) && R.slot[i].pending) any = 1;      /* finding 118 / [Witch Time #440]: texel & compute read-backs too */
-    if (any) for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && vkGetFenceStatus(V.device, R.slot[i].fence) == VK_SUCCESS) slot_wait(&R.slot[i]);
+    if (any) for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && slot_done(&R.slot[i])) slot_wait(&R.slot[i]);
 }
 static void cb_poll(void) {                        /* pending CBs whose submission has finished are copied back; never waits */
     oq_poll();
     if (g_cb_pending) {
-        if (R.done < g_cb_serial) for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && vkGetFenceStatus(V.device, R.slot[i].fence) == VK_SUCCESS) slot_wait(&R.slot[i]);
+        if (R.done < g_cb_serial) for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && slot_done(&R.slot[i])) slot_wait(&R.slot[i]);
         if (R.done >= g_cb_serial) cb_land(0);
     }
     gcp_settle_done();                             /* [witchtime] also with nothing pending: a fence wait that waited (vk_sync_wait) answers with the GPU copies settled */
@@ -6430,7 +6492,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
     g_ndtex = 0;
     g_movie_y = 0; g_fs_screen = g_fs_small = 0; g_fs_shadow_w = 0;
     for (int j = 0; j < nsv; j++) for (int i = 0; i < sv[j]->nsmp; i++) resolve_sampler(sx[j], sv[j], i);
-    {   int m = g_movie_y && g_rs_bw * 9 != g_rs_bh * 16 && R.ncol > 0 && R.col[0].tex && wintex_is(R.col[0].tex);      /* [witchtime] a movie in a window texture not of 16:9 */
+    {   int m = g_movie_y && rs_aspect() > 0.0f && R.ncol > 0 && R.col[0].tex && wintex_is(R.col[0].tex);      /* [witchtime] a movie in a window texture not of 16:9 */
         if (m != g_movie_draw) { g_movie_draw = m; R.dyn_dirty = 1; } }
     {   int m = rs_shape() != 1.0f && prim == 5 && R.prog[1] && R.have_viewport && R.viewport[3] <= 460.0f && (stage_fnv(&R.prog[0]->st[0]) == 0xad7d2a1fu || R.prog[0]->st[0].code_fnv == 0x044ea2e3u || (R.prog[0]->st[0].code_fnv == 0x9f4eba97u && cb3_flat()));      /* [witchtime] the screen filters (above): strips into the half-size targets (the game's size: R.pass_h grows with the scale) */
         if (m != g_filter_draw) { g_filter_draw = m; R.dyn_dirty = 1; } }
@@ -6566,15 +6628,16 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
     PT(5);
     if (R.dyn_dirty) { set_dynamic_state(); R.dyn_dirty = 0; }
     if (g_movie_draw) {                            /* [witchtime] the bars beside (or above and below) the movie: black */
-        const int *b = g_movie_box;
+        const int *b = g_movie_box, *A = g_movie_area;
         VkClearRect cr[2]; int nr = 0;
         VkClearAttachment ca; memset(&ca, 0, sizeof ca); memset(cr, 0, sizeof cr);
         ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ca.colorAttachment = 0; ca.clearValue.color.float32[3] = 1.0f;
         /* a row or column over the box: the quad's edge is exact (h_ui_ortho), the box rounded, and these clears come before the draw */
-        if (b[0] > 0) { cr[0].rect.extent.width = (uint32_t)b[0] + 1; cr[0].rect.extent.height = (uint32_t)R.pass_h;
-                        cr[1].rect.offset.x = b[0] + b[2] - 1; cr[1].rect.extent.width = (uint32_t)(R.pass_w - b[0] - b[2] + 1); cr[1].rect.extent.height = (uint32_t)R.pass_h; nr = 2; }
-        else if (b[1] > 0) { cr[0].rect.extent.width = (uint32_t)R.pass_w; cr[0].rect.extent.height = (uint32_t)b[1] + 1;
-                             cr[1].rect.offset.y = b[1] + b[3] - 1; cr[1].rect.extent.width = (uint32_t)R.pass_w; cr[1].rect.extent.height = (uint32_t)(R.pass_h - b[1] - b[3] + 1); nr = 2; }
+        for (int i = 0; i < 2; i++) { cr[i].rect.offset.x = A[0]; cr[i].rect.offset.y = A[1]; cr[i].rect.extent.width = (uint32_t)A[2]; cr[i].rect.extent.height = (uint32_t)A[3]; }
+        if (b[0] > A[0]) { cr[0].rect.extent.width = (uint32_t)(b[0] - A[0]) + 1;
+                           cr[1].rect.offset.x = b[0] + b[2] - 1; cr[1].rect.extent.width = (uint32_t)(A[0] + A[2] - b[0] - b[2] + 1); nr = 2; }
+        else if (b[1] > A[1]) { cr[0].rect.extent.height = (uint32_t)(b[1] - A[1]) + 1;
+                                cr[1].rect.offset.y = b[1] + b[3] - 1; cr[1].rect.extent.height = (uint32_t)(A[1] + A[3] - b[1] - b[3] + 1); nr = 2; }
         for (int i = 0; i < nr; i++) cr[i].layerCount = 1;
         if (nr && cr[1].rect.extent.width && cr[1].rect.extent.height) vkCmdClearAttachments(R.cmd, 1, &ca, (uint32_t)nr, cr);
     }
@@ -6732,9 +6795,9 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
         printf("DLD f%lld #%lld prim=%u vs=#%d fs=#%d vsrc=%016llx fsrc=%016llx nattr=%d vattr=", fr, n++, prim, R.prog[0] ? R.prog[0]->serial : -1, R.prog[1] ? R.prog[1]->serial : -1,
                (unsigned long long)vs->h, fs ? (unsigned long long)fs->h : 0ull, R.nattr);
         for (int i = 0; i < R.nattr && i < 16; i++) printf("%x:%u%s", R.vattr[i] & 0xff, (R.vattr[i] >> 14) & 0xffff, i + 1 < R.nattr ? "," : "");
-        printf(" ds=%llx blend_on=%x b0=%u,%u,%u,%u,%u,%u logic=%u chanmask=%x alpha=%d,%g poly=%u,%u,%u,%u pass=%dx%d rs=%d ncol=%d cfmt=0x%x depth=%d dfmt=0x%x vp=%g,%g,%g,%g sc=%d,%d,%d,%d(%d) ubo=",
+        printf(" ds=%llx blend_on=%x b0=%u,%u,%u,%u,%u,%u logic=%u chanmask=%x alpha=%d,%g poly=%u,%u,%u,%u pass=%dx%d rs=%d ncol=%d ct=%p cfmt=0x%x depth=%d dfmt=0x%x vp=%g,%g,%g,%g sc=%d,%d,%d,%d(%d) ubo=",
                (unsigned long long)R.ds, R.blend_on, R.blend[0][0], R.blend[0][1], R.blend[0][2], R.blend[0][3], R.blend[0][4], R.blend[0][5], R.logic, R.chanmask, R.alpha_func, R.alpha_ref,
-               R.poly[0], R.poly[1], R.poly[2], R.poly[3], R.pass_w, R.pass_h, R.pass_rs, R.ncol, R.ncol && R.col[0].tex ? R.col[0].tex->b.format : 0, R.depth.tex != NULL, R.depth.tex ? R.depth.tex->b.format : 0,
+               R.poly[0], R.poly[1], R.poly[2], R.poly[3], R.pass_w, R.pass_h, R.pass_rs, R.ncol, R.ncol ? (void *)R.col[0].tex : NULL, R.ncol && R.col[0].tex ? R.col[0].tex->b.format : 0, R.depth.tex != NULL, R.depth.tex ? R.depth.tex->b.format : 0,
                R.viewport[0], R.viewport[1], R.viewport[2], R.viewport[3], R.scissor[0], R.scissor[1], R.scissor[2], R.scissor[3], R.have_scissor);
         for (int s = 0; s < (fs ? 2 : 1); s++) { VStage *v = s ? fs : vs; printf("  %s stage: ssbos 0x%x written 0x%x cbufs 0x%x images 0x%x from_rec %d\n", s ? "fs" : "vs", v->ssbos, v->ssbo_w, v->cbufs, v->images, v->from_rec); for (unsigned k = 0; k < 16; k++) if (v->ssbos >> k & 1) drawlog_ssbo(s ? "fs" : "vs", (int)k, R.ssbo[s][k], (int)(v->ssbo_w >> k & 1)); }      /* [witchtime] */
         for (int s = 0; s < (fs ? 2 : 1); s++) { VStage *v = s ? fs : vs; Stage *st = &R.prog[s]->st[s];
@@ -6743,6 +6806,19 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
                 else if (k == 2) printf("%c2:c2 ", s ? 'f' : 'v');
                 else printf("%c%d:%llx+%llx ", s ? 'f' : 'v', k, (unsigned long long)R.ubo[s][k - 3].addr, (unsigned long long)R.ubo[s][k - 3].size); } }
         printf("\n");
+        if (getenv("AG_VK_DLUBO")) {     /* [witchtime] TEST ONLY: AG_VK_DLUBO=<bank>,<bytes>: that vertex stage bank as floats, as the CPU left it */
+            int k = 0, n = 0; sscanf(getenv("AG_VK_DLUBO"), "%d,%d", &k, &n);
+            if (k >= 3 && R.ubo[0][k - 3].addr && (vs->cbufs >> k & 1)) { const float *w = (const float *)P(R.ubo[0][k - 3].addr); printf("DLU c%d:", k); for (int i = 0; i < n / 4; i++) printf("%s%g", i % 14 ? " " : "\n  ", w[i]); printf("\n"); }
+        }
+        static int full = -1;                      /* [witchtime] TEST ONLY: AG_DRAWLOG_FULL=1: the fragment stage's constant buffers as the CPU left them */
+        if (full < 0) full = getenv("AG_DRAWLOG_FULL") != NULL;
+        for (int k = 3; full && fs && k < 18; k++) if (fs->cbufs >> k & 1 && R.ubo[1][k - 3].addr) {
+            const float *f = (const float *)(uintptr_t)R.ubo[1][k - 3].addr;
+            unsigned n = (unsigned)(R.ubo[1][k - 3].size / 4); if (n > 96) n = 96;
+            printf("  DLU f%d:", k);
+            for (unsigned i = 0; i < n; i++) printf(" %g", f[i]);
+            printf("\n");
+        }
     }
     if (stores) { R.pass_stores = 1; g_gpu_writes++; }      /* [witchtime] pass_end makes the writes visible; indirect_src waits again */
     g_dp_fs_stores = fs && fs->images && !fs->ssbo_w;      /* [witchtime] issue 147 (rs_store_low): a stage that also writes buffers would write them twice */
@@ -7328,7 +7404,7 @@ static void slot_poll(void) {
     for (;;) {
         Slot *o = NULL;
         for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && (!o || R.slot[i].serial < o->serial)) o = &R.slot[i];
-        if (!o || vkGetFenceStatus(V.device, o->fence) != VK_SUCCESS) break;
+        if (!o || !slot_done(o)) break;
         slot_wait(o); g_sp_landed++;
     }
     if (g_ngcp) { int n0 = g_ngcp; gcp_settle_done(); if (g_ngcp != n0) nvn_front_done_moved(); }      /* [witchtime] a fence waited for on the game's thread (nvn_vk_sync_done) */
@@ -7451,6 +7527,7 @@ static void game_2d_pass_end(void) {}
 /* game_2d_begin before, game_2d_end after draw_prepare: *vlo is what the draw's first vertex goes down by (g_2d_vtx) */
 static void draw_2d_begin(const Cmd *m, int indexed, int64_t *vlo) { g_2d_vtx = 0; game_2d_begin(m, indexed); *vlo = g_2d_vtx ? g_2d_vlo : 0; }
 static void draw_2d_end(int ok) { game_2d_end(); g_2d_vtx = 0; game_2d_drawn(ok); }
+static unsigned g_tm_draw;                         /* the preparation of every 8th draw is timed (and counted 8 times): two clock reads a draw were 6 % of a replay on a phone */
 static void exec(const Cmd *m, int depth) {
     const uint8_t *blob = BLOB(m);
     const uint64_t *a = m->a;
@@ -7706,7 +7783,7 @@ static void exec(const Cmd *m, int depth) {
     case OP_DRAW_ARRAYS: {
         int64_t vlo;
         if (twin_fast_copy((unsigned)a[0], (uint32_t)a[1], (uint32_t)a[2], (uint32_t)a[4])) break;
-        { LONG64 t0 = tk(); draw_2d_begin(m, 0, &vlo); int ok = draw_prepare((unsigned)a[0]); draw_2d_end(ok); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } shlog_draw(ok, m, 0); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
+        { int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; draw_2d_begin(m, 0, &vlo); int ok = draw_prepare((unsigned)a[0]); draw_2d_end(ok); if (tmd) g_tm[8] += (tk() - t0) * 8; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } shlog_draw(ok, m, 0); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         quad_draw((unsigned)a[0], (uint32_t)a[2], (uint32_t)a[4], (uint32_t)(a[1] - (uint64_t)vlo), (uint32_t)a[3]);
         fsr_mv_commit(0, NULL, 0, VK_INDEX_TYPE_UINT16, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)(a[1] - (uint64_t)vlo), 0, (uint32_t)a[3], NULL);
         rt_commit(0, NULL, 0, VK_INDEX_TYPE_UINT16, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], 0, (uint32_t)a[3], NULL, 0);
@@ -7727,7 +7804,7 @@ static void exec(const Cmd *m, int depth) {
         VRes *ikept = NULL;
         uint64_t ib_bytes = (uint64_t)count << t;
         int64_t vlo;
-        { LONG64 t0 = tk(); draw_2d_begin(m, 1, &vlo); int ok = draw_prepare_ex((unsigned)a[0], a[3], ib_bytes, (uint64_t)1 << t, vrc_ib && vrc_use(), &ib, &ikept); draw_2d_end(ok); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } shlog_draw(ok, m, 1); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
+        { int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; draw_2d_begin(m, 1, &vlo); int ok = draw_prepare_ex((unsigned)a[0], a[3], ib_bytes, (uint64_t)1 << t, vrc_ib && vrc_use(), &ib, &ikept); draw_2d_end(ok); if (tmd) g_tm[8] += (tk() - t0) * 8; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } shlog_draw(ok, m, 1); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         if (ikept) ikept->busy = R.serial + 1;
         VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
         if (!dsh_on() || !g_dsh_ib_ok || g_dsh_ib != ib.buf || g_dsh_iboff != ib.off || g_dsh_it != it) {
@@ -7812,7 +7889,7 @@ static void exec(const Cmd *m, int depth) {
         if ((gcount || grecs) && R.pass_stores) pass_end();      /* a store earlier in this pass may be what the GPU reads: storage_barrier covers INDIRECT_COMMAND_READ */
         g_dp_potential = gcount || grecs || have_count;
         game_2d_indirect();
-        LONG64 t0 = tk(); int ok = elements ? draw_prepare_ex((unsigned)a[0], ib_addr, ib_bytes, (uint64_t)1 << t, vrc_ib && vrc_use(), &ib, &ikept) : draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0;
+        int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; int ok = elements ? draw_prepare_ex((unsigned)a[0], ib_addr, ib_bytes, (uint64_t)1 << t, vrc_ib && vrc_use(), &ib, &ikept) : draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * 8;
         g_dp_potential = 0;
         if (!ok) { R.frame_skipped += n; nvn_front_count(1, n); break; }
         if (ikept) ikept->busy = R.serial + 1;
@@ -7854,6 +7931,7 @@ static void exec(const Cmd *m, int depth) {
             if (elements && (d[2] < lo || (uint64_t)d[2] + d[0] > hi)) continue;      /* outside the bound range (only after a fallback of the whole-buffer binding) */
             if (elements) vkCmdDrawIndexed(R.cmd, d[0], d[1], (uint32_t)(d[2] - lo), (int32_t)d[3], d[4]);
             else vkCmdDraw(R.cmd, d[0], d[1], d[2], d[3]);
+            if (drawlog_on()) printf("DLI f%lld indirect %u of %u: %u %u %u %u %u\n", nvn_front_frame_next(), k, n, d[0], d[1], d[2], d[3], elements ? d[4] : 0);
             R.frame_draws++; g_cmd_draws++; nvn_front_count(0, 1);
         }
         ckpt(2, NULL, NULL, NULL);                 /* [issue 26] the end of the indirect draws (one "before" marker for all of them) */
@@ -8844,13 +8922,33 @@ static void present_flush_one(int k) {
         display_present_time_ms((double)(tk() - qp0) * 1000.0 / (double)fq.QuadPart);
         display_present_done(g_pend[k].fight);
     }
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || g_pend[k].suboptimal) g_pend_recreate = 1;
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || swap_suboptimal(r) || g_pend[k].suboptimal) g_pend_recreate = 1;
     else vk_ok("vkQueuePresentKHR", r);
     if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) { LONG64 nowt = tk(); if (g_gap_prev && nowt - g_gap_prev > g_gap_max) g_gap_max = nowt - g_gap_prev; g_gap_prev = nowt; g_wd_beat = nowt; }
     if (k == 0) { if (g_pend[0].gen) pair_mark(0); } else pair_mark(1);      /* the generated -> real pair (AG_L1) */
     if (g_pend[k].gen) fg_arm();
 }
 static void present_flush(void) { present_flush_one(0); present_flush_one(1); }      /* everything kept, in order */
+#ifdef __ANDROID__
+/* [witchtime] Android gives the app a new window when it comes back from the background (Home and back, a fold that turned the
+ * screen off), and the surface made from the old one is lost for good: every present failed from then on, a black screen with
+ * the game running behind it (AYN Thor, Home and back in Shibuya). No window now: the frame is not presented; another window:
+ * the swapchain and the surface are made again from it. A surface lost under the same window is made again too. */
+static int surface_current(void) {
+    void *w = vk_window_now();
+    if (!w) return 0;
+    if (w == V.anw && V.surface && !V.surface_lost) return 1;
+    V.surface_lost = 0;
+    cmd_wait_all(); swapchain_destroy();
+    if (V.surface) vkDestroySurfaceKHR(V.instance, V.surface, NULL);
+    V.surface = VK_NULL_HANDLE; V.anw = NULL;
+    VkResult r = V.loader ? vk_android_surface(w) : SDL_Vulkan_CreateSurface((SDL_Window *)V.hwnd, V.instance, NULL, &V.surface) ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
+    VkBool32 can = VK_FALSE;
+    if (r == VK_SUCCESS) { V.anw = w; vkGetPhysicalDeviceSurfaceSupportKHR(V.gpu, V.family, V.surface, &can); }
+    printf("nvn_vk: Android gave the app another window: %s\n", r != VK_SUCCESS ? vk_result_name(r) : can ? "its surface is made" : "the queue cannot present to its surface"); fflush(stdout);
+    return r == VK_SUCCESS && can;
+}
+#endif
 void nvn_vk_present_flush_job(void *arg) { (void)arg; if (V.alive) present_flush_one(0); }      /* the tick */
 void nvn_vk_fg_flush_job(void *arg) { (void)arg; if (V.alive && !g_pend[0].on) present_flush_one(1); }      /* half a frame after the generated picture (one still kept for its tick: the frame waits for it, the tick starts the timer again) */
 #include "nvn_vk_flash.c"                         /* session 13: the white-flash detector (fl_pass, fl_capture, fl_shutdown) */
@@ -9037,6 +9135,10 @@ static void vk_present2(void *arg, int progress) {
     PresentJob *j = arg;
     static int shot = -2, every, shot_from, shot_to;
     if (!V.alive) return;
+    if (!progress) {      /* [witchtime] a new shape of the screen (rs_apply): between two frames, as the PC menu's scale change */
+        if (g_rs_shape < 0.0f) g_rs_shape = rs_aspect();
+        else if (rs_aspect() != g_rs_shape) { pass_end(); cmd_wait_all(); rs_apply(); }
+    }
     LONG64 t_present = tk();
     LONG64 tp[8] = {0, 0, 0, 0, 0, 0, 0, 0};      /* round 17: the present job timed in parts ("nvn_vk_presentlong:"): after the barrier, before / after the kept present of the last frame, after the acquire, after the blit's submission, after the present call, after the front end's frame end */
     Tex *t = j->win && j->index >= 0 && j->index < j->win->count ? j->win->tex[j->index] : NULL;
@@ -9074,6 +9176,9 @@ static void vk_present2(void *arg, int progress) {
     if (g_skip_fr_n) { g_skip_frames++; printf("nvn_vk_skipf: frame %lld (%s): %lld draws left out (shader_wait = skip)\n", (long long)frame, g_in_fight ? "fight" : "no fight", (long long)g_skip_fr_n); g_skip_fr_n = 0; }
     if (shot == -2) { shot = getenv("AG_SHOT") ? atoi(getenv("AG_SHOT")) : -1; every = getenv("AG_SHOT_EVERY") ? atoi(getenv("AG_SHOT_EVERY")) : 0; shot_from = getenv("AG_SHOT_FROM") ? atoi(getenv("AG_SHOT_FROM")) : 0; shot_to = getenv("AG_SHOT_TO") ? atoi(getenv("AG_SHOT_TO")) : 0x7fffffff; }
     pass_end();
+#ifdef __ANDROID__
+    if (g_vk_probe[0] && frame >= 60) { unlink(g_vk_probe); g_vk_probe[0] = 0; }      /* [witchtime] the driver works: vk_own_loader */
+#endif
     if (g_dump_on && frame == g_dump_frame) {      /* [Recomps#1] TEST ONLY: AG_VK_DUMPTEX */
         dump_flush();
         if (g_dump_key && vt) { char path[MAX_PATH + 16]; snprintf(path, sizeof path, "%s/frame.bmp", g_dump_dir); save_bmp_vk(path, vt); }
@@ -9153,7 +9258,11 @@ swap: ;
     if (progress) cmd_wait_all();
     /* The swapchain has the window texture's colour class: a blit between them then keeps the stored values (the OpenGL
      * path blits with FRAMEBUFFER_SRGB off). */
-    VkFormat want = vt && fmt_srgb8(vt->gfmt ? vt->gfmt : vt->fmt) ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;
+    int srgb = vt && fmt_srgb8(vt->gfmt ? vt->gfmt : vt->fmt);
+    VkFormat want = srgb ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;
+#ifdef __ANDROID__                                  /* the surface's order (nvn_vk.c): Android offers RGBA only */
+    if (V.format.format == VK_FORMAT_R8G8B8A8_UNORM || V.format.format == VK_FORMAT_R8G8B8A8_SRGB) want = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+#endif
     if (want != V.format.format) { cmd_wait_all(); swapchain_destroy(); V.format.format = want; printf("nvn_vk: swapchain format %d (the window texture's colour class)\n", (int)want); }
     hdr_shot_write();                              /* TEST ONLY: AG_HDR_SHOT */
     if (V.swapchain && (hdr_mode_want() != V.hdr || swapchain_resized())) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }      /* [Recomps#1] finding 147: HDR switch or window resize (Wayland never returns OUT_OF_DATE) */
@@ -9172,18 +9281,27 @@ swap: ;
     g_isem = (g_isem + 1) % NSLOT;
     if (!g_sem[g_isem][0]) { VkSemaphoreCreateInfo smi = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; VKC(vkCreateSemaphore(V.device, &smi, NULL, &g_sem[g_isem][0])); VKC(vkCreateSemaphore(V.device, &smi, NULL, &g_sem[g_isem][1])); }
     VkSemaphore acq = g_sem[g_isem][0], rend = g_sem[g_isem][1];
+#ifdef __ANDROID__
+    int ok = surface_current() && (V.swapchain || swapchain_create());
+#else
     int ok = V.swapchain || swapchain_create();
+#endif
     InterlockedIncrement64(&g_wd_try);
     if (ok) {
         g_wd_where = 2;
         r = vkAcquireNextImageKHR(V.device, V.swapchain, 1000000000ull, acq, NULL, &index);
         if (r == VK_ERROR_OUT_OF_DATE_KHR) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); ok = swapchain_create(); if (ok) r = vkAcquireNextImageKHR(V.device, V.swapchain, 1000000000ull, acq, NULL, &index); }
-        if (ok && r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { vk_ok("vkAcquireNextImageKHR", r); ok = 0; }
+        if (ok && r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+#ifdef __ANDROID__
+            if (r == VK_ERROR_SURFACE_LOST_KHR) V.surface_lost = 1;      /* surface_current makes it again */
+#endif
+            vk_ok("vkAcquireNextImageKHR", r); ok = 0;
+        }
     }
     tp[7] = tk();
     if (!ok) { InterlockedIncrement64(&g_vk_skipped); cmd_submit(NULL, NULL); }
     else {
-        int suboptimal = r == VK_SUBOPTIMAL_KHR;
+        int suboptimal = swap_suboptimal(r);
         VkImageSubresourceRange sr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         {   /* session 11: the semaphore a present waits for is one PER SWAPCHAIN IMAGE (validation run s11v3, twice in 9,783
              * frames: VUID-vkQueueSubmit-pSignalSemaphores-00067, "may still be in use by the swapchain", when the driver
@@ -9278,7 +9396,7 @@ swap: ;
             display_present_time_ms((double)(tk() - qp0) * 1000.0 / (double)fq.QuadPart);
             display_present_done(g_in_fight);
         }
-        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || suboptimal) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }
+        if (r == VK_ERROR_OUT_OF_DATE_KHR || swap_suboptimal(r) || suboptimal) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }
         else vk_ok("vkQueuePresentKHR", r);
         if (gen) fg_arm();
         }

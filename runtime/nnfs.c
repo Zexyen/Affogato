@@ -34,6 +34,7 @@
 #include "runtime.h"
 #include "hostrt.h"
 #include "mp_net.h"
+#include "game_options.h"
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -88,6 +89,7 @@ static void fs_lock(void) {
 static void fs_unlock(void) { LeaveCriticalSection(&g_fs_lock); }
 
 static void rom_mods_init(void);
+static void game_fs_ready(void);
 static void fs_roots(void) {
     if (g_rom_root[0]) return;
     const char *env = getenv("AG_ROMFS"), *user = getenv("AG_USERDATA");
@@ -95,6 +97,7 @@ static void fs_roots(void) {
     strncpy(g_user_root, user && user[0] ? user : "..\\userdata", MAX_PATH - 1);
     CreateDirectoryA(g_user_root, NULL);
     rom_mods_init();
+    game_fs_ready();
 }
 
 static int is_dir(const char *p) { DWORD a = GetFileAttributesA(p); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY); }
@@ -141,6 +144,24 @@ void game_fs_prompt_mod(const char *romfs);
 void game_fs_opened(uint64_t h, const char *rel, const char *path, int save, int write);
 void game_fs_read(uint64_t h, uint64_t off, uint8_t *buf, uint64_t n);
 void game_fs_closed(uint64_t h);
+#endif
+/* GAME_FS_ARCHIVES (game_options.h): game_fs.h, included below, layers a mod's single files into the game's archives */
+static void rom_mods_layers(const char *dir, const char *prompt);      /* what the mods' files do; dir = the mods folder */
+#ifdef GAME_FS_ARCHIVES
+static int game_fs_single(const char *rel);              /* 1: this file of the mod being counted goes inside an archive of the game */
+static void *game_fs_view(const char *rel, char *path);  /* the layered archive rel is, with path = the file to open for it; NULL = none */
+static int game_fs_view_open(HANDLE h, void *view);      /* 0: too many are open */
+static void game_fs_view_close(HANDLE h);
+static int game_fs_view_read(HANDLE h, uint64_t off, void *buf, uint64_t size, uint64_t *got);      /* 0: h is no layered archive */
+static int game_fs_view_size(HANDLE h, LARGE_INTEGER *size);
+#else
+static int game_fs_single(const char *rel) { (void)rel; return 0; }
+static void game_fs_ready(void) {}
+static void *game_fs_view(const char *rel, char *path) { (void)rel; (void)path; return NULL; }
+static int game_fs_view_open(HANDLE h, void *view) { (void)h; (void)view; return 1; }
+static void game_fs_view_close(HANDLE h) { (void)h; }
+static int game_fs_view_read(HANDLE h, uint64_t off, void *buf, uint64_t size, uint64_t *got) { (void)h; (void)off; (void)buf; (void)size; (void)got; return 0; }
+static int game_fs_view_size(HANDLE h, LARGE_INTEGER *size) { (void)h; (void)size; return 0; }
 #endif
 static int mod_cmp(const void *a, const void *b) { return _stricmp(*(char *const *)a, *(char *const *)b); }
 static int mod_family(const char *name) {                /* 2 playstation, 3 xbox, 0 neither: by the words of the name */
@@ -237,6 +258,7 @@ static void mod_report(const char *dir, const char *rel, int *files, int *repl, 
         snprintf(sub, sizeof sub, "%s\\%s", dir, fd.cFileName);
         if (rel[0]) snprintf(subrel, sizeof subrel, "%s\\%s", rel, fd.cFileName); else snprintf(subrel, sizeof subrel, "%s", fd.cFileName);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { mod_report(sub, subrel, files, repl, depth + 1); continue; }
+        if (game_fs_single(subrel)) continue;
         (*files)++;
         snprintf(base, sizeof base, "%s\\%s", g_rom_root, subrel);
         int r = exists(base);
@@ -352,6 +374,22 @@ int mod_switch_mod_set(int i, int on) {
     fflush(stdout);
     return on && !mod_switch_mod_get(i) ? 2 : 1;
 }
+int mod_switch_any_on(void) {                              /* a game's achievements: none is given while a code mod is on */
+    if (game_mod_patched > 0) return 1;                    /* patched into main.elf (not a switch): on all run */
+    for (int k = 0; k < game_mod_count; k++) if (game_mod_on[k]) return 1;
+    return 0;
+}
+#ifndef GAME_FS_ARCHIVES
+static void rom_mods_layers(const char *dir, const char *prompt) {
+    for (int i = 0; i < g_rom_mods; i++) {
+        int files = 0, repl = 0;
+        mod_report(g_rom_mod[i], "", &files, &repl, 0);
+        printf("romfs mods: %s%s: %d files (%d replace the game's, %d added)\n", g_rom_mod[i] + strlen(dir) + 1,
+               !strcmp(g_rom_mod[i], prompt) ? " (button prompts)" : "", files, repl, files - repl);
+        trace_printf("     romfs mod %d (first wins): %s, %d files, %d replace the game's\n", i, g_rom_mod[i], files, repl);
+    }
+}
+#endif
 static void rom_mods_init(void) {
     const char *env = getenv("AG_MODS");
     char dir[MAX_PATH], tmp[MAX_PATH], ini_path[MAX_PATH], pat[MAX_PATH], want[2][MAX_PATH];
@@ -415,13 +453,7 @@ static void rom_mods_init(void) {
 #endif
     for (int i = nroots - 1; i >= 0 && g_rom_mods < ROM_MOD_MAX; i--) snprintf(g_rom_mod[g_rom_mods++], MAX_PATH, "%s", roots[i]);
     if (nroots + (prompt[0] != 0) > ROM_MOD_MAX) printf("romfs mods: more than %d mods with a romfs\\, the first ones by name are left out\n", ROM_MOD_MAX);
-    for (int i = 0; i < g_rom_mods; i++) {
-        int files = 0, repl = 0;
-        mod_report(g_rom_mod[i], "", &files, &repl, 0);
-        printf("romfs mods: %s%s: %d files (%d replace the game's, %d added)\n", g_rom_mod[i] + strlen(dir) + 1,
-               !strcmp(g_rom_mod[i], prompt) ? " (button prompts)" : "", files, repl, files - repl);
-        trace_printf("     romfs mod %d (first wins): %s, %d files, %d replace the game's\n", i, g_rom_mod[i], files, repl);
-    }
+    rom_mods_layers(dir, prompt);
     if (g_rom_mods) printf("romfs mods: %d active from %s%s\n", g_rom_mods, dir, nprompt && !prompt[0] ? " (Switch button prompts)" : "");
     for (int i = 0; i < n; i++) free(names[i]);
     free(ini);
@@ -709,7 +741,7 @@ static void fs_Unmount(Ctx *c) {                         /* (const char *name): 
     fs_lock();
     Mount *m = name ? mount_find(name, strlen(name)) : NULL;
     if (m) {
-        for (int i = 0; i < OPEN_MAX; i++) if (g_open[i].h && g_open[i].mount == m) { CloseHandle(g_open[i].h); g_open[i].h = NULL; }   /* [sdk 0x1f4870] the accessor closes what is left open */
+        for (int i = 0; i < OPEN_MAX; i++) if (g_open[i].h && g_open[i].mount == m) { game_fs_view_close(g_open[i].h); CloseHandle(g_open[i].h); g_open[i].h = NULL; }   /* [sdk 0x1f4870] the accessor closes what is left open */
         if (m->work[0]) remove_tree(m->work);
         tomb_clear(m);
         trace_printf("     fs unmount \"%s\"\n", name);
@@ -836,16 +868,34 @@ static void fs_QueryMountRomCacheSize(Ctx *c) {          /* (size_t *out) */
     RET(0);
 }
 
+static uint64_t read_host(HANDLE h, uint64_t pos, void *buf, uint64_t size) {
+    uint64_t total = 0;
+    while (total < size) {
+        OVERLAPPED ov = {0};
+        ov.Offset = (DWORD)(pos + total);
+        ov.OffsetHigh = (DWORD)((pos + total) >> 32);
+        DWORD chunk = size - total > 0x40000000 ? 0x40000000 : (DWORD)(size - total), got = 0;
+        if (!ReadFile(h, (char *)buf + total, chunk, &got, &ov) || got == 0) break;
+        total += got;
+    }
+    return total;
+}
+#ifdef GAME_FS_ARCHIVES
+#include "game_fs.h"                                     /* the game's folder */
+#endif
+
 static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const char *path, int mode) */
     char rel[MAX_PATH], path[MAX_PATH];
     Mount *m = NULL;
     HANDLE h = INVALID_HANDLE_VALUE;
     int write = (A2 & 2) != 0;
+    void *view = NULL;
     fs_lock();
     uint32_t r = split_path(STR(1), &m, rel);
     if (!r && write && m->kind == MK_ROM) r = RESULT_PERMISSION_DENIED;
     if (!r) {
         int found = view_path(m, rel, path) && !is_dir(path);
+        if (found && m->kind == MK_ROM) view = game_fs_view(rel, path);
         if (!found) r = RESULT_PATH_NOT_FOUND;
         else if (write && m->work[0]) {                    /* copy-on-write: the committed file is never opened for writing */
             char w[MAX_PATH];
@@ -858,6 +908,7 @@ static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const
     if (!r) {
         h = CreateFileA(path, GENERIC_READ | (write ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
         if (h == INVALID_HANDLE_VALUE) r = RESULT_PATH_NOT_FOUND;
+        else if (view && !game_fs_view_open(h, view)) { CloseHandle(h); r = RESULT_GENERIC_FAILURE; }
     }
     int modded = !r && m->kind == MK_ROM && g_rom_mods && _strnicmp(path, m->root, strlen(m->root)) != 0;   /* [Recomps#1] */
     if (InterlockedIncrement(&g_open_log) <= 200 || r || modded)     /* D2: every failed open is logged, not only the first 200 */
@@ -879,21 +930,14 @@ static void fs_CloseFile(Ctx *c) {
 #ifdef GAME_FS_HOOKS
     game_fs_closed(A0);
 #endif
+    game_fs_view_close((HANDLE)A0);
     CloseHandle((HANDLE)A0);
 }
 extern int g_hitch_ms; void hitch_note(const char *s);      /* hitch.c: AG_HITCH */
 static uint64_t read_at(HANDLE h, int64_t offset, void *buf, uint64_t size) {
-    uint64_t total = 0;
+    uint64_t total;
     if (g_hitch_ms) { char note[80]; snprintf(note, sizeof note, "read of %llu KB", (unsigned long long)(size >> 10)); hitch_note(note); }
-    while (total < size) {
-        OVERLAPPED ov = {0};
-        uint64_t pos = (uint64_t)offset + total;
-        ov.Offset = (DWORD)pos;
-        ov.OffsetHigh = (DWORD)(pos >> 32);
-        DWORD chunk = size - total > 0x40000000 ? 0x40000000 : (DWORD)(size - total), got = 0;
-        if (!ReadFile(h, (char *)buf + total, chunk, &got, &ov) || got == 0) break;
-        total += got;
-    }
+    if (!game_fs_view_read(h, (uint64_t)offset, buf, size, &total)) total = read_host(h, (uint64_t)offset, buf, size);
 #ifdef GAME_FS_HOOKS
     game_fs_read((uint64_t)h, (uint64_t)offset, buf, total);
 #endif
@@ -939,7 +983,7 @@ static void fs_SetFileSize(Ctx *c) {                  /* [witchtime] (handle, si
 }
 static void fs_GetFileSize(Ctx *c) {                  /* (s64 *out, handle) */
     LARGE_INTEGER size;
-    if (!GetFileSizeEx((HANDLE)A1, &size)) { RET(RESULT_GENERIC_FAILURE); return; }
+    if (!game_fs_view_size((HANDLE)A1, &size) && !GetFileSizeEx((HANDLE)A1, &size)) { RET(RESULT_GENERIC_FAILURE); return; }
     wr64(A0, (uint64_t)size.QuadPart);
     RET(0);
 }
@@ -1136,6 +1180,9 @@ int nnfs_selftest(Ctx *c) {
         dead[strlen(dead) - 6] = 0;
         FSCHECK(!exists(dead) && st_host_is(a, "THIRD!!!!"), "the working folder of a dead process was not discarded");
     }
+#ifdef GAME_FS_ARCHIVES
+    bad += game_fs_selftest(c, t);
+#endif
     c->x[0] = (uint64_t)(uintptr_t)"st"; fs_Unmount(c);
     remove_tree(t);
     strcpy(g_user_root, saved_root);

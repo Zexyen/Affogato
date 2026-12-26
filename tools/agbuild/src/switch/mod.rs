@@ -15,6 +15,7 @@ use container::open_package;
 use keys::{discover_prod_keys, parse_ticket, KeySet};
 use nca::{ExeFs, Nca, RomFs};
 use std::collections::HashMap;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -162,6 +163,57 @@ pub struct TitleSet {
     pub keys_path: PathBuf,
     pub prog0_base: Option<Nca>,
     pub prog0_update: Nca,
+    /// the application's other programs, those of the update's own package first
+    others: Vec<Nca>,
+}
+
+/// A program of the application beside the game itself (Ctx::other_program), whatever package it is in.
+pub enum OtherProgram {
+    Nca(ExeFs, RomFs),
+    #[allow(dead_code)]
+    Nup(nup::NupSet),
+}
+
+impl OtherProgram {
+    /// (size, SHA-256) of an ExeFS file
+    #[allow(dead_code)] // for a game's steps, as the next two
+    pub fn exefs_file(&self, name: &str) -> Result<Option<(u64, String)>, String> {
+        Ok(match self {
+            Self::Nca(e, _) => e.read_file(name)?.map(|d| (d.len() as u64, crate::util::hex(&Sha256::digest(&d)))),
+            Self::Nup(n) => n.exefs.get(name).map(|e| (e.size, e.sha256_hex())),
+        })
+    }
+
+    /// (size, SHA-256) of a RomFS file
+    #[allow(dead_code)]
+    pub fn romfs_file(&self, rel: &str) -> Result<Option<(u64, String)>, String> {
+        Ok(match self {
+            Self::Nca(_, r) => match r.find(rel) {
+                Some(f) => Some((f.size, r.sha256_file(f)?)),
+                None => None,
+            },
+            Self::Nup(n) => n.romfs.get(rel).map(|e| (e.size, e.sha256_hex())),
+        })
+    }
+
+    /// the RomFS's (files, bytes, SHA-256 of the list), as setup::romfs_manifest
+    #[allow(dead_code)]
+    pub fn manifest(&self) -> (usize, u64, String) {
+        match self {
+            Self::Nca(_, r) => r.manifest().0,
+            Self::Nup(n) => n.manifest().0,
+        }
+    }
+
+    /// into `dst`/exefs and `dst`/romfs: (ExeFS files, RomFS files, RomFS files written)
+    pub fn extract(&self, dst: &Path) -> Result<(usize, usize, usize), String> {
+        let (exefs, romfs) = (dst.join("exefs"), dst.join("romfs"));
+        let (n, (total, new)) = match self {
+            Self::Nca(e, r) => (e.extract_all(&exefs)?, r.extract_all(&romfs, &mut |_, _, _, _| {})?),
+            Self::Nup(s) => (s.extract_exefs(&exefs)?, s.extract_romfs(&romfs, &mut |_, _, _, _| {})?),
+        };
+        Ok((n, total, new))
+    }
 }
 
 fn nso_build_id_bytes(data: &[u8]) -> Option<String> {
@@ -305,8 +357,11 @@ impl TitleSet {
         let mut prog0_bases: Vec<(Nca, PathBuf)> = Vec::new();
         let mut prog0_updates: Vec<(Nca, PathBuf)> = Vec::new();
 
+        let mut others: Vec<(Nca, PathBuf)> = Vec::new();
+
         for (nca, src) in game_programs {
             if nca.content_index != 0 && (nca.title_id & 0xFF) != 0 {
+                others.push((nca, src));
                 continue;
             }
             if nca.has_bktr_patch() || (nca.title_id & 0x800) != 0 {
@@ -316,6 +371,7 @@ impl TitleSet {
             }
         }
 
+        let strip = |v: Vec<(Nca, PathBuf)>| v.into_iter().map(|(n, _)| n).collect::<Vec<Nca>>();
         let want_bid = EXEFS.first().and_then(|e| e.3);
 
         // If no separate update NCA was provided, check if the base NCA is accepted directly
@@ -327,6 +383,7 @@ impl TitleSet {
                     keys_path,
                     prog0_base: None,
                     prog0_update,
+                    others: strip(others),
                 });
             }
             if UPDATE_LABEL.is_empty() && !prog0_bases.is_empty() {
@@ -335,6 +392,7 @@ impl TitleSet {
                     keys_path,
                     prog0_base: None,
                     prog0_update,
+                    others: strip(others),
                 });
             }
             return Err(format!(
@@ -358,7 +416,8 @@ impl TitleSet {
                     .map(|(i, _)| i)
                     .unwrap_or(0)
             });
-        let (prog0_update, _) = prog0_updates.remove(best_upd_idx);
+        let (prog0_update, upd_source) = prog0_updates.remove(best_upd_idx);
+        others.sort_by_key(|(_, src)| *src != upd_source);
 
         // If Program 0 update uses BKTR, we need the Base Program 0 NCA
         let prog0_base = prog0_bases.into_iter().next().map(|(n, _)| n);
@@ -374,7 +433,27 @@ impl TitleSet {
             keys_path,
             prog0_base,
             prog0_update,
+            others: strip(others),
         })
+    }
+
+    /// program `n` of the application: its update over its base, else the one whose main is `main_sha`, else the one that
+    /// came with the update
+    pub fn program(&self, n: u8, main_sha: &str) -> Result<Option<OtherProgram>, String> {
+        let of = || self.others.iter().filter(|p| p.content_index == n as u32 || (p.title_id & 0xFF) == n as u64);
+        let is_wanted = |p: &&Nca| {
+            let main = p.open_exefs().ok().and_then(|e| e.read_file("main").ok().flatten());
+            main.is_some_and(|b| crate::util::hex(&Sha256::digest(&b)) == main_sha)
+        };
+        let base = || of().filter(|p| !p.has_bktr_patch());
+        let (p, under) = match of().find(|p| p.has_bktr_patch()) {
+            Some(u) => (u, base().next()),
+            None => match base().find(is_wanted).or_else(|| base().next()) {
+                Some(b) => (b, None),
+                None => return Ok(None),
+            },
+        };
+        Ok(Some(OtherProgram::Nca(p.open_exefs()?, p.open_romfs(under)?)))
     }
 
     pub fn open_exefs(&self) -> Result<ExeFs, String> {
@@ -482,6 +561,12 @@ pub fn main_extract(args: &[String], repo: &Path) -> Result<(), String> {
     })?;
     println!("  romfs: {} files ({} written)", total_r, new_r);
     println!("done -> {}", out_dir.display());
+    for n in ts.others.iter().map(|p| if p.content_index != 0 { p.content_index as u8 } else { p.title_id as u8 }).collect::<std::collections::BTreeSet<u8>>() {
+        if let Some(p) = ts.program(n, "")? {
+            let (e, r, new) = p.extract(&out_dir.join(format!("program{}", n)))?;
+            println!("  program{}: another program of the application: {} ExeFS files, {} RomFS files ({} written)", n, e, r, new);
+        }
+    }
     Ok(())
 }
 
@@ -870,6 +955,334 @@ mod tests {
         } else {
             assert!(base_only.err().unwrap().contains(UPDATE_LABEL));
         }
+        let upd_only = TitleSet::open(&[upd_nsp_path], Some(&keys_path), None, None);
+        assert!(upd_only.err().unwrap().contains("base game"));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn end_to_end_sparse_base_bktr_update_and_program1() {
+        let sk = SyntheticKeys::make();
+        let dir = std::env::temp_dir().join(format!("agbuild_nx_e2e_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let keys_path = dir.join("prod.keys");
+        fs::write(&keys_path, &sk.prod_keys_text).unwrap();
+
+        // ---- 1. Build a SPARSE Base Program 0 NCA, as an eShop download has it
+        // Virtual section layout:
+        //   [0x0000 .. 0x1000): unallocated zero gap (storage_index = 1)
+        //   [0x1000 .. 0x3000): stored physical chunk (8 KiB of base RomFS payload, encrypted at virtual offset!)
+        let base_payload: Vec<u8> = (0..0x2000).map(|i| ((i * 17 + 5) & 0xFF) as u8).collect();
+        let base_ctr_key = [0x61u8; 16];
+        let base_sec_start: u64 = 0x4000; // virtual media_start_offset * 0x200
+        let base_sec_virt_size: u64 = 0x3000;
+        let base_phys_off: u64 = 0xC00; // physical start in NCA file
+        let base_sec_val: u32 = 0x10000001;
+        let base_sec_gen: u32 = 1;
+        let sparse_gen: u16 = 2;
+
+        // Encrypt physical chunk using VIRTUAL offset (base_sec_start + 0x1000)!
+        let mut base_chunk_enc = base_payload.clone();
+        aes128_ctr_apply(
+            &base_ctr_key,
+            make_upper_ctr(base_sec_val, base_sec_gen),
+            base_sec_start + 0x1000,
+            &mut base_chunk_enc,
+        );
+
+        // Sparse BKTR table sits at physical offset `base_phys_off + 0x2000`
+        let mut s_entries = Vec::new();
+        let mut e0 = vec![0u8; 0x14];
+        e0[0..8].copy_from_slice(&0u64.to_le_bytes());
+        e0[8..16].copy_from_slice(&0u64.to_le_bytes());
+        e0[16..20].copy_from_slice(&1i32.to_le_bytes()); // zero gap
+        s_entries.push(e0);
+        let mut e1 = vec![0u8; 0x14];
+        e1[0..8].copy_from_slice(&0x1000u64.to_le_bytes());
+        e1[8..16].copy_from_slice(&0u64.to_le_bytes()); // phys 0 relative to PhysicalOffset
+        e1[16..20].copy_from_slice(&0i32.to_le_bytes()); // physical data
+        s_entries.push(e1);
+        let mut sparse_table = build_bktr_table(base_sec_virt_size, 0x14, &s_entries);
+        let sparse_table_rel: u64 = 0x2000;
+        aes128_ctr_apply(
+            &base_ctr_key,
+            make_upper_ctr(base_sec_val, (sparse_gen as u32) << 16),
+            base_phys_off + sparse_table_rel,
+            &mut sparse_table,
+        );
+
+        let mut base_fsh = [0u8; 0x200];
+        base_fsh[2] = 0; // RomFS
+        base_fsh[3] = 3; // IVFC
+        base_fsh[4] = 3; // AesCtr
+        base_fsh[0x08..0x100].copy_from_slice(&make_ivfc_header(0x1000, 0x2000));
+        base_fsh[0x140..0x144].copy_from_slice(&base_sec_gen.to_le_bytes());
+        base_fsh[0x144..0x148].copy_from_slice(&base_sec_val.to_le_bytes());
+        // SparseInfo at +0x148
+        base_fsh[0x148..0x150].copy_from_slice(&sparse_table_rel.to_le_bytes());
+        base_fsh[0x150..0x158].copy_from_slice(&(sparse_table.len() as u64).to_le_bytes());
+        base_fsh[0x158..0x15C].copy_from_slice(b"BKTR");
+        base_fsh[0x160..0x164].copy_from_slice(&2u32.to_le_bytes());
+        base_fsh[0x168..0x170].copy_from_slice(&base_phys_off.to_le_bytes());
+        base_fsh[0x170..0x172].copy_from_slice(&sparse_gen.to_le_bytes());
+
+        let mut base_body = Vec::new();
+        base_body.extend_from_slice(&base_chunk_enc);
+        base_body.extend_from_slice(&sparse_table);
+        let base_nca = finalize_nca(
+            &sk,
+            TITLE_BASE_ID,
+            0,
+            None,
+            base_ctr_key,
+            &[(1, base_sec_start, base_sec_virt_size, base_fsh)],
+            &base_body,
+        );
+
+        // ---- 2. Build a BKTR-patched Update Program 0 NCA with TitleKey crypto (.tik)!
+        // Combined RomFS image:
+        //   - "root_000.pkz": comes from base_payload[0x200..0x1200] (4096 bytes) via IndirectStorage is_patch=0!
+        //   - "movie/intro.webm": comes from patch (200 bytes) via IndirectStorage is_patch=1!
+        let merged_romfs = build_romfs(&[
+            ("root_000.pkz", &base_payload[0x200..0x1200]),
+            ("movie/intro.webm", b"synthetic-webm-movie-bytes-from-update"),
+        ]);
+        // Construct relocation: we'll store RomFS header + metadata in patch, and point root_000.pkz's exact range
+        // to base_payload! Look up root_000.pkz's offset in merged_romfs:
+        let root_pos = merged_romfs
+            .windows(32)
+            .position(|w| w == &base_payload[0x200..0x220])
+            .unwrap();
+        let root_len = 0x1000usize;
+        let romfs_ivfc_off = 0x200u64; // virtual start of RomFS inside the patched section
+        let total_virt = romfs_ivfc_off + merged_romfs.len() as u64;
+
+        // Patch raw section layout:
+        //   [0 .. patch_a_len): merged_romfs[0 .. root_pos] (with ctr_val = 7)
+        //   [patch_a_len .. patch_a_len + patch_b_len): merged_romfs[root_pos + root_len ..] (with ctr_val = 9)
+        let part_a = &merged_romfs[..root_pos];
+        let part_b = &merged_romfs[root_pos + root_len..];
+        let mut patch_data = Vec::new();
+        patch_data.extend_from_slice(part_a);
+        let part_b_off = patch_data.len() as u64;
+        patch_data.extend_from_slice(part_b);
+        let patch_data_aligned = align_up(patch_data.len(), 0x200);
+        patch_data.resize(patch_data_aligned, 0);
+
+        // ExeFS (section 0) of Update Program 0
+        let main_nso = make_fake_nso(EXEFS.first().and_then(|e| e.3).unwrap_or("0123456789abcdef0123456789abcdef01234567"), b"main-payload");
+        let exefs_pfs0 = build_pfs0(&[("main", &main_nso), ("main.npdm", b"META-test")]);
+        let exefs_sec_start = 0xC00u64;
+        let exefs_sec_size = align_up(exefs_pfs0.len(), 0x200) as u64;
+        let mut exefs_enc = exefs_pfs0.clone();
+        exefs_enc.resize(exefs_sec_size as usize, 0);
+
+        let upd_rights_id = [0x99u8; 16];
+        let upd_plain_key = [0x71u8; 16];
+        let upd_enc_tk = aes128_ecb_encrypt_block(&sk.titlekek, &upd_plain_key);
+        let upd_tik = make_ticket(&upd_rights_id, &upd_enc_tk);
+
+        let exefs_sec_val = 0x20000001u32;
+        aes128_ctr_apply(&upd_plain_key, make_upper_ctr(exefs_sec_val, 0), exefs_sec_start, &mut exefs_enc);
+
+        let mut upd_fsh0 = [0u8; 0x200];
+        upd_fsh0[2] = 1; // PartitionFS (ExeFS)
+        upd_fsh0[3] = 2; // HierarchicalSha256
+        upd_fsh0[4] = 3; // AesCtr
+        upd_fsh0[0x08..0x100].copy_from_slice(&make_pfs0_hash_header(0, exefs_pfs0.len() as u64));
+        upd_fsh0[0x144..0x148].copy_from_slice(&exefs_sec_val.to_le_bytes());
+
+        // RomFS BKTR (section 1) of Update Program 0
+        let rom_sec_start = exefs_sec_start + exefs_sec_size;
+        let rom_sec_val = 0x20000002u32;
+        let rom_sec_gen = 3u32;
+
+        // Encrypt part_a with ctr_val=7 and part_b with ctr_val=9!
+        aes128_ctr_apply(&upd_plain_key, make_upper_ctr(rom_sec_val, 7), rom_sec_start, &mut patch_data[..part_a.len()]);
+        aes128_ctr_apply(
+            &upd_plain_key,
+            make_upper_ctr(rom_sec_val, 9),
+            rom_sec_start + part_b_off,
+            &mut patch_data[part_b_off as usize..],
+        );
+
+        // Relocation BKTR:
+        //   [0 .. romfs_ivfc_off + root_pos): patch @ 0 (is_patch = 1)
+        //   [romfs_ivfc_off + root_pos .. romfs_ivfc_off + root_pos + root_len): base @ 0x1000 + 0x200 (is_patch = 0!)
+        //   [romfs_ivfc_off + root_pos + root_len .. total_virt): patch @ part_b_off (is_patch = 1)
+        let mut r_entries = Vec::new();
+        for (v, p, is_p) in [
+            (0u64, 0u64, 1i32),
+            (romfs_ivfc_off, 0u64, 1i32),
+            (romfs_ivfc_off + root_pos as u64, 0x1000u64 + 0x200, 0i32),
+            (romfs_ivfc_off + (root_pos + root_len) as u64, part_b_off, 1i32),
+        ] {
+            let mut b = vec![0u8; 0x14];
+            b[0..8].copy_from_slice(&v.to_le_bytes());
+            b[8..16].copy_from_slice(&p.to_le_bytes());
+            b[16..20].copy_from_slice(&is_p.to_le_bytes());
+            r_entries.push(b);
+        }
+        let reloc_off = patch_data.len() as u64;
+        let mut reloc_tbl = build_bktr_table(total_virt, 0x14, &r_entries);
+        aes128_ctr_apply(
+            &upd_plain_key,
+            make_upper_ctr(rom_sec_val, rom_sec_gen),
+            rom_sec_start + reloc_off,
+            &mut reloc_tbl,
+        );
+
+        // Subsection BKTR:
+        //   [0 .. part_b_off): ctr_val = 7
+        //   [part_b_off .. patch_data.len()): ctr_val = 9
+        let mut ss_entries = Vec::new();
+        for (o, cv) in [(0u64, 7u32), (part_b_off, 9u32)] {
+            let mut b = vec![0u8; 0x10];
+            b[0..8].copy_from_slice(&o.to_le_bytes());
+            b[12..16].copy_from_slice(&cv.to_le_bytes());
+            ss_entries.push(b);
+        }
+        let subsec_off = reloc_off + reloc_tbl.len() as u64;
+        let mut subsec_tbl = build_bktr_table(patch_data.len() as u64, 0x10, &ss_entries);
+        aes128_ctr_apply(
+            &upd_plain_key,
+            make_upper_ctr(rom_sec_val, rom_sec_gen),
+            rom_sec_start + subsec_off,
+            &mut subsec_tbl,
+        );
+
+        let mut upd_rom_sec = patch_data;
+        upd_rom_sec.extend_from_slice(&reloc_tbl);
+        upd_rom_sec.extend_from_slice(&subsec_tbl);
+        let upd_rom_sec_size = upd_rom_sec.len() as u64;
+
+        let mut upd_fsh1 = [0u8; 0x200];
+        upd_fsh1[2] = 0; // RomFS
+        upd_fsh1[3] = 3; // IVFC
+        upd_fsh1[4] = 4; // AesCtrEx (BKTR)
+        upd_fsh1[0x08..0x100].copy_from_slice(&make_ivfc_header(romfs_ivfc_off, merged_romfs.len() as u64));
+        upd_fsh1[0x100..0x108].copy_from_slice(&reloc_off.to_le_bytes());
+        upd_fsh1[0x108..0x110].copy_from_slice(&(reloc_tbl.len() as u64).to_le_bytes());
+        upd_fsh1[0x110..0x114].copy_from_slice(b"BKTR");
+        upd_fsh1[0x120..0x128].copy_from_slice(&subsec_off.to_le_bytes());
+        upd_fsh1[0x128..0x130].copy_from_slice(&(subsec_tbl.len() as u64).to_le_bytes());
+        upd_fsh1[0x130..0x134].copy_from_slice(b"BKTR");
+        upd_fsh1[0x140..0x144].copy_from_slice(&rom_sec_gen.to_le_bytes());
+        upd_fsh1[0x144..0x148].copy_from_slice(&rom_sec_val.to_le_bytes());
+
+        let mut upd_body = exefs_enc;
+        upd_body.extend_from_slice(&upd_rom_sec);
+        let upd_nca = finalize_nca(
+            &sk,
+            TITLE_UPDATE_ID,
+            0,
+            Some(upd_rights_id),
+            upd_plain_key,
+            &[
+                (0, exefs_sec_start, exefs_sec_size, upd_fsh0),
+                (1, rom_sec_start, upd_rom_sec_size, upd_fsh1),
+            ],
+            &upd_body,
+        );
+
+        // ---- 3. Build Program 1 NCA (content_index=1)
+        let p1_key = [0x81u8; 16];
+        let p1_exefs = build_pfs0(&[("main", b"NSO0-prologue-main"), ("sdk", b"NSO0-prologue-sdk"), ("main.npdm", b"META-p1")]);
+        let p1_romfs = build_romfs(&[("root_000.pkz", b"prologue-root-pkz"), ("data/story.dat", b"cereza-story")]);
+        let p1_s0_start = 0xC00u64;
+        let p1_s0_size = align_up(p1_exefs.len(), 0x200) as u64;
+        let mut p1_s0 = p1_exefs.clone();
+        p1_s0.resize(p1_s0_size as usize, 0);
+        aes128_ctr_apply(&p1_key, make_upper_ctr(0x30000001, 0), p1_s0_start, &mut p1_s0);
+
+        let p1_s1_start = p1_s0_start + p1_s0_size;
+        let p1_s1_size = align_up(p1_romfs.len(), 0x200) as u64;
+        let mut p1_s1 = p1_romfs.clone();
+        p1_s1.resize(p1_s1_size as usize, 0);
+        aes128_ctr_apply(&p1_key, make_upper_ctr(0x30000002, 0), p1_s1_start, &mut p1_s1);
+
+        let mut p1_fsh0 = [0u8; 0x200];
+        p1_fsh0[2] = 1;
+        p1_fsh0[3] = 2;
+        p1_fsh0[4] = 5; // AesCtrSkipLayerHash (14.0+)
+        p1_fsh0[0x08..0x100].copy_from_slice(&make_pfs0_hash_header(0, p1_exefs.len() as u64));
+        p1_fsh0[0x144..0x148].copy_from_slice(&0x30000001u32.to_le_bytes());
+
+        let mut p1_fsh1 = [0u8; 0x200];
+        p1_fsh1[2] = 0;
+        p1_fsh1[3] = 3;
+        p1_fsh1[4] = 5; // AesCtrSkipLayerHash
+        p1_fsh1[0x08..0x100].copy_from_slice(&make_ivfc_header(0, p1_romfs.len() as u64));
+        p1_fsh1[0x144..0x148].copy_from_slice(&0x30000002u32.to_le_bytes());
+
+        let mut p1_body = p1_s0;
+        p1_body.extend_from_slice(&p1_s1);
+        let p1_nca = finalize_nca(
+            &sk,
+            TITLE_BASE_ID | 1,
+            1,
+            None,
+            p1_key,
+            &[
+                (0, p1_s0_start, p1_s0_size, p1_fsh0),
+                (1, p1_s1_start, p1_s1_size, p1_fsh1),
+            ],
+            &p1_body,
+        );
+
+        // ---- 4. Test Scenario A: Base XCI (with card key area) + Update NSP (with Program 0 + Program 1 + .tik)
+        let base_xci_path = dir.join("base.xci");
+        let upd_nsp_path = dir.join("update_120.nsp");
+        fs::write(&base_xci_path, build_xci(&[("base.nca", &base_nca)], true)).unwrap();
+        fs::write(
+            &upd_nsp_path,
+            build_pfs0(&[("upd0.nca", &upd_nca), ("prog1.nca", &p1_nca), ("upd.tik", &upd_tik)]),
+        )
+        .unwrap();
+
+        let ts = TitleSet::open(&[base_xci_path.clone(), upd_nsp_path.clone()], Some(&keys_path), None, None).unwrap();
+        assert!(ts.program(2, "").unwrap().is_none());
+
+        let out_a = dir.join("out_a");
+        ts.extract_exefs(&out_a.join("exefs")).unwrap();
+        let (total_r, wrote_r) = ts.extract_romfs(&out_a.join("romfs"), &mut |_, _, _, _| {}).unwrap();
+        assert_eq!((total_r, wrote_r), (2, 2));
+        // Second run must resume/skip both files (0 written)
+        let (total_r2, wrote_r2) = ts.extract_romfs(&out_a.join("romfs"), &mut |_, _, _, _| {}).unwrap();
+        assert_eq!((total_r2, wrote_r2), (2, 0));
+
+        let (p1_exe_n, p1_rom_n, p1_rom_w) = ts.program(1, "").unwrap().unwrap().extract(&out_a.join("program1")).unwrap();
+        assert_eq!((p1_exe_n, p1_rom_n, p1_rom_w), (3, 2, 2));
+
+        // Verify exact byte-for-byte contents of Program 0 and Program 1!
+        assert_eq!(fs::read(out_a.join("exefs/main")).unwrap(), main_nso);
+        assert_eq!(fs::read(out_a.join("exefs/main.npdm")).unwrap(), b"META-test");
+        assert_eq!(fs::read(out_a.join("romfs/root_000.pkz")).unwrap(), &base_payload[0x200..0x1200]);
+        assert_eq!(
+            fs::read(out_a.join("romfs/movie/intro.webm")).unwrap(),
+            b"synthetic-webm-movie-bytes-from-update"
+        );
+        assert_eq!(fs::read(out_a.join("program1/exefs/main")).unwrap(), b"NSO0-prologue-main");
+        assert_eq!(fs::read(out_a.join("program1/romfs/root_000.pkz")).unwrap(), b"prologue-root-pkz");
+        assert_eq!(fs::read(out_a.join("program1/romfs/data/story.dat")).unwrap(), b"cereza-story");
+
+        // ---- 5. Test Scenario B: Single Merged Super-XCI containing Base + Update + Program 1
+        let super_xci = dir.join("merged.xci");
+        fs::write(
+            &super_xci,
+            build_xci(&[("base.nca", &base_nca), ("upd0.nca", &upd_nca), ("prog1.nca", &p1_nca), ("upd.tik", &upd_tik)], false),
+        )
+        .unwrap();
+        let ts_super = TitleSet::open(&[super_xci], Some(&keys_path), None, None).unwrap();
+        assert!(ts_super.program(1, "").unwrap().is_some());
+        let romfs = ts_super.open_romfs().unwrap();
+        let ((cnt, _, _), _) = romfs.manifest();
+        assert_eq!(cnt, 2);
+
+        // ---- 6. Test Scenario C: the update without its base
         let upd_only = TitleSet::open(&[upd_nsp_path], Some(&keys_path), None, None);
         assert!(upd_only.err().unwrap().contains("base game"));
 

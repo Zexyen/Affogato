@@ -43,8 +43,10 @@ static uint64_t used_memory(void) { return IMAGE_SIZE + 0x100000ull; }   /* prog
  * game's hook grows it by aspect_mem (aspect_shape.h), and the game is told it has as much more memory (it sizes its other heap
  * from this; the blocks it takes are fixed). 0x10400000 is Bayonetta 3's heap: a port puts its own game's size here. */
 static uint64_t aspect_extra(void) {
-    const char *e = getenv("RECOMPS_ASPECT");
-    double a = e ? atof(e) : 0.0, k = !(a >= 0.25 && a <= 8.0) ? 1.0 : a > 16.0 / 9.0 ? a * 9.0 / 16.0 : 16.0 / 9.0 / a;
+    const char *e = getenv("RECOMPS_ASPECT"), *m = getenv("RECOMPS_ASPECT_MAX");      /* [witchtime] a live shape: the widest (game_shim_eh.c aspect_max) */
+    double a = e ? atof(e) : 0.0, k;
+    if (m && atof(m) > a && atof(m) <= 8.0) a = atof(m);
+    k = !(a >= 0.25 && a <= 8.0) ? 1.0 : a > 16.0 / 9.0 ? a * 9.0 / 16.0 : 16.0 / 9.0 / a;
     return k > 1.005 ? ((uint64_t)(0x10400000 * (k - 1.0)) + 0x1fffff) & ~0x1fffffull : 0;
 }
 

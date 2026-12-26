@@ -51,7 +51,6 @@ int nnpad_button_prompts(void) { return 3; }
 int nnpad_prompts_by_letter(void) { return 1; }
 static uint32_t g_pad;
 static int g_scan_vk;
-static int row_of(const char *key) { for (int i = 0; i < NROW; i++) if (!strcmp(k_rows[i].key, key)) return i; return -1; }
 uint32_t nnhid_menu_pad(void) { return g_pad; }
 int nnhid_menu_scan_vk(void) { return g_scan_vk; }
 int display_mouse_pixels(int *x, int *y) { *x = g_mx; *y = g_my; return g_mx >= 0; }
@@ -254,7 +253,7 @@ int main(int argc, char **argv) {
     assert(pcmenu_gate(0, 0) == 0 && pcmenu_gate(0, 0xc00) == 1 && g_open);
     InterlockedExchange(&g_open, 0); Sleep(200);
     /* the menu's rows from that file; changes through the menu */
-    menu_open("test");                              /* (its thread runs on with the stubs' idle input) */
+    menu_open("test", -1);                              /* (its thread runs on with the stubs' idle input) */
     int vsr = row_of("vsync");
     int hdrr = row_of("hdr"), hfmt = row_of("hdr_format"), hpw = row_of("hdr_paper_white"), hpk = row_of("hdr_peak"), hgam = row_of("hdr_gamma");
     assert(hdrr >= 0 && hfmt >= 0 && hpw >= 0 && hpk >= 0 && hgam >= 0);

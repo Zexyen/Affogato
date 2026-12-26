@@ -11,6 +11,7 @@
 #include <SDL3_image/SDL_image.h>
 #include <RmlUi/Core/Log.h>
 #include "../../runtime/prompt_art.h"
+#include "../../runtime/svg_rast.h"
 
 // Pictures by name, with parameters after '?' (colors as rrggbb, alpha 0-255):
 //   gen:glow?x=&y=&rx=&ry=&c1=&c0=&stop=   soft elliptic glow c1 at (x, y) fading to c0 at stop (the screen backgrounds)
@@ -25,7 +26,7 @@
 //                                          a gradient with up to four stops (c0 at 0, c3 at 1, c1 and c2 at p1 and p2),
 //                                          left to right (d=h, the default) or top to bottom (d=v): the panel, the bars
 // A file source ending in .bmp is loaded as an 8-bit indexed BMP whose palette carries premultiplied alpha in its
-// fourth byte. ?a= scales its alpha.
+// fourth byte. ?a= scales its alpha. One ending in .svg is drawn h texels high (?h=, 1320), ?a= as above.
 namespace {
 
 struct Params {
@@ -314,6 +315,28 @@ Image bmp(const Rml::String& path, const Params& p)
 	return im;
 }
 
+Image svg(const Rml::String& path, const Params& p)
+{
+	size_t size = 0;
+	void* bytes = SDL_LoadFile(path.c_str(), &size);
+	Image im(1, 1);
+	if (!bytes)
+	{
+		Rml::Log::Message(Rml::Log::LT_ERROR, "launcher: cannot read %s", path.c_str());
+		return im;
+	}
+	int w = 0, h = 0;
+	uint8_t* px = svg_rasterize(bytes, size, std::max(64, int(p.num("h", 1320))), p.num("a", 255) / 255.f, 0, &w, &h);
+	SDL_free(bytes);
+	if (px && w > 0 && h > 0)
+	{
+		im = Image(w, h);
+		std::memcpy(im.px.data(), px, size_t(w) * h * 4);
+	}
+	free(px);
+	return im;
+}
+
 // a game's own pictures: games/<slug>/launcher/launcher_art.h draws the names its screens use. It is read here, inside the
 // namespace: a header it needs is included at the top of this file
 #if __has_include("launcher_art.h")
@@ -331,9 +354,11 @@ Rml::TextureHandle UiRender::LoadTexture(Rml::Vector2i& texture_dimensions, cons
 	{
 		const size_t q = source.find('?');
 		const Rml::String path = source.substr(0, q);
-		if (path.size() < 4 || path.compare(path.size() - 4, 4, ".bmp") != 0)
+		const Rml::String ext = path.size() < 4 ? Rml::String() : path.substr(path.size() - 4);
+		if (ext != ".bmp" && ext != ".svg")
 			return RenderInterface_SDL_GPU::LoadTexture(texture_dimensions, source);
-		Image im = bmp(path, parse(q == Rml::String::npos ? Rml::String() : source.substr(q + 1)));
+		const Params p = parse(q == Rml::String::npos ? Rml::String() : source.substr(q + 1));
+		Image im = ext == ".svg" ? svg(path, p) : bmp(path, p);
 		texture_dimensions = {im.w, im.h};
 		return GenerateTexture({im.px.data(), im.px.size()}, texture_dimensions);
 	}

@@ -188,6 +188,7 @@ static unsigned vk_loopdebug(void) {
 }
 /* [witchtime] MxIn.lone_lane: a vertex or tessellation stage on a GPU without subgroup operations in it (Metal) */
 static int vk_lone_lane(int stage) {
+    if (GAME_TESS_LONE_LANE && (stage == 3 || stage == 4)) return 1;
     static const uint32_t bit[6] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, 0, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, VK_SHADER_STAGE_COMPUTE_BIT};
     return D.sg_known && stage >= 0 && stage < 6 && stage != 1 && stage != 5 && bit[stage] && !(D.sg_stages & bit[stage]);
 }
@@ -211,6 +212,7 @@ static int cs_no_wave(void) {      /* [Witch Time #251] compute stages without b
 static uint64_t ssrc_hb(const SSrc *o) {
     uint32_t ver = MX_VK_VERSION, ld = vk_loopdebug();
     uint64_t h = fnv(0xcbf29ce484222325ULL ^ (uint64_t)o->stage, o->code, (size_t)o->code_len);
+    int seq = o->stage == 1 && game_fs_in_order((int)o->code_len, h);
     if (o->stage == 5) {
         h = fnv(h, o->local, sizeof o->local); h = fnv(h, &o->smem, 4); h = fnv(h, &o->lmem, 4);
         const char *e_cs = getenv("AG_MX_CSSEQ");
@@ -222,6 +224,8 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->stage == 3 || o->stage == 4) h = fnv(h, "tess2", 5);    /* [witchtime] the tessellation stages' own version: change it when their text changes (not MX_VK_VERSION: that makes every stage again) */
     if (o->cdata) h = fnv(h ^ o->cdata_size, o->cdata, o->cdata_size);
     if (D.no_fc) h = fnv(h, "nfc", 3);                      /* [witchtime] MxIn.no_fc: another text */
+    if (D.no_switch) h = fnv(h, "nsw2", 4);                 /* [witchtime] MxIn.no_switch (Qualcomm): another text */
+    if (seq) h = fnv(h, "sqa", 3);                          /* [witchtime] MxIn.seq_all: another text */
     if (D.cb_ubo && o->stage != 5) h = fnv(h, "ubo1", 4);    /* MxIn.cb_ubo: another text */
     if (!D.f2.features.shaderInt64) h = fnv(h, "ni64", 4);
     if (o->stage != 5 && ld) h = fnv(h, &ld, 4);              /* [issue 26] AG_VK_LOOPDEBUG is another translation */
@@ -489,7 +493,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
         in.int_attrs = v->key[0]; in.sint_attrs = v->key[1]; in.int_tex = v->key[2]; in.sint_tex = v->key[3]; in.force_out = v->fo;
         if (s == 2) in.gs_prim = v->key[1];
         in.int_out = src->iout & 0xff; in.sint_out = src->iout >> 8;
-        in.target = 1; in.no_int64 = !D.f2.features.shaderInt64; in.no_fc = D.no_fc; in.cb_ubo = D.cb_ubo && s != 5; in.binding_base = 40u * (unsigned)s; in.ssbo_base = 40u * (unsigned)s + 20; in.tex_base = 40u * (unsigned)s; in.image_base = 40u * (unsigned)s + 32; in.wmask_binding = 40u * (unsigned)s + 38;
+        in.target = 1; in.no_int64 = !D.f2.features.shaderInt64; in.no_fc = D.no_fc; in.no_switch = D.no_switch; in.seq_all = s == 1 && game_fs_in_order((int)src->code_len, fnv(0xcbf29ce484222325ULL ^ 1, src->code, (size_t)src->code_len)); in.cb_ubo = D.cb_ubo && s != 5; in.binding_base = 40u * (unsigned)s; in.ssbo_base = 40u * (unsigned)s + 20; in.tex_base = 40u * (unsigned)s; in.image_base = 40u * (unsigned)s + 32; in.wmask_binding = 40u * (unsigned)s + 38;
         if (s == 5) {                              /* compute has a layout of its own (design, section 4): the bindings of stage 0 */
             in.binding_base = 0; in.ssbo_base = 20; in.tex_base = 0; in.image_base = 32; in.wmask_binding = 38; in.track_writes = 1;
             if (cs_no_wave()) in.no_wave = 1;

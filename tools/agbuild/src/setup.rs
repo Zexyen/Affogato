@@ -28,10 +28,26 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-const STEPS: [&str; 9] = ["deps", "verify", "convert", "mods", "tables", "lift", "compile", "link", "check"];
+/// a step only the game knows (crate::game_hooks::STEPS), after link and before check; an update runs it again
+pub struct GameStep {
+    pub name: &'static str,
+    pub run: fn(&mut Ctx) -> Result<(), Fail>,
+    /// done before, but what it made is gone or its input has changed: it runs again
+    pub stale: fn(&Ctx) -> bool,
+}
+
+fn steps() -> Vec<&'static str> {
+    let mut v = vec!["deps", "verify", "convert", "mods", "tables", "lift", "compile", "link"];
+    v.extend(crate::game_hooks::STEPS.iter().map(|s| s.name));
+    v.push("check");
+    v
+}
 /// cheap: deps finds the tools every later step uses, mods notices a changed mods folder
 const ALWAYS: [&str; 2] = ["deps", "mods"];
-const REDO_ON_UPDATE: [&str; 5] = ["tables", "lift", "compile", "link", "check"];
+/// an update of the program runs these and what follows again
+fn redo_on_update() -> Vec<&'static str> {
+    steps().into_iter().skip_while(|s| *s != "tables").collect()
+}
 
 const ENCRYPTED: [&str; 5] = [".nsp", ".xci", ".nca", ".nsz", ".xcz"];
 
@@ -77,9 +93,9 @@ const USAGE: &str = "usage: agbuild setup [--dump <folder|.nup|.nsp|.xci>] [--up
                      [--mods <folder>] [--llvm <folder>] [--repo <folder>]
 steps: deps verify convert mods tables lift compile link check (tools/agbuild/README.md, \"Steps\", describes them)";
 
-struct Fail(String);
+pub struct Fail(pub String);
 
-fn say(msg: impl AsRef<str>) {
+pub fn say(msg: impl AsRef<str>) {
     println!("{}", msg.as_ref());
     let _ = std::io::stdout().flush();
 }
@@ -138,8 +154,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--jobs" => a.jobs = Some(val()?.parse().map_err(|_| "argument --jobs: invalid int value".to_string())?),
             "--only" | "--from" => {
                 let v = val()?;
-                if !STEPS.contains(&v.as_str()) {
-                    return Err(format!("argument {}: invalid choice: '{}' (choose from {})", k, v, STEPS.join(", ")));
+                if !steps().contains(&v.as_str()) {
+                    return Err(format!("argument {}: invalid choice: '{}' (choose from {})", k, v, steps().join(", ")));
                 }
                 if k == "--only" {
                     a.only = Some(v)
@@ -213,33 +229,58 @@ fn path_arg(given: &Option<String>, saved: Option<String>) -> Option<String> {
     }
 }
 
-struct Ctx {
+pub struct Ctx {
     a: Args,
-    repo: String,
-    build: PathBuf,
-    targets: PathBuf,
-    logs: PathBuf,
+    pub repo: String,
+    pub build: PathBuf,
+    pub targets: PathBuf,
+    pub logs: PathBuf,
     state_file: PathBuf,
     state: Map<String, Value>,
-    dump: Option<String>,
+    pub dump: Option<String>,
     update: Option<String>,
     keys: Option<String>,
     title_keys: Option<String>,
-    jobs: usize,
-    clang: String,
+    pub jobs: usize,
+    pub clang: String,
 }
 
+#[allow(dead_code)] // other_program, accept_modified and move_dump: for a game's steps
 impl Ctx {
-    fn root(&self) -> &Path {
+    pub fn root(&self) -> &Path {
         Path::new(&self.repo)
     }
 
-    fn dump_source(&self) -> Result<Option<DumpSource>, Fail> {
+    pub fn dump_source(&self) -> Result<Option<DumpSource>, Fail> {
         let Some(dump) = self.dump.as_deref() else {
             return Ok(None);
         };
         let upd = self.update.as_deref().map(Path::new);
         switch::classify_dump(Path::new(dump), upd).map(Some).map_err(Fail)
+    }
+
+    /// program `n` of the application (its number is in its title ID's low bits) from the dump's packages; `main_sha`: its
+    /// main's, to pick by when they hold more than one. None: they have no such program, or the dump is a folder
+    pub fn other_program(&self, n: u8, main_sha: &str) -> Result<Option<switch::OtherProgram>, Fail> {
+        match self.dump_source()? {
+            Some(DumpSource::Packages(files)) => self.titles(&files)?.program(n, main_sha),
+            Some(DumpSource::Nup(files)) => switch::nup::NupSet::open_program(&files, n).map(|p| p.map(switch::OtherProgram::Nup)),
+            _ => Ok(None),
+        }
+        .map_err(Fail)
+    }
+
+    fn titles(&self, files: &[PathBuf]) -> Result<TitleSet, Fail> {
+        TitleSet::open(files, self.keys.as_deref().map(Path::new), self.title_keys.as_deref().map(Path::new), Some(self.root())).map_err(Fail)
+    }
+
+    pub fn accept_modified(&self) -> bool {
+        self.a.accept_modified
+    }
+
+    /// --move-dump: the dump's files are moved into targets/, not copied (place_folder)
+    pub fn move_dump(&self) -> bool {
+        self.a.move_dump
     }
 
     fn save(&self) {
@@ -257,7 +298,7 @@ impl Ctx {
     }
 
     /// a step's work with its output in build/logs/<step>.log; a failure says where to look, with the log's end
-    fn logged(&self, step: &str, f: impl FnOnce(&mut dyn FnMut(String)) -> Result<(), String>) -> Result<String, Fail> {
+    pub fn logged(&self, step: &str, f: impl FnOnce(&mut dyn FnMut(String)) -> Result<(), String>) -> Result<String, Fail> {
         let _ = fs::create_dir_all(&self.logs);
         let path = self.logs.join(format!("{}.log", step));
         let mut file = fs::OpenOptions::new()
@@ -293,7 +334,7 @@ impl Ctx {
 pub fn child_env(c: &mut Command) {
     for (k, _) in std::env::vars_os() {
         let u = k.to_string_lossy().to_uppercase();
-        if u.starts_with("AG_") || u.starts_with("RECOMP_") || u.starts_with("RECOMPS_") {
+        if u.starts_with("AG_") || u.starts_with(concat!(env!("PROJECT_ENV"), "_")) || u.starts_with("RECOMP_") || u.starts_with("RECOMPS_") {
             c.env_remove(&k);
         }
     }
@@ -404,6 +445,7 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
         fs::write(&src, code).map_err(|e| Fail(e.to_string()))?;
         let mut c = Command::new(&clang);
         c.args(t.clang_flags())
+            .args(t.cpu_level_for(&clang))
             .args(if t.macos() { &["-shared", "-O2"][..] } else { &["-shared", "-O2", "-nostdlib"][..] })
             .args(t.linker())
             .args(t.pic())
@@ -467,7 +509,7 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
         let os = match t {
             Target::Windows => "Windows",
             Target::MacOS => "macOS",
-            Target::Linux => "Linux",
+            Target::Linux | Target::Android => "Linux",
         };
         let rejected = link::prebuilt_rejected(cx.root());
         if let Some(why) = &rejected {
@@ -503,7 +545,7 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
             let wanted = match t {
                 Target::Windows => &WINDOWS_LIBS[..],
                 Target::MacOS => &MACOS_LIBS[..],
-                Target::Linux => &SYSTEM_LIBS[..],
+                Target::Linux | Target::Android => &SYSTEM_LIBS[..],
             };
             for (what, header, libs) in wanted {
                 let c = probe.join("lib.c");
@@ -581,7 +623,7 @@ pub fn walk_files(root: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
 }
 
 /// (count, total bytes, sha256 of "<rel path>\t<size>\n" lines sorted by byte value) and {path: size}
-fn romfs_manifest(root: &Path) -> ((usize, u64, String), HashMap<String, u64>) {
+pub fn romfs_manifest(root: &Path) -> ((usize, u64, String), HashMap<String, u64>) {
     let mut files = Vec::new();
     walk_files(root, "", &mut files);
     let sizes: HashMap<String, u64> = files.iter().map(|(r, p)| (r.clone(), fs::metadata(p).map(|m| m.len()).unwrap_or(0))).collect();
@@ -595,7 +637,7 @@ fn romfs_manifest(root: &Path) -> ((usize, u64, String), HashMap<String, u64>) {
 }
 
 fn step_verify_packages(cx: &mut Ctx, dump: &str, pkg_files: &[PathBuf]) -> Result<(), Fail> {
-    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), cx.title_keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
+    let ts = cx.titles(pkg_files)?;
     say(format!("  keys: {}", ts.keys_path.display()));
     let exefs = ts.open_exefs().map_err(Fail)?;
     let mut warnings = Vec::new();
@@ -664,6 +706,7 @@ fn step_verify_packages(cx: &mut Ctx, dump: &str, pkg_files: &[PathBuf]) -> Resu
             warnings.push(format!("romfs/{} differs (corrupt, wrong prod.keys, other version, or modded)", rel));
         }
     }
+    warnings.extend(crate::game_hooks::verify_package(cx)?);
     for w in &warnings {
         say(format!("  warning: {}", w));
     }
@@ -751,6 +794,7 @@ fn step_verify_nup(cx: &mut Ctx, dump: &str, nup_files: &[PathBuf]) -> Result<()
             warnings.push(format!("romfs/{} differs (corrupt, other version, or modded)", rel));
         }
     }
+    warnings.extend(crate::game_hooks::verify_package(cx)?);
     for w in &warnings {
         say(format!("  warning: {}", w));
     }
@@ -921,7 +965,7 @@ fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::rename(&part, to)
 }
 
-fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
+pub fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
     let f = |e: std::io::Error| Fail(e.to_string());
     if fs::symlink_metadata(dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
         target::remove_dir_link(dst).map_err(f)?; // the link only, never what it points to
@@ -1010,13 +1054,13 @@ fn remove_empty_dirs(d: &Path) {
 }
 
 /// shutil.copy2: the bytes and the modification time
-fn copy2(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn copy2(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::copy(from, to)?;
     let t = fs::metadata(from)?.modified()?;
     fs::File::options().write(true).open(to)?.set_modified(t)
 }
 
-fn convert_nso(src: &Path, dst: &Path) -> Result<Vec<u8>, String> {
+pub fn convert_nso(src: &Path, dst: &Path) -> Result<Vec<u8>, String> {
     let elf = nso_elf(src)?;
     fs::write(dst, &elf).map_err(|e| format!("{}: {}", dst.display(), e))?;
     Ok(elf)
@@ -1052,7 +1096,7 @@ fn convert_nsos_in(out: &Path) -> Result<(), Fail> {
 }
 
 fn step_convert_packages(cx: &mut Ctx, pkg_files: &[PathBuf]) -> Result<(), Fail> {
-    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), cx.title_keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
+    let ts = cx.titles(pkg_files)?;
     let out = cx.targets.join("exefs");
     let n_exe = ts.extract_exefs(&out).map_err(Fail)?;
     say(format!("  extracted {} ExeFS files -> targets/exefs", n_exe));
@@ -1295,7 +1339,7 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
         say(format!("  {}", sw_line()));
     }
     if want != applied {
-        let after = &STEPS[STEPS.iter().position(|s| *s == "mods").unwrap() + 1..];
+        let after = &steps()[steps().iter().position(|s| *s == "mods").unwrap() + 1..];
         let done = cx.done();
         let redo: Vec<&str> = after.iter().filter(|s| done.contains_key(**s)).cloned().collect();
         for s in &redo {
@@ -1345,11 +1389,11 @@ fn step_compile(cx: &mut Ctx) -> Result<(), Fail> {
     Ok(())
 }
 
-fn link_outputs(t: Target) -> &'static [&'static str] {
+pub fn link_outputs(t: Target) -> &'static [&'static str] {
     match t {
         Target::Windows => &["game.dll", GAME_EXE],
         Target::MacOS => &["game.dylib", "libaffogato.dylib", GAME],
-        Target::Linux => &["game.so", "libaffogato.so", GAME],
+        Target::Linux | Target::Android => &["game.so", "libaffogato.so", GAME],
     }
 }
 
@@ -1403,12 +1447,15 @@ const SOURCE_GLOBS: [(&str, &[&str]); 8] = [
     ("runtime/split", &[".h"]),
     ("runtime/freestanding", &[".h"]),
 ];
+/// the same of games/<name>/
+const GAME_GLOBS: [(&str, &[&str]); 2] = [("lifter", &[".txt"]), ("runtime", &[".c", ".h"])];
 
 fn source_fingerprint(repo: &Path) -> String {
     let mut h = Sha256::new();
-    let shared = crate::layout::shared(repo);
-    for (dir, exts) in SOURCE_GLOBS {
-        let mut files: Vec<String> = fs::read_dir(shared.join(dir))
+    let (shared, game) = (crate::layout::shared(repo), crate::layout::game(repo));
+    let globs = SOURCE_GLOBS.iter().map(|g| (&shared, g)).chain(GAME_GLOBS.iter().map(|g| (&game, g)));
+    for (root, &(dir, exts)) in globs {
+        let mut files: Vec<String> = fs::read_dir(root.join(dir))
             .map(|rd| {
                 rd.flatten()
                     .filter(|e| e.path().is_file())
@@ -1421,7 +1468,7 @@ fn source_fingerprint(repo: &Path) -> String {
         for n in files {
             h.update(format!("{}/{}", dir, n).as_bytes());
             h.update([0]);
-            h.update(Sha256::digest(fs::read(shared.join(dir).join(&n)).unwrap_or_default()));
+            h.update(Sha256::digest(fs::read(root.join(dir).join(&n)).unwrap_or_default()));
         }
     }
     if let Some(exe) = std::env::current_exe().ok().and_then(|p| fs::read(p).ok()) {
@@ -1482,7 +1529,7 @@ pub fn main(args: &[String]) -> i32 {
     cx.done();
     if cx.a.status {
         let done = cx.done().clone();
-        for s in STEPS {
+        for s in steps() {
             say(format!(
                 "{:<8} {}",
                 s,
@@ -1504,13 +1551,13 @@ pub fn main(args: &[String]) -> i32 {
         cx.done().clear(); // another dump or update package: everything is made again
     }
     let todo: Vec<&str> = match &cx.a.only {
-        Some(o) => STEPS.iter().filter(|s| ALWAYS.contains(s) || *s == o).cloned().collect(),
-        None => STEPS.to_vec(),
+        Some(o) => steps().iter().filter(|s| ALWAYS.contains(s) || *s == o).cloned().collect(),
+        None => steps(),
     };
     let fp = source_fingerprint(Path::new(&repo));
-    if cx.a.only.is_none() && cx.state.get("source_fp").and_then(|v| v.as_str()) != Some(&fp) && REDO_ON_UPDATE.iter().any(|s| cx.done().contains_key(*s)) {
+    if cx.a.only.is_none() && cx.state.get("source_fp").and_then(|v| v.as_str()) != Some(&fp) && redo_on_update().iter().any(|s| cx.done().contains_key(*s)) {
         let done = cx.done();
-        let redo: Vec<&str> = REDO_ON_UPDATE.iter().filter(|s| done.contains_key(**s)).cloned().collect();
+        let redo: Vec<&str> = redo_on_update().into_iter().filter(|s| done.contains_key(*s)).collect();
         for s in &redo {
             done.remove(*s);
         }
@@ -1521,9 +1568,9 @@ pub fn main(args: &[String]) -> i32 {
         ));
     }
     if let Some(f) = cx.a.from.clone() {
-        let i = STEPS.iter().position(|s| *s == f).unwrap();
+        let i = steps().iter().position(|s| *s == f).unwrap();
         let done = cx.done();
-        for s in &STEPS[i..] {
+        for s in &steps()[i..] {
             done.remove(*s);
         }
     }
@@ -1533,15 +1580,20 @@ pub fn main(args: &[String]) -> i32 {
     }
     // a link marked done whose files are gone (deleted, or made by an older build under other names) links again
     if cx.done().contains_key("link") && link_outputs(Target::host()).iter().any(|f| !cx.build.join(f).is_file()) {
-        let i = STEPS.iter().position(|s| *s == "link").unwrap();
+        let i = steps().iter().position(|s| *s == "link").unwrap();
         let done = cx.done();
-        for s in &STEPS[i..] {
+        for s in &steps()[i..] {
             done.remove(*s);
         }
     }
+    for s in crate::game_hooks::STEPS {
+        if cx.done().contains_key(s.name) && (s.stale)(&cx) {
+            cx.done().remove(s.name);
+        }
+    }
     let t_all = Instant::now();
-    let n = STEPS.len();
-    for (i, s) in STEPS.iter().enumerate() {
+    let n = steps().len();
+    for (i, s) in steps().iter().enumerate() {
         let already = cx.done().contains_key(*s);
         if !todo.contains(s) || (already && !ALWAYS.contains(s) && cx.a.only.is_none()) {
             continue;
@@ -1557,7 +1609,8 @@ pub fn main(args: &[String]) -> i32 {
             "lift" => step_lift,
             "compile" => step_compile,
             "link" => step_link,
-            _ => step_check,
+            "check" => step_check,
+            _ => crate::game_hooks::STEPS.iter().find(|g| g.name == *s).unwrap().run,
         };
         // a bug (or a file of a shape nobody expected) ends the step with a message, not without its FAILED line
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(&mut cx))).unwrap_or_else(|p| {
@@ -1579,7 +1632,7 @@ pub fn main(args: &[String]) -> i32 {
         say(format!("[{}/{}] {}: ok  {}", i + 1, n, s, fmt_secs(secs)));
     }
     say(format!("setup: {} this run", fmt_secs(t_all.elapsed().as_secs_f64())));
-    if STEPS.iter().all(|s| cx.done().contains_key(*s)) {
+    if steps().iter().all(|s| cx.done().contains_key(*s)) {
         cx.state.insert("source_fp".into(), json!(fp)); // the build matches these files (and this package version)
         if let Some(v) = package_version(Path::new(&repo)) {
             cx.state.insert("version".into(), json!(v));

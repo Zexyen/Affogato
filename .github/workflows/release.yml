@@ -41,6 +41,8 @@ on:
     tags: ['v*']
   workflow_dispatch:
   workflow_call:
+    inputs:
+      android: { type: boolean, default: false, description: "build the Android app in android/ too" }
   # a pull request that changes what the archive is built from builds it too, as a check
   pull_request:
     paths: ['launcher/**', 'runtime/**', 'tools/agbuild/**', 'games/**', 'scripts/release-env.sh', 'tests/build_runner_test.cpp', 'recomplauncher.json', '.gitattributes', '.github/workflows/release.yml']
@@ -53,7 +55,7 @@ env:
   # whole: the prebuilt runtime is used only while its sources hash as built (agbuild link.rs), and a Mac builds from them.
   # Removed here and not by export-ignore, which would take them out of GitHub's source archives too.
   TRIM: >-
-    .github .claude .mcp.json AGENTS.md CLAUDE.md .gitattributes .gitignore .gitmodules docs scripts tests tools
+    android .github .claude .mcp.json AGENTS.md CLAUDE.md .gitattributes .gitignore .gitmodules docs scripts tests tools
     launcher/src launcher/CMakeLists.txt launcher/macos launcher/win32 launcher/linux launcher/README.md lifter/README.md
     games/*/launcher/launcher_art.h games/*/launcher/launcher_app.h games/*/launcher/launcher.ico
     affogato/.github affogato/.mcp.json affogato/AGENTS.md affogato/CLAUDE.md affogato/README.md affogato/.gitattributes
@@ -67,6 +69,7 @@ env:
   LLVM_MINGW_TAG: '20260922'
   VULKAN_HEADERS_TAG: vulkan-sdk-1.4.341.0
   SPIRV_TOOLS_TAG: vulkan-sdk-1.4.341.0
+  OPUS_TAG: v1.5.2          # Android only: a PC has the system's
   FREETYPE_TAG: VER-2-13-3
   LIBUSB_VERSION: 1.0.30
   RENHDRUM_TAG: v0.8.0
@@ -262,6 +265,11 @@ jobs:
           cp -a deps/llvm "dist/$name/deps/llvm"
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "dist/$name/licenses/SDL3.txt"
           cp "$AG/runtime/third_party/LICENSE-RenHDrum-MIT.txt" "dist/$name/licenses/RenHDrum-MIT.txt"
+          b="$GAME/runtime/third_party/renhdrum"      # a game with RenHDrum's own bridge brings its licences and Opus's, built into the library
+          if [ -d "$b" ]; then
+            for l in LICENSE-MIT LICENSE-APACHE NOTICE; do cp "$b/$l" "dist/$name/licenses/RenHDrum-$l.txt"; done
+            cp "$b/COPYING-Opus" "dist/$name/licenses/Opus.txt"
+          fi
           cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "dist/$name/licenses/FFmpeg-LGPL-2.1.txt"
           cp "$RUNNER_TEMP/glslang/LICENSE.txt" "dist/$name/licenses/glslang.txt"
           cp deps/llvm/LICENSE.TXT "dist/$name/licenses/LLVM.txt"
@@ -315,6 +323,144 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/*.AppImage
+
+  # the Android app of a project that has one (android/: its Gradle project and the libraries' build script): only when the
+  # caller asks for it with `with: { android: true }`
+  android:
+    if: inputs.android
+    runs-on: ubuntu-24.04
+    env:
+      # r29: clang 21 (r28's clang 19 has no #embed, which runtime/pcmenu.c uses)
+      NDK_VERSION: r29
+      # the Vulkan driver for Adreno (android/build_deps.sh). A newer one: test it in a fight on a phone first
+      TURNIP_TAG: v26.0.0-rc08
+      TURNIP_ZIP: Turnip_v26.0.0_R8.zip
+      TURNIP_SHA256: e634db0f929e2205e95511c769071817d0390180ec72c8e690bc76375e813715
+      ADRENOTOOLS_COMMIT: 8fae8ce254dfc1344527e05301e43f37dea2df80
+      GRADLE_VERSION: 8.14.3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Names (scripts/release-env.sh)
+        shell: bash
+        run: |
+          s=scripts/release-env.sh; [ -f affogato/$s ] && s=affogato/$s
+          bash "$s" | tee -a "$GITHUB_ENV"
+
+      - name: Packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: NDK cache
+        id: ndk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/android-ndk-${{ env.NDK_VERSION }}
+          key: ndk-${{ env.NDK_VERSION }}
+      - name: NDK
+        if: steps.ndk.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/ndk.zip" "https://dl.google.com/android/repository/android-ndk-$NDK_VERSION-linux.zip"
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          rm "$RUNNER_TEMP/ndk.zip"
+
+      # SDL3, FFmpeg, glslang and the Vulkan headers for Android, at the tags of the other jobs
+      - name: Android libraries cache
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/deps/sdl3
+            ${{ runner.temp }}/deps/sdl-java
+            ${{ runner.temp }}/deps/ffmpeg
+            ${{ runner.temp }}/deps/glslang
+            ${{ runner.temp }}/deps/vulkan-headers
+            ${{ runner.temp }}/deps/opus
+            ${{ runner.temp }}/deps/turnip
+          key: android-deps-${{ env.TURNIP_SHA256 }}-${{ env.ADRENOTOOLS_COMMIT }}-${{ env.NDK_VERSION }}-${{ env.SDL_TAG }}-${{ env.FFMPEG_TAG }}-${{ env.GLSLANG_TAG }}-${{ env.VULKAN_HEADERS_TAG }}-${{ env.OPUS_TAG }}-${{ hashFiles('android/build_deps.sh') }}
+      - name: Android libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: sh android/build_deps.sh "$RUNNER_TEMP/android-ndk-$NDK_VERSION" "$RUNNER_TEMP/deps"
+
+      - name: agbuild
+        run: cargo build --release --locked --manifest-path $AG/tools/agbuild/Cargo.toml
+
+      # the runtime, with the NDK's clang; SDL3 and FFmpeg are copied in first (the link finds them there), libopus to
+      # ship it with the app
+      - name: Runtime
+        run: |
+          d="$RUNNER_TEMP/deps" tc="$RUNNER_TEMP/android-ndk-$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64"
+          s="$tc/sysroot/usr/lib/aarch64-linux-android"
+          mkdir -p prebuilt-android
+          cp "$d/sdl3/lib/libSDL3.so" "$d"/ffmpeg/lib/*.so prebuilt-android/
+          cp -L "$d/opus/lib/libopus.so" prebuilt-android/
+          export LLVM_ROOT="$tc"
+          export CPATH="$d/sdl3/include:$d/ffmpeg/include:$d/vulkan-headers/include:$d/glslang/include"
+          export AGBUILD_GLSLANG_LIBS="-Wl,--start-group $(echo "$d"/glslang/lib/*.a) -Wl,--end-group $s/libc++_static.a $s/libc++abi.a -Wl,--exclude-libs,ALL"
+          AG_VERSION="$VERSION" $AG/tools/agbuild/target/release/agbuild runtime --target android --out prebuilt-android
+          "$tc/bin/llvm-strip" prebuilt-android/libag_glslang.so
+          "$tc/bin/llvm-readelf" -d prebuilt-android/libaffogato.so | grep -E 'NEEDED|SONAME'
+          ls -la prebuilt-android
+
+      # agbuild for the phone itself: the app runs it at its first start (SetupActivity.java, `agbuild phone`) to make the
+      # game ready from the player's dump. An executable named as a library, so that Android unpacks it where it may run
+      - name: agbuild for Android
+        run: |
+          tc="$RUNNER_TEMP/android-ndk-$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64"
+          rustup target add aarch64-linux-android
+          CC_aarch64_linux_android="$tc/bin/aarch64-linux-android29-clang" AR_aarch64_linux_android="$tc/bin/llvm-ar" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$tc/bin/aarch64-linux-android29-clang" \
+            cargo build --release --locked --manifest-path $AG/tools/agbuild/Cargo.toml --target aarch64-linux-android
+          cp $AG/tools/agbuild/target/aarch64-linux-android/release/agbuild prebuilt-android/libagbuild.so
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: App
+        run: |
+          gradle -p android --no-daemon assembleRelease -Pag.deps="$RUNNER_TEMP/deps" \
+            -Pag.prebuilt="$PWD/prebuilt-android" -Pag.version="$VERSION"
+
+      - name: Package
+        run: |
+          name="$FILES-$VERSION-android"
+          d="$RUNNER_TEMP/deps"
+          mkdir -p dist "dist/$name-prebuilt/licenses"
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/$name.apk"
+          cp -a prebuilt-android "dist/$name-prebuilt/prebuilt-android"
+          cp "dist/$name.apk" "dist/$name-prebuilt/prebuilt-android/"   # `agbuild android` puts it beside the files it lays out
+          cp "$d/sdl3/LICENSE.txt" "dist/$name-prebuilt/licenses/SDL3.txt"
+          cp "$d/ffmpeg/COPYING.LGPLv2.1" "dist/$name-prebuilt/licenses/FFmpeg-LGPL-2.1.txt"
+          cp "$d/glslang/LICENSE.txt" "dist/$name-prebuilt/licenses/glslang.txt"
+          cp "$d/opus/COPYING" "dist/$name-prebuilt/licenses/Opus.txt"
+          cp "$d/turnip/libadrenotools-LICENSE.txt" "dist/$name-prebuilt/licenses/libadrenotools.txt"
+          cp android/Mesa-LICENSE.txt "dist/$name-prebuilt/licenses/Mesa.txt"
+          (cd "dist/$name-prebuilt" && zip -qr "../$name-prebuilt.zip" .)
+          (cd dist && sha256sum "$name.apk" "$name-prebuilt.zip" > "$name.sha256")
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.FILES }}-${{ env.VERSION }}-android
+          path: |
+            dist/*.apk
+            dist/*.zip
+            dist/*.sha256
+
+      - name: Release
+        if: false   # Android isn't announced yet: the APK stays a run artifact; back to github.ref_type == 'tag' when it is
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.event.repository.name }} ${{ env.VERSION }}
+          files: |
+            dist/*.apk
+            dist/*.zip
 
   windows:
     runs-on: ubuntu-24.04
@@ -573,6 +719,11 @@ jobs:
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "$p/licenses/SDL3.txt"
           cp "$RUNNER_TEMP/libusb/COPYING" "$p/licenses/libusb-LGPL-2.1.txt"
           cp "$AG/runtime/third_party/LICENSE-RenHDrum-MIT.txt" "$p/licenses/RenHDrum-MIT.txt"
+          b="$GAME/runtime/third_party/renhdrum"      # a game with RenHDrum's own bridge brings its licences and Opus's, built into the library
+          if [ -d "$b" ]; then
+            for l in LICENSE-MIT LICENSE-APACHE NOTICE; do cp "$b/$l" "$p/licenses/RenHDrum-$l.txt"; done
+            cp "$b/COPYING-Opus" "$p/licenses/Opus.txt"
+          fi
           cp "$RUNNER_TEMP/glslang/LICENSE.txt" "$p/licenses/glslang.txt"
           cp "$RUNNER_TEMP/spirv-tools/LICENSE" "$p/licenses/SPIRV-Tools.txt"
           cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "$p/licenses/FFmpeg-LGPL-2.1.txt"

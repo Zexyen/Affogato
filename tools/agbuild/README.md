@@ -60,6 +60,7 @@ Every step derives its files from the dump into `targets/` and `build/`
 | lift | your main.elf -> `build/gen_eh` (C) |
 | compile | `build/gen_eh` -> `build/obj` (clang -O2; the longest step). For this PC's own processor: `-march=x86-64-v3` with AVX2 and FMA, `-march=x86-64-v2` with SSE4.2, neither on an older one (`Target::cpu_level`; `AG_CPU_LEVEL=1\|2\|3` forces one). A build copied to an older processor must be compiled again there |
 | link | `build/game.so` with the runtime (prebuilt, or built here); `game.dll` and `<slug>-game.exe` on Windows |
+| the game's own | between link and check, when `STEPS` of the game's `agbuild/mod.rs` has any |
 | check | skipped: the lifter's check against Unicorn is `tools/lifter-check` ("Regression tests" below) |
 
 ## Other commands
@@ -77,6 +78,8 @@ Mostly for developers; `--repo <folder>` names the checkout (default: the curren
 - `fake-nso <out.nso> [functions] [--seed N] [--extra <file.c|.s>]... [--ld <flag>]...`: the stand-in modules of
   `testdata/fake_main`, made with clang and ld.lld for AArch64 (`src/fake.rs` has the commands for the committed
   `main.nso` and `sdk.nso`).
+- `extract <base.nsp|.xci|folder> [<update.nsp>] [--keys <prod.keys>] [--title-keys <title.keys>] --out <folder>`: `exefs/` and
+  `romfs/` (and further programs) out of your own packages; `find-keys [--dump <path>] [--update <path>]` prints the `prod.keys` found.
 - `mods-tree <mods folder> [<main NSO>] [--ini=<mods.ini>]` (the launcher's Mods window),
   `mods-apply <mods folder> <main NSO> <in.elf> <out.elf> [--ini=<mods.ini>]`.
 - `sha256 <file>` (the launcher's updater).
@@ -91,6 +94,7 @@ Mostly for developers; `--repo <folder>` names the checkout (default: the curren
   the pieces `texture_pieces` / `texture_unpack` of `games/<slug>/agbuild/mod.rs` give it: every RomFS file as it is until a
   game says how to open its archives. A run that was stopped starts again. Once it finds the game's textures, set
   `GAME_TEXTURES_GB` in `project.h`: the launcher then runs it after a build.
+- `android [--out <folder>] [--adb]`, `phone <files folder> --dump <dump>`: a game's folder on an Android device ("Android" below).
 - `nvn-procs [<sdk.elf>] [name...]`: the sdk's NVN entry points, for `games/<slug>/lifter/sdklift_roots.txt`.
 - `fps-census <census at 60> <census above 60> [<fps_sites.txt>] [--all]` (`Witch Time's docs/STATUS.md`, "Frame rates above 60").
 - `lprof <lprof.txt> [threads (6)] [functions per list (25)]`: an `AG_LPROF` sample file (Linux).
@@ -179,6 +183,31 @@ linker refuses a library without libSystem, so `game.dylib` is not `-nostdlib`: 
 Tools' SDK. The lifted code is compiled with `runtime/freestanding` as elsewhere (`jmp_buf` is the system's there).
 `agbuild smoke` runs as on Windows, with stand-ins for the game functions the runtime replaces (dyld looks up every
 symbol when it loads the library).
+
+### Android
+
+The same split again, for AArch64 Android 10 and later (`--target=aarch64-linux-android29`), in progress: the runtime
+is `libaffogato.so` with `SDL_main` inside (`runtime/ag_main.c`: the app's SDLActivity loads it, and the player's
+files are in the app's external storage folder), built with the NDK's clang (`LLVM_ROOT=<ndk>/toolchains/llvm/prebuilt/
+linux-x86_64 agbuild runtime --target android --out prebuilt-android`, after copying the Android builds of SDL3 and
+FFmpeg into that folder: the link looks for them there, the NDK's clang ignores `LIBRARY_PATH`). The player's PC
+compiles the lifted code with its bundled clang and no NDK (`agbuild compile --target android`, objects in
+`build/obj_android`; `runtime/freestanding/setjmp.h` has bionic's `jmp_buf`) and links `game.so`
+(`agbuild link --target android`, into `build/android/`) from `prebuilt-android/`, with the compiler-rt builtins and the NDK's stand-ins for
+bionic (`libc.so`, `libm.so`, `libdl.so`, symbol tables only) the runtime build copied there: the bundled clang has
+neither for that target, and `game.so` must name bionic as its need, since Android's linker resolves every symbol of
+`game.so` when the app loads it (before `libaffogato.so`, which needs `game.so` and finds it loaded; the three SDK
+calls of the lifted sdk go through `game_bind`'s pointers there, as on Windows). The app is the game's `android/` (Witch Time has the first one; README there);
+the release workflow's job `android` builds SDL3, FFmpeg and glslang for Android
+(`android/build_deps.sh`), the runtime and the app. The runtime's Android fixes are `#ifdef __ANDROID__`: fibers switched by a few lines of
+assembly (bionic has no `makecontext`), no `backtrace()` or sampling profiler, a GL 1.1 header and empty functions of
+its own (`runtime/posix/GL/gl_android.h`, `gl_android.c`: the NDK has no desktop OpenGL; the renderer there is Vulkan).
+
+A phone needs no PC, though: its processor is the console's, so the runtime maps the game's own `main` and `sdk` and runs
+them there (`runtime/native.c`), with the changes the lift would have made as lines of `build/game.tbl` (`src/android.rs`):
+`agbuild phone <files folder> --dump <dump>`, run by the app at its first start, writes it. `agbuild android [--out <folder>]
+[--adb]` lays the same folder out on a PC. A game that changes lifted statements itself (`edit_function`) says with
+`native_edit` how each change is made in place.
 
 ## Regression tests
 

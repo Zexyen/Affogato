@@ -16,11 +16,27 @@ fn game_dir(ag: &Path) -> PathBuf {
 
 /// crate::game_hooks: what a game's agbuild/mod.rs may have, and what stands in for it when it does not
 fn game_hooks(rs: &str) -> String {
-    const HOOKS: [(&str, &str, &str); 3] = [
+    const HOOKS: [(&str, &str, &str); 11] = [
         // the game's own changes to the lifted C files (build/gen_eh) of its main, after the lift
         ("pub fn post_lift(", "post_lift", "pub fn post_lift(_: &std::path::Path, _: &mut dyn FnMut(String)) -> Result<(), String> { Ok(()) }"),
         // `agbuild <word> ...` that Affogato does not know: None when it is not the game's either
         ("pub fn command(", "command", "pub fn command(_: &[String], _: &std::path::Path) -> Option<Result<(), String>> { None }"),
+        // setup's steps after link that only the game has (setup::GameStep), for example a second program of the application
+        ("pub const STEPS:", "STEPS", "pub const STEPS: &[crate::setup::GameStep] = &[];"),
+        // more checks of an NSP/XCI or .nup dump at the verify step: its warnings
+        ("pub fn verify_package(", "verify_package", "pub fn verify_package(_: &crate::setup::Ctx) -> Result<Vec<String>, crate::setup::Fail> { Ok(Vec::new()) }"),
+        // `agbuild textures`: the pieces of the RomFS to look for BNTX textures in (file, offset, size), and one as read, unpacked
+        ("pub fn texture_pieces(", "texture_pieces", "pub use crate::textures::romfs_files as texture_pieces;"),
+        ("pub fn texture_unpack(", "texture_unpack", "pub fn texture_unpack(raw: Vec<u8>) -> Vec<u8> { raw }"),
+        // `agbuild textures` for a game whose textures are not in BNTX files (textures.rs): its arguments and the project
+        ("pub fn textures(", "textures", "pub use crate::textures::main as textures;"),
+        // the game's own edits of one lifted function's statements (address, C statement), before its file is written: returns how
+        // many of its GUARDS it applied, the edits whose absence the lift warns of
+        ("pub fn edit_function(", "edit_function", "pub fn edit_function(_: &crate::lifter::Image, _: i64, _: &mut [(i64, String)]) -> usize { 0 }"),
+        ("pub const GUARDS:", "GUARDS", "pub const GUARDS: usize = 0;"),
+        // Android, where main runs in place: how one of those edits is done there (function, address, the statement before and
+        // after); None: a statement taken out, or a form this function does not know, which stops the build
+        ("pub fn native_edit(", "native_edit", "pub fn native_edit(_: i64, _: i64, _: &str, _: &str) -> Option<crate::lifter::eh::NativeEdit> { None }"),
         // more compiler arguments for the runtime's C files; an -I folder is below the game's runtime/
         ("pub const RUNTIME_FLAGS:", "RUNTIME_FLAGS", "pub const RUNTIME_FLAGS: &[&str] = &[];"),
     ];
@@ -55,4 +71,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../../runtime/tex_decode.h");
     println!("cargo:rerun-if-changed=src/tex_shim.c");
     cc::Build::new().file("../../runtime/tex_decode.c").file("src/tex_shim.c").include("../../runtime").opt_level(3).warnings(false).compile("texdec");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rustc-link-lib=stdc++"); // intel_tex_2's Linux archive refers to the C++ unwinder
+    }
 }

@@ -28,10 +28,13 @@ typedef struct {                                   /* as pcmenu.c */
 } PcmSprite;
 void pcmenu_gpu(int on); int pcmenu_gpu_scene(int W, int H, PcmSprite *out, int max, int *over_game);
 void *pcmenu_art_pixels(int id, int *w, int *h); int pcmenu_layer_read(int which, void *dst, int w, int h);
-#define PCM_NART 1                                 /* optional art slots (generic UI draws procedurally, so 0 art textures are staged) */
+#ifndef GAME_PANEL_ART
+#define GAME_PANEL_ART 0
+#endif
+#define PCM_NART (GAME_PANEL_ART + 1)              /* the pictures of the game's look (pcmenu.c game_panel.h), and an empty one */
 #define PCM_NTEX (PCM_NART + 3)                    /* then the auxiliary layer, the words layer and the ground, of the canvas's size */
 #define PCM_NSPR 64
-typedef struct { VkImage img; VMem mem; VkImageView view; VkDescriptorSet set; int w, h, ready; } PcmTex;      /* ready: it holds pixels the shaders may read */
+typedef struct { VkImage img; VMem mem; VkImageView view; VkDescriptorSet set; int w, h, ready; uint32_t mips; } PcmTex;      /* ready: it holds pixels the shaders may read */
 static struct {
     int tried, on;                                 /* on: the GPU path; decided at the first upload */
     VkSampler smp; VkDescriptorSetLayout dl; VkPipelineLayout pl; VkDescriptorPool dp; VkShaderModule vs, fs; VkPipeline pipe;
@@ -96,14 +99,14 @@ typedef struct { float c[2], h[2], rot[2], view[2], ann[2], clip[2], clip2[2], b
 static void pcm_tex_free(PcmTex *t) {
     if (t->view) vkDestroyImageView(V.device, t->view, NULL);
     if (t->img) { vkDestroyImage(V.device, t->img, NULL); vmem_free(t->mem); }
-    t->img = NULL; t->view = NULL; t->w = t->h = t->ready = 0;
+    t->img = NULL; t->view = NULL; t->w = t->h = t->ready = 0; t->mips = 0;
 }
 /* a BGRA8 image with its view; the descriptor set of a texture is written to it (the set is not in use: the device was waited for) */
-static void pcm_image_new(int w, int h, VkFlags usage, VkImage *img, VMem *mem, VkImageView *view) {
+static void pcm_image_new(int w, int h, uint32_t mips, VkFlags usage, VkImage *img, VMem *mem, VkImageView *view) {
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     VkMemoryRequirements rq;
     ci.imageType = VK_IMAGE_TYPE_2D; ci.format = VK_FORMAT_B8G8R8A8_UNORM;
-    ci.extent.width = (uint32_t)w; ci.extent.height = (uint32_t)h; ci.extent.depth = 1; ci.mipLevels = 1; ci.arrayLayers = 1;
+    ci.extent.width = (uint32_t)w; ci.extent.height = (uint32_t)h; ci.extent.depth = 1; ci.mipLevels = mips; ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.usage = usage;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VKC(vkCreateImage(V.device, &ci, NULL, img));
@@ -112,17 +115,26 @@ static void pcm_image_new(int w, int h, VkFlags usage, VkImage *img, VMem *mem, 
     VKC(vkBindImageMemory(V.device, *img, mem->mem, mem->off));
     VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = *img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_B8G8R8A8_UNORM;
-    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
+    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; vi.subresourceRange.levelCount = mips; vi.subresourceRange.layerCount = 1;
     VKC(vkCreateImageView(V.device, &vi, NULL, view));
 }
-static void pcm_tex_new(PcmTex *t, int w, int h) {
+static void pcm_tex_new(PcmTex *t, int w, int h, int gen_mips) {      /* gen_mips: a picture drawn much smaller than it is */
     pcm_tex_free(t);
-    pcm_image_new(w, h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &t->img, &t->mem, &t->view);
-    t->w = w; t->h = h;
+    uint32_t mips = 1;
+    if (gen_mips) for (int s = w > h ? w : h; s > 1; s >>= 1) mips++;
+    pcm_image_new(w, h, mips, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (mips > 1 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0), &t->img, &t->mem, &t->view);
+    t->w = w; t->h = h; t->mips = mips;
     VkDescriptorImageInfo ii = {g_gpu.smp, t->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     wr.dstSet = t->set; wr.dstBinding = 0; wr.descriptorCount = 1; wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr.pImageInfo = &ii;
     vkUpdateDescriptorSets(V.device, 1, &wr, 0, NULL);
+}
+static void pcm_mip_barrier(VkImage img, uint32_t mip, VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.image = img;
+    b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.subresourceRange.baseMipLevel = mip; b.subresourceRange.levelCount = 1; b.subresourceRange.layerCount = 1;
+    b.srcAccessMask = layout_access(from); b.dstAccessMask = layout_access(to); b.oldLayout = from; b.newLayout = to;
+    vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
 }
 static VkPipeline pcm_gpu_pipeline(void) {
     if (g_gpu.pipe) return g_gpu.pipe;
@@ -130,7 +142,7 @@ static VkPipeline pcm_gpu_pipeline(void) {
     g_gpu.fs = module_from_glsl(1, k_pcm_fs, "PC menu panel, fragment stage", &g_spv_unused);
     if (!g_gpu.vs || !g_gpu.fs) return NULL;
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.magFilter = si.minFilter = VK_FILTER_LINEAR; si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR; si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR; si.maxLod = VK_LOD_CLAMP_NONE;
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER; si.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     VKC(vkCreateSampler(V.device, &si, NULL, &g_gpu.smp));
     VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
@@ -213,7 +225,7 @@ static void pcm_gpu_art_stage(void) {
         if (!px[i]) continue;
         memcpy((uint8_t *)g_gpu.art_mem.map + g_gpu.art_off[i], px[i], (size_t)w[i] * h[i] * 4);
         free(px[i]);
-        pcm_tex_new(&g_gpu.tex[i], w[i], h[i]);
+        pcm_tex_new(&g_gpu.tex[i], w[i], h[i], 1);
     }
 }
 /* the canvas and the layer textures at the panel's size (render thread; 0 x 0: gone) */
@@ -225,8 +237,8 @@ static void pcm_gpu_canvas(int w, int h) {
     for (int k = 0; k < 3; k++) pcm_tex_free(&g_gpu.tex[PCM_NART + k]);
     g_gpu.cw = w; g_gpu.ch = h; g_gpu.layers_gen = g_gpu.ground_gen = ~0u;
     if (!w || !h) return;
-    pcm_image_new(w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &g_gpu.canvas, &g_gpu.canvas_mem, &g_gpu.canvas_view);
-    for (int k = 0; k < 3; k++) pcm_tex_new(&g_gpu.tex[PCM_NART + k], w, h);
+    pcm_image_new(w, h, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &g_gpu.canvas, &g_gpu.canvas_mem, &g_gpu.canvas_view);
+    for (int k = 0; k < 3; k++) pcm_tex_new(&g_gpu.tex[PCM_NART + k], w, h, 0);
 }
 static void pcm_tex_upload(PcmTex *t, VkBuffer buf, uint64_t off) {      /* the staging buffer's pixels into the texture, in the present's commands */
     VkBufferImageCopy c;
@@ -236,7 +248,16 @@ static void pcm_tex_upload(PcmTex *t, VkBuffer buf, uint64_t off) {      /* the 
     c.imageExtent.width = (uint32_t)t->w; c.imageExtent.height = (uint32_t)t->h; c.imageExtent.depth = 1;
     image_barrier(t->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     vkCmdCopyBufferToImage(R.cmd, buf, t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-    image_barrier(t->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    int mw = t->w, mh = t->h;
+    for (uint32_t m = 1; m < t->mips; m++) {
+        int nw = mw > 1 ? mw / 2 : 1, nh = mh > 1 ? mh / 2 : 1;
+        pcm_mip_barrier(t->img, m - 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 0, 1}, {{0, 0, 0}, {mw, mh, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1}, {{0, 0, 0}, {nw, nh, 1}}};
+        vkCmdBlitImage(R.cmd, t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+        pcm_mip_barrier(t->img, m - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        mw = nw; mh = nh;
+    }
+    pcm_mip_barrier(t->img, t->mips - 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     t->ready = 1;
 }
 /* [witchtime] from Moon River #152: the picture is 16 bits (color_depth = 16): the 8-bit canvas and staging go over it and back by

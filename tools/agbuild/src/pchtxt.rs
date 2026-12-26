@@ -611,6 +611,21 @@ impl Switches {
         let get = |k: &str, d: bool| *settings.get(k).unwrap_or(&d);
         self.keys.iter().map(|(d, [m, f, b])| get(m, true) && get(f, true) && get(b, *d)).collect()
     }
+
+    /// the words of the switches on, written into an ELF of main (the Android table runs main's code in place: no lift)
+    pub fn apply_on(&self, elf: &mut [u8], settings: &HashMap<String, bool>) -> usize {
+        let on = self.on(settings);
+        let Some(code) = load_segments(elf).into_iter().find(|s| s.flags & 1 != 0) else { return 0 };
+        let mut n = 0;
+        for (off, ws) in &self.words {
+            if let Some((_, w)) = ws.iter().rev().find(|(k, _)| on[*k]) {
+                let fo = (code.foff + off - code.vaddr) as usize;
+                elf[fo..fo + 4].copy_from_slice(&w.to_le_bytes());
+                n += 1;
+            }
+        }
+        n
+    }
 }
 
 /// [affogato] which blocks become switches and which are patched into main.elf as before. A block is a switch when
@@ -1419,6 +1434,12 @@ mod tests {
         assert_eq!((build_fingerprint(&build2, &sw2), sw2.on(&st2)), (fp.clone(), vec![true, true, false]));
         let (_, build3, sw3) = load("b/exefs/y.pchtxt::Ro=off\n");
         assert_ne!(build_fingerprint(&build3, &sw3), fp);
+        // the Android table's main: the words of the switches on, the last one on winning
+        let mut e = elf.clone();
+        assert_eq!(sw.apply_on(&mut e, &st), 1);
+        assert_eq!(u32_at(&e, 0x1010), 0xd503201f);
+        assert_eq!(sw2.apply_on(&mut e, &st2), 2);
+        assert_eq!((u32_at(&e, 0x1010), u32_at(&e, 0x1020)), (0xd65f03c0, sw.words[&0x20][0].1));
         // the Mods window: a and c switch without a rebuild, b does not; nothing without a build's switches
         let flags = |sw: Option<&Switches>| -> Vec<String> {
             tree(&dir, Some(&nso_p), &HashMap::new(), sw).unwrap().into_iter().filter(|l| l.starts_with("mod\t")).map(|l| format!("{} {}", l.split('\t').nth(1).unwrap(), l.ends_with("\tswitch"))).collect()
