@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include <math.h>
 #include "tex_decode.h"
+#include "ib_rewrite.h"
 void rpt_begin(void); void rpt_end(void); int rpt_printf(const char *fmt, ...);     /* hostrt.c: [Recomps#1] the reports in one write each */
 static int have_targets_live(void);
 static void cbrb_flush_cmd(void);
@@ -54,7 +55,7 @@ static struct {
     VkPhysicalDeviceFaultFeaturesEXT fault;        /* [issue 140] fault_dump */
     struct { VkStructureType sType; void *pNext; VkBool32 f[15]; } port;      /* [witchtime] VkPhysicalDevicePortabilitySubsetFeaturesKHR (vulkan_beta.h), macOS */
     const char *exts[40]; uint32_t next;      /* [affogato] ray tracing's and DLSS / FSR 4's extensions too */
-    int has_vids, has_cbc, has_pv, has_iu8, has_plr, has_vad, has_push, has_eds3, has_fault, debug;
+    int has_vids, has_cbc, has_pv, has_iu8, no_fan, has_plr, has_vad, has_push, has_eds3, has_fault, debug;
     int has_gpl, ext_gpl, ext_so, has_budget;
     int intel_old;                                 /* [issue 55] Intel Windows igvk64.dll below 101.5000 (Vulkan 1.3.215, e.g. UHD 620 101.2127, Iris Xe 101.3111) */
     int use_rp;                                    /* [issue 55] VkRenderPass / VkFramebuffer instead of dynamic rendering (Intel Windows < 101.5000; AG_VK_RENDERPASS=0/1) */
@@ -178,7 +179,13 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     vkGetPhysicalDeviceFeatures2(V.gpu, &D.f2);                    /* every supported feature of these structures is enabled */
     if (!D.f13.dynamicRendering) D.use_rp = 1;
     D.has_vids = D.has_vids && D.vids.vertexInputDynamicState; D.has_cbc = D.has_cbc && D.cbc.customBorderColors && D.cbc.customBorderColorWithoutFormat;
-    D.has_pv = D.has_pv && D.pv.provokingVertexLast; D.has_iu8 = D.has_iu8 && D.iu8.indexTypeUint8; D.has_plr = D.has_plr && D.plr.primitiveTopologyListRestart;
+    D.has_pv = D.has_pv && D.pv.provokingVertexLast;
+    /* [Hotel Luigi #249] not MoltenVK's: Metal has no 8-bit indices, and for every such draw MoltenVK ends the render pass and
+     * converts the buffer in a compute pass, from the bound offset to the buffer's END whatever the draw's count. In the 256 MB
+     * ring that is up to 512 MB of temporary memory a draw: the GPU hung or ran out of memory. Widened here instead (ib_load) */
+    D.has_iu8 = D.has_iu8 && D.iu8.indexTypeUint8 && D.drv.driverID != VK_DRIVER_ID_MOLTENVK;
+    D.no_fan = D.drv.driverID == VK_DRIVER_ID_MOLTENVK;      /* nor triangle fans: MoltenVK says it has them, and drew one of the two triangles of every quad */
+    D.has_plr = D.has_plr && D.plr.primitiveTopologyListRestart;
     D.has_fault = D.has_fault && D.fault.deviceFault; D.fault.deviceFaultVendorBinary = VK_FALSE;      /* (the binary dump is not read: not asked for) */
     /* session 4: blend / mask / polygon / multisample state out of the pipeline key, only when the GPU has ALL of these (else all stay in the key) */
     D.has_eds3 = D.has_eds3 && D.eds3.extendedDynamicState3ColorBlendEnable && D.eds3.extendedDynamicState3ColorBlendEquation && D.eds3.extendedDynamicState3ColorWriteMask && D.eds3.extendedDynamicState3PolygonMode &&
@@ -5360,8 +5367,8 @@ static void vk_invalidate_range(void *arg) {
 static uint64_t g_gpu_writes, g_gpu_writes_seen;   /* [witchtime] dispatches / storing draws recorded; the count at the last wait of indirect_src */
 static const uint8_t *cb_read_block(CB *c, uint64_t off, uint64_t size) {      /* [witchtime] issue 286 / issue 257: one block read from uncached device memory (or a GPU copy into staging for pure DEVICE_LOCAL) */
     if (c->mem.map && !cb_slow_cpu_read(c)) return (const uint8_t *)c->mem.map + off;
-    static uint8_t *buf[2]; static uint64_t cap[2]; static int turn;
-    int s = turn ^= 1;                             /* two slots: OP_DRAW_INDIRECT can hold `rec` across a second call for `cnt` */
+    static uint8_t *buf[3]; static uint64_t cap[3]; static int turn;
+    int s = turn = (turn + 1) % 3;                 /* three slots: OP_DRAW_INDIRECT can hold `rec` across a call for the indices (ib_load) and one for `cnt` */
     if (cap[s] < size) { free(buf[s]); cap[s] = (size + 4095) & ~(uint64_t)4095; buf[s] = malloc((size_t)cap[s]); }
     if (c->mem.map) {
         memcpy(buf[s], (const uint8_t *)c->mem.map + off, (size_t)size);
@@ -6354,6 +6361,19 @@ static void shadow_ubo_ref(uint64_t addr, uint64_t size, uint8_t wmask, uint64_t
     }
     if (e->patched) { b->zero = 0; b->buf = R.ring_gpu; b->off = e->off; b->size = size; } else buf_ref(addr, size, sal, b);
 }
+static int prim_restart(unsigned prim) { return R.restart && ((D.has_plr && !(g_vk_test & 16)) || prim == 3 || prim == 5 || prim == 6); }      /* AG_VK_TEST bit 16 (session 14, test): no restart in list topologies */
+/* [Hotel Luigi #249] a draw's indices written anew (ib_rewrite.h): 8-bit ones for a GPU that is not given them (D.has_iu8 = 0),
+ * quads as triangles for one that is not given fans (D.no_fan). Called before draw_prepare_ex, which puts the result into the
+ * ring in place of the game's bytes. on = 0: this draw's indices go as they are. addr 0: a draw of arrays. */
+static void *g_ibw; static uint64_t g_ibw_bytes;
+static void ib_load(int on, unsigned prim, uint64_t addr, unsigned t, uint64_t n, int quads) {
+    static uint64_t cap;
+    g_ibw_bytes = on ? ib_rewrite_count(n, quads) << ib_rewrite_type(addr != 0, t, n) : 0;
+    if (!g_ibw_bytes) return;
+    const uint8_t *src = addr ? indirect_src(addr, n << t) : NULL;
+    if (cap < g_ibw_bytes) { free(g_ibw); cap = (g_ibw_bytes + 4095) & ~(uint64_t)4095; g_ibw = malloc((size_t)cap); }
+    ib_rewrite(g_ibw, src, t, n, quads, prim_restart(prim));
+}
 /* ib_out: the index buffer (ib_addr, ib_bytes) is staged with the draw's other data, inside the retry loop; ib_vrc: from the vertex range cache when it can */
 /* a draw's vkCmdDraw / vkCmdDrawIndexed; quads (NVN primitive 7) as one triangle fan per four vertices */
 static void quad_draw(unsigned prim, uint32_t count, uint32_t inst, uint32_t first, uint32_t first_inst) {
@@ -6517,7 +6537,8 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
         nbuf = 0; g_dw_n = 0; stores = img_stores; need_war = 0; from_cb = 0; present = 0; vkept_mask = 0;
         if (ib_out) {
             VRes *ik = NULL;
-            if (ib_vrc && !vrc_cb_touch(ib_addr, ib_bytes)) ik = vrc_ref(ib_addr, ib_bytes, ib_out);
+            if (g_ibw_bytes) { ib_out->zero = 0; ib_out->size = g_ibw_bytes; ib_out->off = ring_raw(g_ibw, g_ibw_bytes); ib_out->buf = R.ring_gpu; }      /* ib_load */
+            else if (ib_vrc && !vrc_cb_touch(ib_addr, ib_bytes)) ik = vrc_ref(ib_addr, ib_bytes, ib_out);
             else from_cb |= buf_ref(ib_addr, ib_bytes, ib_align, ib_out);
             if (ik) ik->busy = R.serial + 2;
             if (ikept_out) *ikept_out = ik;
@@ -6642,7 +6663,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
         if (nr && cr[1].rect.extent.width && cr[1].rect.extent.height) vkCmdClearAttachments(R.cmd, 1, &ca, (uint32_t)nr, cr);
     }
     if (D.has_eds3 && (R.dyn3_dirty || R.dyn3_samples != k.samples)) { set_dynamic_state3(k.samples); R.dyn3_dirty = 0; }
-    {   int rst = R.restart && ((D.has_plr && !(g_vk_test & 16)) || prim == 3 || prim == 5 || prim == 6);      /* AG_VK_TEST bit 16 (session 14, test): no restart in list topologies */
+    {   int rst = prim_restart(prim);
         if ((int)vtopo != g_dsh_topo || !dsh_on()) { vkCmdSetPrimitiveTopology(R.cmd, vtopo); g_dsh_topo = (int)vtopo; g_dsh_sent++; } else g_dsh_kept++;
         if (rst != g_dsh_rst || !dsh_on()) { vkCmdSetPrimitiveRestartEnable(R.cmd, rst); g_dsh_rst = rst; g_dsh_sent++; } else g_dsh_kept++; }
     PT(6);
@@ -7528,6 +7549,44 @@ static void game_2d_pass_end(void) {}
 static void draw_2d_begin(const Cmd *m, int indexed, int64_t *vlo) { g_2d_vtx = 0; game_2d_begin(m, indexed); *vlo = g_2d_vtx ? g_2d_vlo : 0; }
 static void draw_2d_end(int ok) { game_2d_end(); g_2d_vtx = 0; game_2d_drawn(ok); }
 static unsigned g_tm_draw;                         /* the preparation of every 8th draw is timed (and counted 8 times): two clock reads a draw were 6 % of a replay on a phone */
+/* OP_DRAW_ELEMENTS, and with arrays the quads of an OP_DRAW_ARRAYS (D.no_fan: as triangles, which takes indices) */
+static void draw_elements(const Cmd *m, int arrays) {
+    const uint64_t *a = m->a;
+    static int vrc_ib = -1;
+    if (vrc_ib < 0) { const char *e = getenv("AG_VK_VRC_IB"); vrc_ib = e ? atoi(e) : 1; }
+    unsigned prim = (unsigned)a[0], t = !arrays && (unsigned)a[1] < 3 ? (unsigned)a[1] : 1;
+    int count = (int)a[2], quads = prim == 7 && D.no_fan, anew = quads || (t == 0 && !D.has_iu8);      /* anew: ib_load */
+    uint32_t inst = (uint32_t)a[arrays ? 4 : 6], first_inst = (uint32_t)a[arrays ? 3 : 5], n = (uint32_t)count;
+    int32_t base0 = (int32_t)a[arrays ? 1 : 4];
+    uint64_t addr = arrays ? 0 : a[3];
+    if (count < (quads ? 4 : 1) || (!arrays && !addr)) { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), 0, m, 0, NULL); R.frame_skipped++; nvn_front_count(1, 1); return; }
+    BufRef ib = {0};
+    VRes *ikept = NULL;
+    uint64_t ib_bytes = (uint64_t)count << t;
+    if (quads) { prim = 4; n = (uint32_t)ib_rewrite_count(n, 1); }
+    ib_load(anew, prim, addr, t, (uint64_t)count, quads);
+    if (anew) t = ib_rewrite_type(!arrays, t, (uint64_t)count);
+    int64_t vlo;
+    { int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; draw_2d_begin(m, !arrays, &vlo); int ok = draw_prepare_ex(prim, addr, ib_bytes, (uint64_t)1 << t, vrc_ib && vrc_use(), &ib, &ikept); draw_2d_end(ok); if (tmd) g_tm[8] += (tk() - t0) * 8; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, !arrays, arrays ? NULL : &ib); } shlog_draw(ok, m, !arrays); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); return; } }
+    if (ikept) ikept->busy = R.serial + 1;
+    VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+    if (!dsh_on() || !g_dsh_ib_ok || g_dsh_ib != ib.buf || g_dsh_iboff != ib.off || g_dsh_it != it) {
+        vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it);
+        g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; g_dsh_sent++;
+    } else g_dsh_kept++;
+    int32_t base = (int32_t)((int64_t)base0 - vlo);
+    quad_draw_indexed(prim, n, inst, base, first_inst);
+    fsr_mv_commit(1, ib.buf, ib.off, it, n, inst, 0, base, first_inst, ikept);
+    rt_commit(1, ib.buf, ib.off, it, n, inst, 0, base0, first_inst, ikept, anew ? 0 : addr);
+    ckpt(2, NULL, NULL, NULL);
+    primlog_add(!arrays, (uint64_t)count * (inst ? inst : 1));
+    R.frame_draws++; g_cmd_draws++; nvn_front_count(0, 1);
+    if (rs_store_low()) {                          /* [witchtime] issue 147; the indices again: the draw's preparation may have wrapped the ring */
+        int ok = draw_prepare_ex(prim, addr, ib_bytes, (uint64_t)1 << t, 0, &ib, NULL);
+        if (ok) { vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it); g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; quad_draw_indexed(prim, n, inst, base0, first_inst); g_cmd_draws++; }
+        rs_store_done(ok);
+    }
+}
 static void exec(const Cmd *m, int depth) {
     const uint8_t *blob = BLOB(m);
     const uint64_t *a = m->a;
@@ -7783,6 +7842,7 @@ static void exec(const Cmd *m, int depth) {
     case OP_DRAW_ARRAYS: {
         int64_t vlo;
         if (twin_fast_copy((unsigned)a[0], (uint32_t)a[1], (uint32_t)a[2], (uint32_t)a[4])) break;
+        if (D.no_fan && a[0] == 7) { draw_elements(m, 1); break; }      /* quads as triangles need indices */
         { int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; draw_2d_begin(m, 0, &vlo); int ok = draw_prepare((unsigned)a[0]); draw_2d_end(ok); if (tmd) g_tm[8] += (tk() - t0) * 8; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } shlog_draw(ok, m, 0); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         quad_draw((unsigned)a[0], (uint32_t)a[2], (uint32_t)a[4], (uint32_t)(a[1] - (uint64_t)vlo), (uint32_t)a[3]);
         fsr_mv_commit(0, NULL, 0, VK_INDEX_TYPE_UINT16, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)(a[1] - (uint64_t)vlo), 0, (uint32_t)a[3], NULL);
@@ -7793,38 +7853,7 @@ static void exec(const Cmd *m, int depth) {
         if (rs_store_low()) { int ok = draw_prepare((unsigned)a[0]); if (ok) { quad_draw((unsigned)a[0], (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], (uint32_t)a[3]); g_cmd_draws++; } rs_store_done(ok); }      /* [witchtime] issue 147 */
         break;
     }
-    case OP_DRAW_ELEMENTS: {
-        static int vrc_ib = -1;
-        if (vrc_ib < 0) { const char *e = getenv("AG_VK_VRC_IB"); vrc_ib = e ? atoi(e) : 1; }
-        unsigned t = (unsigned)a[1] < 3 ? (unsigned)a[1] : 1;
-        int count = (int)a[2];
-        if (count <= 0 || !a[3]) { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), 0, m, 0, NULL); R.frame_skipped++; nvn_front_count(1, 1); break; }
-        if (t == 0 && !D.has_iu8) { nvn_vk_missing("8-bit indices on a GPU without VK_EXT_index_type_uint8"); break; }
-        BufRef ib = {0};
-        VRes *ikept = NULL;
-        uint64_t ib_bytes = (uint64_t)count << t;
-        int64_t vlo;
-        { int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; draw_2d_begin(m, 1, &vlo); int ok = draw_prepare_ex((unsigned)a[0], a[3], ib_bytes, (uint64_t)1 << t, vrc_ib && vrc_use(), &ib, &ikept); draw_2d_end(ok); if (tmd) g_tm[8] += (tk() - t0) * 8; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } shlog_draw(ok, m, 1); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
-        if (ikept) ikept->busy = R.serial + 1;
-        VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-        if (!dsh_on() || !g_dsh_ib_ok || g_dsh_ib != ib.buf || g_dsh_iboff != ib.off || g_dsh_it != it) {
-            vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it);
-            g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; g_dsh_sent++;
-        } else g_dsh_kept++;
-        int32_t base = (int32_t)((int64_t)(int32_t)a[4] - vlo);
-        quad_draw_indexed((unsigned)a[0], (uint32_t)count, (uint32_t)a[6], base, (uint32_t)a[5]);
-        fsr_mv_commit(1, ib.buf, ib.off, it, (uint32_t)count, (uint32_t)a[6], 0, base, (uint32_t)a[5], ikept);
-        rt_commit(1, ib.buf, ib.off, it, (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], (uint32_t)a[5], ikept, a[3]);
-        ckpt(2, NULL, NULL, NULL);
-        primlog_add(1, (uint64_t)count * (a[6] ? a[6] : 1));
-        R.frame_draws++; g_cmd_draws++; nvn_front_count(0, 1);
-        if (rs_store_low()) {                      /* [witchtime] issue 147; the indices again: the draw's preparation may have wrapped the ring */
-            int ok = draw_prepare_ex((unsigned)a[0], a[3], ib_bytes, (uint64_t)1 << t, 0, &ib, NULL);
-            if (ok) { vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it); g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; quad_draw_indexed((unsigned)a[0], (uint32_t)count, (uint32_t)a[6], (int32_t)a[4], (uint32_t)a[5]); g_cmd_draws++; }
-            rs_store_done(ok);
-        }
-        break;
-    }
+    case OP_DRAW_ELEMENTS: draw_elements(m, 0); break;
     case OP_DRAW_INDIRECT: {                   /* [witchtime] a0 mode, a1 index type, a2 index buffer, a3 records, a4 draws (or the maximum), a5 stride,
                                                 * a6 bit 0 elements, bit 1 count read from memory (blob = its address). The records are read on the CPU
                                                 * once the compute work that wrote them has landed (cpu_read_sync), one Vulkan draw each, as nvn_gl.c.
@@ -7834,7 +7863,7 @@ static void exec(const Cmd *m, int depth) {
         if (!stride) stride = sz;
         if (a[6] & 2) memcpy(&param, blob, 8);
         if (!a[3] || !n || (elements && !a[2])) break;
-        if (elements && t == 0 && !D.has_iu8) { nvn_vk_missing("8-bit indices on a GPU without VK_EXT_index_type_uint8"); break; }
+        int wide = elements && t == 0 && !D.has_iu8;      /* 8-bit indices drawn as 16-bit ones */
         uint64_t span = (uint64_t)(n - 1) * stride + sz, ext = 0;
         CB *countbuf = (a[6] & 2) && param ? gpu_written_buffer(param, 4) : NULL;
         int gcount = countbuf != NULL, have_count = 0;
@@ -7853,7 +7882,7 @@ static void exec(const Cmd *m, int depth) {
                 if (n == 1) { have_count = 1; gcount = 0; g_count_direct++; }
             }
         }
-        int grecs = gpu_written(a[3], span) && (n == 1 || (D.f2.features.multiDrawIndirect && !(stride & 3) && stride >= sz)) && (!elements || index_extent(a[2], &ext));      /* the records compute wrote: the GPU reads them, the whole index buffer bound */
+        int grecs = !wide && gpu_written(a[3], span) && (n == 1 || (D.f2.features.multiDrawIndirect && !(stride & 3) && stride >= sz)) && (!elements || index_extent(a[2], &ext));      /* the records compute wrote: the GPU reads them, the whole index buffer bound (not to be widened whole: read here) */
         if (g_gpucount == 2 && grecs && gcount) grecs = 0;      /* the stand-in changes the records in the ring: records compute wrote with a count compute wrote stay on the CPU (the line after next) */
         if (gpu_written(a[3], span) && !grecs) g_gr_noext++;
         if (gcount && !grecs && (cb_overlap(a[3], span) || (n != 1 && !recs_bounded(a[3], n, stride, sz, elements, a[2], t)))) gcount = 0;      /* compute wrote the records and the CPU reads them (it waits): the count with them; or a record past the count names indices outside the buffer */
@@ -7875,6 +7904,7 @@ static void exec(const Cmd *m, int depth) {
         static int vrc_ib = -1;
         if (elements && vrc_ib < 0) { const char *e = getenv("AG_VK_VRC_IB"); vrc_ib = e ? atoi(e) : 1; }
         uint64_t ib_addr = elements ? a[2] + (lo << t) : 0, ib_bytes = elements ? (hi - lo) << t : 0;
+        if (elements) ib_load(wide, (unsigned)a[0], ib_addr, t, hi - lo, 0);
         uint64_t roff = 0;
         if (gcount && !grecs) {                    /* the records as Vulkan reads them, first index relative to the bound range, empty ones zeroed */
             roff = ring_raw(NULL, (uint64_t)n * sz);
@@ -7894,7 +7924,7 @@ static void exec(const Cmd *m, int depth) {
         if (!ok) { R.frame_skipped += n; nvn_front_count(1, n); break; }
         if (ikept) ikept->busy = R.serial + 1;
         if (elements) {
-            VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+            VkIndexType it = t == 0 && !wide ? VK_INDEX_TYPE_UINT8_EXT : t <= 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
             if (!dsh_on() || !g_dsh_ib_ok || g_dsh_ib != ib.buf || g_dsh_iboff != ib.off || g_dsh_it != it) {
                 vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it);
                 g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; g_dsh_sent++;
