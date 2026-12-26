@@ -90,7 +90,8 @@ private:
 	int mods_on = 0;
 	std::vector<MenuRow> menu;
 	Rml::String update_tag;            // a newer release to install, or empty
-	bool stale = false;                // built by another release than this launcher
+	bool stale = false;                // built by another release than this launcher, or with a mod deleted since: rebuild before Play
+	std::string mod_gone;              // that mod
 	Rml::String dump;                  // the dump's folder, or the game's package (.nup, .xci, .nsp)
 	Rml::String update_file, keys_file;   // a package's update (optional) and prod.keys
 	Rml::String dump_seen;             // the three as tick() last saw them: picked or typed, a change is checked anew

@@ -1281,6 +1281,15 @@ void App::refresh_title()
 	// the game is built on the player's PC, so new launcher files (auto-update or unpacked by hand) leave an old game in build/ [issue 22]
 	// CI test builds ("dev-<sha>") are packaged like releases too; only a local source build ("dev build") skips the check [issue 182]
 	stale = built && std::strcmp(AG_VERSION, "dev build") != 0 && built_version != AG_VERSION;
+	mods_on = 0;
+	mod_gone.clear();
+	const SetupState st = SetupState::read(paths.build);
+	std::string mods_err;
+	for (const ModEntry& m : list_mods(paths, st.mods_dir.empty() ? paths.mods : st.mods_dir, mods_err, &mod_gone))
+		mods_on += m.on;
+	if (!built || stale)
+		mod_gone.clear();              // the rebuild takes it out anyway
+	stale |= !mod_gone.empty();
 	status_bad = false;
 	std::string tag, message;
 	const update::State us = update::state(tag, message);
@@ -1312,7 +1321,8 @@ void App::refresh_title()
 	}
 	else if (stale)
 	{
-		status_line = "Now " AG_VERSION ". Rebuild before you play.";
+		status_line = mod_gone.empty() ? "Now " AG_VERSION ". Rebuild before you play."
+			: "The deleted mod " + mod_gone + " is still built in. Rebuild before you play.";
 	}
 	else if (returned_code > 0)
 	{
@@ -1331,11 +1341,6 @@ void App::refresh_title()
 	{
 		status_line = "Set up the build to play.";
 	}
-	mods_on = 0;
-	const SetupState st = SetupState::read(paths.build);
-	std::string mods_err;
-	for (const ModEntry& m : list_mods(paths, st.mods_dir.empty() ? paths.mods : st.mods_dir, mods_err))
-		mods_on += m.on;
 	footer_info = std::string(AG_VERSION) + (pads.empty() ? " · Keyboard and mouse" : " · Controller connected");
 	if (built)
 	{
@@ -1466,7 +1471,7 @@ void App::refresh_build()
 		build_line = doing + ". Close the window any time; it resumes.";
 	}
 	else
-		build_line = complete ? (stale ? "Built by an older version. Rebuild to play." : "Built from your dump. Ready to play.")
+		build_line = complete ? (!mod_gone.empty() ? "Built with a mod you deleted. Rebuild to play." : stale ? "Built by an older version. Rebuild to play." : "Built from your dump. Ready to play.")
 			: !runner.failed.empty() ? "The build stopped. Show the log to see why, then build again." :
 			progress > 0 ? "Paused part way. Build to go on from where it stopped." : "Not built yet.";
 	log.clear();
@@ -2061,12 +2066,14 @@ void App::play()
 		update_offered = true;                   // --play with a newer release out: the title offers it (issue 143)
 		return;
 	}
+	if (!stale)
+		refresh_title();                         // a mod deleted while the launcher was open
 	if (stale)
 	{
 		play_only = false;                       // the launcher stays until the game matches it
 		go("build");
-		build_error = runner.running() ? "This game was built by an older version. Stop the texture conversion, then press Rebuild."
-			: "This game was built by an older version. Press Rebuild to update it.";
+		build_error = (mod_gone.empty() ? std::string("This game was built by an older version.") : "The mod " + mod_gone + " was deleted but is still built into the game.") +
+			(runner.running() ? " Stop the texture conversion, then press Rebuild." : mod_gone.empty() ? " Press Rebuild to update it." : " Press Rebuild to take it out.");
 		model.DirtyVariable("build_error");
 		return;
 	}

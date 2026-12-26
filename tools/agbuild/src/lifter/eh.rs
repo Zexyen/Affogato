@@ -1077,6 +1077,7 @@ mod tests {
             words: [(f + 4 - im.base, vec![(0, 0xd65f03c0), (1, 0xd503201f)]), (f + 8 - im.base, vec![(1, bl)])].into_iter().collect(),
             names: vec!["M".into(), "N".into()],
             patched: 0,
+            patched_files: vec![],
         };
         let dir = std::env::temp_dir().join(format!("agbuild-switches-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
