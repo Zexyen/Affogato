@@ -259,17 +259,30 @@ fn main_build_id(p: &Package) -> Option<String> {
 
 impl NupSet {
     pub fn open(files: &[PathBuf]) -> Result<Self, String> {
-        Self::open_for(files, EXEFS.first().and_then(|e| e.3), UPDATE_LABEL)
+        Self::open_for(files, TITLE_BASE_ID, EXEFS.first().and_then(|e| e.3), UPDATE_LABEL)
     }
 
-    /// `want`: the build ID of the main this port handles; `update_label`: the update it needs, "" for none
-    fn open_for(files: &[PathBuf], want: Option<&str>, update_label: &str) -> Result<Self, String> {
+    /// program `n` of the application, from the newest package that has it; None when none does
+    #[allow(dead_code)] // for a game's steps (setup.rs other_program)
+    pub fn open_program(files: &[PathBuf], n: u8) -> Result<Option<Self>, String> {
+        let id = TITLE_BASE_ID | n as u64;
+        for f in files {
+            if read_packages(f)?.iter().any(|p| p.kind <= KIND_UPDATE && p.title_id & !0x800 == id) {
+                return Self::open_for(files, id, None, "").map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    /// `title`: the program's title ID in the base game; `want`: the build ID of the main this port handles;
+    /// `update_label`: the update it needs, "" for none
+    fn open_for(files: &[PathBuf], title: u64, want: Option<&str>, update_label: &str) -> Result<Self, String> {
         let mut progs: Vec<Package> = Vec::new();
         let mut others: Vec<String> = Vec::new();
         for f in files {
             for p in read_packages(f)? {
                 // (another program of the application has its number in the ID's low bits)
-                if (p.kind == KIND_BASE || p.kind == KIND_UPDATE) && p.title_id & !0x800 == TITLE_BASE_ID {
+                if (p.kind == KIND_BASE || p.kind == KIND_UPDATE) && p.title_id & !0x800 == title {
                     progs.push(p);
                 } else {
                     others.push(format!("{:016X}", p.title_id));
@@ -280,7 +293,7 @@ impl NupSet {
             return Err(format!(
                 "no {} ({:016X}) in the selected .nup file(s); found title ID(s): {}",
                 DISPLAY_NAME,
-                TITLE_BASE_ID,
+                title,
                 others.join(", ")
             ));
         }
@@ -294,14 +307,14 @@ impl NupSet {
         if p.kind == KIND_UPDATE && base.is_none() && p.romfs.is_empty() {
             return Err(format!(
                 "the .nup holds only an update of {:016X} (v{}): give the base game's .nup too",
-                TITLE_BASE_ID, p.version
+                title, p.version
             ));
         }
         if p.kind == KIND_BASE && found.is_none() && !update_label.is_empty() {
             return Err(format!(
                 "the .nup holds the base game of {} ({:016X}), but not {}, which this port requires. \
                  Give a .nup that holds it too, or the update's own .nup with --update.",
-                DISPLAY_NAME, TITLE_BASE_ID, update_label
+                DISPLAY_NAME, title, update_label
             ));
         }
         let mut romfs = BTreeMap::new();
@@ -544,7 +557,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         // the stand-in names no game, so the build ID wanted is this test's
         let want = "0123456789abcdef0123456789abcdef01234567";
-        let open = |files: &[PathBuf]| NupSet::open_for(files, Some(want), "Update 1.1");
+        let open = |files: &[PathBuf]| NupSet::open_for(files, TITLE_BASE_ID, Some(want), "Update 1.1");
         let (good, other) = (nso(want), nso("00112233445566778899aabbccddeeff00112233"));
         let base_exefs: &[(&str, &[u8])] = &[("main", &good), ("main.npdm", b"META....")];
         let upd_exefs: &[(&str, &[u8])] = &[("main", &other)];
@@ -572,6 +585,11 @@ mod tests {
             assert!(ns.picked.starts_with("base"), "{}", ns.picked);
             assert_eq!(ns.romfs.keys().collect::<Vec<_>>(), ["a.pkz", "empty", "sub"]);
             assert_eq!(ns.exefs["main"].read().unwrap(), good);
+            // the application's other program, whose romfs here is dlc_romfs; there is no third
+            let p1 = NupSet::open_program(&[path.clone()], 1).unwrap().unwrap();
+            assert_eq!(p1.exefs.len(), 2);
+            assert_eq!(p1.romfs.keys().collect::<Vec<_>>(), ["dlc.bin"]);
+            assert!(NupSet::open_program(&[path.clone()], 2).unwrap().is_none());
             let out = dir.join(format!("out-{}", zstd));
             assert_eq!(ns.extract_romfs(&out, &mut |_, _, _, _| {}).unwrap(), (3, 3));
             assert_eq!(fs::read(out.join("a.pkz")).unwrap(), b"base-a");
@@ -600,7 +618,7 @@ mod tests {
         b[n] ^= 1;
         let bad = dir.join("bad.nup");
         fs::write(&bad, &b).unwrap();
-        let ns = NupSet::open_for(&[bad.clone()], None, "").unwrap();
+        let ns = NupSet::open_for(&[bad.clone()], TITLE_BASE_ID, None, "").unwrap();
         assert!(ns.exefs.values().chain(ns.romfs.values()).any(|e| e.read().is_err()));
         b[n] ^= 1;
         b[0x90] ^= 1;

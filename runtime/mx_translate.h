@@ -60,6 +60,8 @@ typedef struct {
     int target;
     int no_int64;                    /* Vulkan: the GPU has no shaderInt64: 64-bit integer ops in 32-bit halves */
     int cb_ubo;                      /* Vulkan: the constant buffers are uniform blocks of uvec4 (std140), not storage blocks of uint: an Adreno reads those far faster in a vertex stage */
+    int no_switch;                   /* the jump dispatcher as an if-chain, not a switch (Qualcomm's compiler gets the switch wrong) */
+    int seq_all;                     /* every fragment stage with only forward jumps runs its blocks in order (else only chains of 16 blocks and more): no dispatcher loop, for a phone's GPU or a filter the game names (game_fs_in_order) */
     int no_fc;                       /* Vulkan: no SignedZeroInfNanPreserve execution mode (the driver does not offer it for 32-bit floats) */
     unsigned tex_base;
     /* vertex stage: generic outputs to declare (and leave at (0, 0, 0, 1)) although the code never writes them: the inputs

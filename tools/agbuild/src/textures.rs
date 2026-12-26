@@ -6,6 +6,7 @@
 //! encoder (runtime/tex_decode.c, so the blocks are the ones the game would make) and writes the pack the runtime looks
 //! for in `build/cache/bc7` (runtime/tex_pack.c, `bc7_textures` in graphics.ini).
 
+use intel_tex_2::{bc7, RgbaSurface};
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -176,6 +177,45 @@ extern "C" {
     fn tx_bc7(fmt: i32, w: i32, h: i32, mips: i32, layout: i32, src: *const u8, out: *mut u8) -> i32;
 }
 
+// shortcut: intel_tex_2's Windows archives are built for MSVC; release.yml gives them to the gnullvm build. These are what
+// they ask of the MSVC runtime, plus the ASTC encoder's C++ half (a stub: only BC7 is called).
+#[cfg(all(windows, target_env = "gnu"))]
+mod msvc_shim {
+    #[no_mangle]
+    #[used]
+    pub static _fltused: i32 = 0;
+    #[no_mangle]
+    pub extern "C" fn pack_block_c() {
+        std::process::abort()
+    }
+    std::arch::global_asm!(".globl __chkstk", "__chkstk:", "jmp ___chkstk_ms");
+}
+
+/// One RGBA8 level as BC7 by Intel's encoder, for a game's own `textures` hook: some 6 dB above the runtime's mode 6 blocks at its
+/// very fast setting. A texture without alpha spends the block's bits on colour.
+/// shortcut: the packs below keep the runtime's blocks, use this there too when a game's packs should look better
+#[allow(dead_code)]
+pub fn encode_bc7(w: usize, h: usize, rgba: &[u8], out: &mut Vec<u8>) {
+    let (pw, ph, p) = pad4(w, h, rgba);
+    let surface = RgbaSurface { data: &p, width: pw as u32, height: ph as u32, stride: (pw * 4) as u32 };
+    let s = if p.chunks_exact(4).all(|t| t[3] == 255) { bc7::opaque_very_fast_settings() } else { bc7::alpha_very_fast_settings() };
+    out.extend_from_slice(&bc7::compress_blocks(&s, &surface));
+}
+
+/// BC7 wants whole blocks: edge texels repeated, as tex_encode_bc3 does
+fn pad4(w: usize, h: usize, rgba: &[u8]) -> (usize, usize, Vec<u8>) {
+    let (pw, ph) = ((w + 3) & !3, (h + 3) & !3);
+    let mut p = vec![0u8; pw * ph * 4];
+    for y in 0..ph {
+        for x in 0..pw {
+            let s = (y.min(h - 1) * w + x.min(w - 1)) * 4;
+            let d = (y * pw + x) * 4;
+            p[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
+        }
+    }
+    (pw, ph, p)
+}
+
 /// One ASTC texture found in a file: where its bytes are and how the runtime will ask for it.
 struct Found {
     off: usize,
@@ -290,7 +330,7 @@ pub fn main(args: &[String], repo: &Path) -> Result<(), String> {
         return Err(format!("{}: no RomFS there (run setup first or pass --romfs)", romfs.display()));
     }
     let t0 = Instant::now();
-    let work = crate::game::texture_pieces(&romfs)?;
+    let work = crate::game_hooks::texture_pieces(&romfs)?;
     println!("[textures] {} files in {}", work.len(), romfs.display());
 
     // shortcut: a stopped run starts over, keep the finished shards and skip their keys if the conversion gets slow enough to matter
@@ -318,7 +358,7 @@ pub fn main(args: &[String], repo: &Path) -> Result<(), String> {
         let found: Vec<(Vec<u8>, Vec<Found>)> = raws
             .into_par_iter()
             .map(|raw| {
-                let buf = crate::game::texture_unpack(raw);
+                let buf = crate::game_hooks::texture_unpack(raw);
                 let f = find_textures(&buf);
                 (buf, f)
             })

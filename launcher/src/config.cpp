@@ -1,5 +1,6 @@
 #include "config.h"
 #include "platform.h"
+#include "game_options.h"
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -302,6 +303,17 @@ std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir,
 {
 	std::vector<ModEntry> mods;
 	error.clear();
+#define BUILTIN(id, name, text) \
+	{ \
+		std::string v = lower(ini_get(paths.config + "/mods.ini", "mods", id, "off")); \
+		v = trim(v.substr(0, v.find_first_of(";#"))); \
+		ModEntry m; \
+		m.key = id, m.label = name, m.note = text, m.code = false, m.builtin = true; \
+		m.on = v == "on" || v == "1" || v == "yes" || v == "true" || v == "enabled"; \
+		mods.push_back(m); \
+	}
+	GAME_BUILTIN_MODS(BUILTIN)
+#undef BUILTIN
 	if (!file_exists(mods_dir))
 		return mods;
 	int code = 0;

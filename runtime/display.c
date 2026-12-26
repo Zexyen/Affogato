@@ -113,10 +113,11 @@ static LONG64 g_ps_phase[10];                          /* where in the refresh t
  * off = high quality of service) and the threads that make a frame (the game's main thread, the render thread, the
  * refresh clock) are restricted to the CPU sets of the highest efficiency class. AG_PCORES=0: as before.
  * The report says on which class of core the game's thread was seen at each present. */
-static ULONG g_pc_ids[128];
 static int g_pc_n = -1, g_pc_on = 1;
 static uint8_t g_cpu_class[256], g_class_max;
 static volatile LONG64 g_pc_frames, g_pc_frames_slow;
+#ifndef __ANDROID__
+static ULONG g_pc_ids[128];
 static void pcore_init(void) {
     ULONG len = 0;
     const char *e = getenv("AG_PCORES");
@@ -162,6 +163,39 @@ void display_perf_thread(void) {
     if (g_pc_n < 0) pcore_init();
     if (g_pc_on && g_pc_n > 0) SetThreadSelectedCpuSets(GetCurrentThread(), g_pc_ids, (ULONG)g_pc_n);
 }
+#else
+/* Android: the same for a phone's big and little cores. A core's class is its cpu_capacity (the scheduler's own measure,
+ * 1024 for the fastest), else its highest clock; the threads that make a frame keep every core but the slowest class (on a
+ * Snapdragon 8 Gen 2 the three Cortex-A510), which the scheduler gave them now and then: a frame there is late. */
+#include <sched.h>
+static cpu_set_t g_pc_set;
+static void pcore_init_android(void) {
+    long v[CPU_SETSIZE] = {0}, lo = -1;
+    int ncpu = 0, nfast = 0;
+    const char *e = getenv("AG_PCORES");
+    g_pc_n = 0;
+    if (e && !atoi(e)) g_pc_on = 0;
+    for (int i = 0; i < CPU_SETSIZE; i++) {
+        char path[96]; FILE *f;
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
+        if (!(f = fopen(path, "r"))) { snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i); f = fopen(path, "r"); }
+        if (!f) { if (i >= 8) break; continue; }      /* cpus may be offline between online ones */
+        if (fscanf(f, "%ld", &v[i]) != 1) v[i] = 0;
+        fclose(f);
+        if (v[i] > 0) { ncpu++; if (lo < 0 || v[i] < lo) lo = v[i]; }
+    }
+    CPU_ZERO(&g_pc_set);
+    for (int i = 0; i < CPU_SETSIZE; i++) if (v[i] > lo) { CPU_SET(i, &g_pc_set); nfast++; if (i < 256) g_cpu_class[i] = 1; }
+    g_class_max = 1;      /* the report at exit: presents made on a slowest-class core */
+    if (!nfast) { printf("display: CPU: %d cores of one class: nothing to choose%c", ncpu, 10); return; }
+    g_pc_n = nfast;
+    printf("display: CPU: %d cores, %d above the slowest class: %s%c", ncpu, nfast, g_pc_on ? "the game's threads, the render thread and the refresh clock run on those (AG_PCORES=0: left to the system)" : "left to the system (AG_PCORES=0)", 10);
+}
+void display_perf_thread(void) {
+    if (g_pc_n < 0) pcore_init_android();
+    if (g_pc_on && g_pc_n > 0) sched_setaffinity(0, sizeof g_pc_set, &g_pc_set);
+}
+#endif
 static void precise_wait_until(LONGLONG target, HANDLE timer) {
 #ifdef __linux__
     /* QueryPerformanceCounter is CLOCK_MONOTONIC in nanoseconds here (plat.h). Sleeping to an absolute time wakes within
@@ -760,6 +794,30 @@ static SDL_Window *window_open(void) {
     { const char *ks = getenv("AG_KBM_SCRIPT"); if (ks && ks[0]) { g_kbm_test = 1; CreateThread(NULL, 0, kbm_script_thread, (LPVOID)ks, 0, NULL); } }
     return w;
 }
+#if defined(__ANDROID__) && defined(GAME_LIVE_ASPECT)      /* project.h: the game library takes a new shape while it runs */
+/* [witchtime] A foldable folded or unfolded: the window's new shape goes to the game (game_shim_eh.c game_aspect_want), which
+ * crops to it and makes its scene targets again. Once the size has held for 400 ms (a fold sends several; the system bars hide
+ * after the window is made), when it differs from the shape asked for last by 1 % or more and fits the window textures made at
+ * the start (RECOMPS_ASPECT_MAX, the app's for a phone with a hinge; wider stays letterboxed). */
+__declspec(dllimport) extern volatile float game_aspect, game_aspect_want;
+static volatile int g_shape_w, g_shape_h;
+static ULONGLONG g_shape_t;
+static void shape_poll(void) {
+    static float amax = -1.0f;
+    const char *e = getenv("RECOMPS_ASPECT");
+    float start = e && atof(e) > 0.0 ? (float)atof(e) : 16.0f / 9.0f;
+    if (amax < 0.0f) { const char *m = getenv("RECOMPS_ASPECT_MAX"); amax = m && atof(m) > 0.0 ? (atof(m) > start ? (float)atof(m) : start) : 0.0f; }
+    if (amax == 0.0f || !g_shape_w || !g_shape_h || GetTickCount64() - g_shape_t < 400) return;
+    float a = (float)g_shape_w / (float)g_shape_h, cur = game_aspect_want > 0.0f ? game_aspect_want : game_aspect > 0.0f ? game_aspect : start;
+    int w = g_shape_w, h = g_shape_h;
+    g_shape_w = 0;
+    if (fabsf(a / cur - 1.0f) < 0.01f) return;
+    if (a > amax * 1.001f) { printf("display: the window is %dx%d, wider than the game's window was made for (%.3f): letterboxed\n", w, h, amax); return; }
+    if (fabsf(a / (16.0f / 9.0f) - 1.0f) < 0.01f) a = 16.0f / 9.0f;
+    game_aspect_want = a;
+    printf("display: the window is %dx%d: the game's screen becomes %.4f (width / height)\n", w, h, a);
+}
+#endif
 static void window_event(SDL_Window *w, const SDL_Event *ev) {
     static float fx, fy;
     SDL_Event e = *ev;
@@ -786,6 +844,9 @@ static void window_event(SDL_Window *w, const SDL_Event *ev) {
             g_mouse_grab = 0;
             sdl_mouse_update(w);
         }
+#if defined(__ANDROID__) && defined(GAME_LIVE_ASPECT)
+        if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && e.window.data1 > 0 && e.window.data2 > 0) { g_shape_w = e.window.data1; g_shape_h = e.window.data2; g_shape_t = GetTickCount64(); }
+#endif
         if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_RESIZED ||
             e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED || e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ||
             e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN || e.type == SDL_EVENT_WINDOW_MAXIMIZED ||
@@ -793,7 +854,7 @@ static void window_event(SDL_Window *w, const SDL_Event *ev) {
             client_size_update(w);                   /* GetClientRect's cache: the swapchain follows (nvn_vk_draw.c, swapchain_resized) */
         if (g_apply_ev && e.type == g_apply_ev) { window_apply(w); return; }
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {   /* as WM_CLOSE: nn::oe decides */
-            printf("\nwindow closed by the user after %lld frames\n", (long long)g_frames);
+            printf("\nwindow closed by the user after %lld frames (SDL event 0x%x)\n", (long long)g_frames, (unsigned)e.type);
             { extern volatile LONG g_display_close; InterlockedExchange(&g_display_close, 1); }
             if (!oe_exit_request()) report_and_exit(0);
         }
@@ -823,6 +884,9 @@ static DWORD WINAPI window_thread(LPVOID arg) {
         int got = SDL_WaitEventTimeout(&e, 20);
         sdl_mouse_update(w);                         /* also when display_mouse_want changed (nnhid.c, any thread) */
         if (got) window_event(w, &e);
+#if defined(__ANDROID__) && defined(GAME_LIVE_ASPECT)
+        shape_poll();
+#endif
     }
     return 0;
 }
@@ -1046,8 +1110,8 @@ static LONG64 eff_interval(void) { LONG iv = g_interval; return iv ? iv : g_pace
  * game that is made to run faster has to ask for interval 1 (a patch or override of its nvnWindowSetPresentInterval call). Above 60 vs
  * below is frame_rate's (g_pace_base): frame generation's cap (60 .. frame_rate) changes only the tick rate. */
 static LONG64 next_due_tick(LONG64 prev, LONG64 iv) {
-    LONG64 hz = 60 / (iv > 0 ? iv : 1);
     if ((g_pace_hz == 60 && g_pace_base == 60) || iv <= 1) return prev + iv;
+    LONG64 hz = GAME_INTERVAL_HZ(iv, g_pace_base);
     if (hz >= g_pace_hz) return prev + 1;
     return ((prev * hz / g_pace_hz + 1) * g_pace_hz + hz - 1) / hz;        /* the first tick of the next 1 / hz period */
 }

@@ -34,18 +34,24 @@ const std::vector<Group>& groups()
 		{"02", "Unpack and apply mods", "Code files and your code mods", {"convert", "mods"}},
 		{"03", "Translate the code", "Switch code to portable C", {"tables", "lift"}},
 		{"04", "Compile", "The longest step", {"compile"}},
-		{"05", "Link and finish", "The game library and its self-test", {"link", "check"}},
+		{"05", "Link and finish", "The game library and its self-test", {"link",
+#define STEP(name, ...) name,
+			GAME_STEPS(STEP) "check"}},
+#undef STEP
 	};
 	return g;
 }
 float weight(const std::string& step)
 {
 	static const std::vector<std::pair<std::string, float>> w = {{"deps", 1}, {"verify", 6}, {"convert", 1}, {"mods", 1}, {"tables", 4},
-		{"lift", 20}, {"compile", 47}, {"link", 18}, {"check", 2}};
+		{"lift", 20}, {"compile", 47}, {"link", 18},
+#define STEP(name, weight, doing) {name, weight},
+		GAME_STEPS(STEP) {"check", 2}};
+#undef STEP
+	float all = 0, mine = 0;
 	for (auto& [s, v] : w)
-		if (s == step)
-			return v / 100.f;
-	return 0;
+		all += v, mine = s == step ? v : mine;
+	return mine / all;
 }
 int step_index(const std::string& step)
 {
@@ -57,7 +63,10 @@ const char* phase_of(const std::string& step)
 {
 	static const std::vector<std::pair<std::string, const char*>> p = {{"deps", "checking tools"}, {"verify", "checking your dump"},
 		{"convert", "unpacking"}, {"mods", "applying mods"}, {"tables", "reading the SDK"}, {"lift", "translating"},
-		{"compile", "compiling"}, {"link", "linking"}, {"check", "self-testing"}};
+		{"compile", "compiling"}, {"link", "linking"},
+#define STEP(name, weight, doing) {name, doing},
+		GAME_STEPS(STEP) {"check", "self-testing"}};
+#undef STEP
 	for (auto& [s, v] : p)
 		if (s == step)
 			return v;
@@ -126,6 +135,7 @@ const std::vector<SettingDef>& setting_defs()
 			{{"16:9", "16:9"}, {"auto", "Auto"}, {"16:10", "16:10"}, {"21:9", "21:9"}, {"32:9", "32:9"}}, 1},
 		{"hud_area", "HUD area", "Other shapes than 16:9: the HUD's corners at the screen's edges, or in the middle 16:9",
 			{{"screen", "Screen"}, {"16:9", "16:9"}}, 1},
+		{"film_grain", "Film grain", "The game's moving noise; the vignette stays", {{"on", "On"}, {"off", "Off"}}, 1},
 		{"deband", "Debanding", "Smooths the colour bands of dark skies and fog", {{"on", "On"}, {"off", "Off"}}, 1},
 		{"color_depth", "Colour depth", "Finer colour steps in fog, glows and dark skies; next start", {{"8", "8-bit (Game)"}, {"16", "16-bit"}}, 1},
 		{"ambient_occlusion", "Ambient occlusion", "Soft shadows where surfaces meet. Costs some GPU time.", {{"off", "Off"}, {"on", "On"}}, 1},
@@ -1476,13 +1486,13 @@ void App::refresh_mods()
 	{
 		mods.push_back({m.label, m.note.empty() ? (m.code ? (m.live ? (m.data ? "Code patches and data files, switched in the game too" : "Code patches, switched in the game too")
 			: (m.data ? "Code patches and data files" : "Code patches")) : "Data files, read at start") : m.note,
-			m.code ? (m.data ? "CODE + DATA" : "CODE") : "DATA", m.on});
+			m.builtin ? "BUILT-IN" : m.code ? (m.data ? "CODE + DATA" : "CODE") : "DATA", m.on});
 		on += m.on;
 		code_on += m.on && m.code;
 	}
 	mods_error = error;
 	mods_summary = mods.empty() ? "No mods found." : std::to_string(on) + (on == 1 ? " mod on, " : " mods on, ") + std::to_string(code_on) +
-		" of them in code. A code mod built in once also switches in the game (PC Settings, Mods); others rebuild part of the game.";
+		" of them in code. A code mod built in once also switches in the game (PC Settings, Mods); others rebuild part of the game." GAME_MODS_NOTE;
 	for (const char* v : {"mods", "mods_error", "mods_summary", "mods_rebuild"})
 		model.DirtyVariable(v);
 }

@@ -36,3 +36,27 @@ int tx_bc7(int fmt, int w, int h, int mips, int layout, const uint8_t *src, uint
     }
     return 0;
 }
+
+/* The same for a game's own `textures` hook, for any target and format: the texture's layout, one level's size, one level of one
+ * layer as RGBA8 (tmp: tx_level's lin bytes). */
+static int any_lay(TexLayout *L, int target, int fmt, int w, int h, int d, int mips, int layout) {
+    int b0 = layout & 255, b1 = layout >> 8 & 255;
+    return tex_layout(L, target, fmt, w, h, d, mips, 0, 0, b0 <= 5 ? b0 : -1, b1);
+}
+long long tx_any_info(int target, int fmt, int w, int h, int d, int mips, int layout, int *levels, int *layers) {
+    TexLayout L;
+    if (any_lay(&L, target, fmt, w, h, d, mips, layout)) return -1;
+    *levels = L.levels; *layers = L.layers;
+    return (long long)L.data_size;
+}
+void tx_any_level(int target, int fmt, int w, int h, int d, int mips, int layout, int level, int *lw, int *lh, long long *lin) {
+    TexLayout L;
+    any_lay(&L, target, fmt, w, h, d, mips, layout);
+    *lw = L.lvl_w[level]; *lh = L.lvl_h[level]; *lin = (long long)L.lvl_linear_size[level];
+}
+int tx_any_decode(int target, int fmt, int w, int h, int d, int mips, int layout, const uint8_t *src, int level, int layer, uint8_t *tmp, uint8_t *rgba) {
+    TexLayout L;
+    any_lay(&L, target, fmt, w, h, d, mips, layout);
+    tex_deswizzle_level(&L, level, tex_level_ptr(&L, src, level, layer), tmp);
+    return tex_decode_rgba8(fmt, tmp, L.lvl_w[level], L.lvl_h[level], rgba);
+}

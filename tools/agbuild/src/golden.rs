@@ -1,9 +1,12 @@
-//! Golden files of the regression tests, in testdata/golden: `AGBUILD_BLESS=1 cargo test --release` rewrites them.
+//! Golden files of the regression tests, in testdata/golden ("game/<name>": the game's own, agbuild/testdata/golden): `AGBUILD_BLESS=1 cargo test --release` rewrites them.
 
 use std::path::{Path, PathBuf};
 
 pub fn path(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/golden").join(name)
+    match name.strip_prefix("game/") {
+        Some(n) => Path::new(env!("AG_GAME_DIR")).join("agbuild/testdata/golden").join(n),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/golden").join(name),
+    }
 }
 
 /// panics unless `actual` equals the golden file `name`; on a difference the new output is left in the temporary folder for a diff

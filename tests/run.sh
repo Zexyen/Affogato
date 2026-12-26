@@ -49,6 +49,7 @@ t bc7_encode runtime/tex_decode.c -lm
 t bc3_encode runtime/tex_decode.c -lm
 run='cd "$D" && "$B"' t tex_pack runtime/tex_pack.c
 t plat_selftest "${POSIX[@]}" runtime/plat_posix.c "${LIBS[@]}"
+t plat_ww "${POSIX[@]}" runtime/plat_posix.c "${LIBS[@]}"
 t plat_hash -lcrypto
 if [ "$(uname -m)" = x86_64 ]; then t soft_fmaf -O1 -DSOFT_FMAF_TEST -x c runtime/soft_fmaf.h; else skip soft_fmaf "x86-64 only"; fi
 t mv_match

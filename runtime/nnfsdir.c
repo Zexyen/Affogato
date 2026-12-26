@@ -38,6 +38,12 @@ typedef struct { uint32_t magic; int count, pos; HostEntry *entries; } HostDir;
 
 #define FS_DIR_ROOTS 18                                   /* = nnfs.c's: RomFS mods (ROM_MOD_MAX 16) + working + committed folder */
 int fs_dir_roots(const char *guest, char roots[][MAX_PATH], uint32_t *result);   /* nnfs.c: mount table, save data journal, RomFS mods */
+#include "project.h"
+#ifdef GAME_FS_ARCHIVES
+int fs_rom_hidden(const char *guest_dir, const char *name);       /* the game's game_fs.h: a mod's single files of the archives */
+#else
+#define fs_rom_hidden(dir, name) 0
+#endif
 int fs_dir_hidden(const char *guest_dir, const char *name);
 uint32_t fs_delete_directory(const char *guest);
 static int dir_host_path(const char *guest, char *out) {  /* superseded by fs_dir_roots (kept for the self-test's scratch folder) */
@@ -82,6 +88,7 @@ static void fs_OpenDirectory(Ctx *c) {                  /* (DirectoryHandle *out
             char name[0x301];
             memset(name, 0, sizeof name);
             if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, 0x300, NULL, NULL)) continue;
+            if (fs_rom_hidden((const char *)(uintptr_t)A1, name)) continue;
             if (r == nroots - 1 && nroots >= 2) {            /* committed folder under a working folder: skip what the working state replaced or deleted */
                 char ansi[MAX_PATH];
                 WideCharToMultiByte(CP_ACP, 0, fd.cFileName, -1, ansi, sizeof ansi, NULL, NULL);

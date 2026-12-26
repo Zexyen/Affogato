@@ -79,6 +79,8 @@ const HOST_SOURCES: &[&str] = &[
     "b3_imports.c",
     "watch.c",
     "gamedll.c",
+    "native.c", // Android: main's own code in place
+    "game_tbl.c", // Android: the game's table file
     "pcmenu.c",
 ];
 const POSIX_SOURCES: &[&str] = &["plat_posix.c"];
@@ -98,6 +100,15 @@ const LIBS: &[&str] = &[
     "-lswresample",
     "-lavutil",
 ];
+/// Android: SDL3, FFmpeg (built with the NDK in CI) and bionic; no OpenGL (the GL back end's functions are all null there,
+/// plat.h wglGetProcAddress), no libpthread (in libc)
+const ANDROID_LIBS: &[&str] = &["-lSDL3", "-ldl", "-lm", "-llog", "-landroid", "-lavformat", "-lavcodec", "-lswscale", "-lswresample", "-lavutil"];
+/// clang's compiler-rt builtins for AArch64 Android, shipped with the runtime: the player's bundled clang has none for
+/// that target, and game.so links no C library (`builtins` below)
+const ANDROID_BUILTINS: &str = "libclang_rt.builtins-aarch64-android.a";
+/// the NDK's stand-ins for bionic (symbol tables only), shipped with the runtime: game.so names them as its needs, so that
+/// Android's linker, which resolves every symbol when the app loads game.so, finds its C functions
+const ANDROID_LIBC_STUBS: &[&str] = &["libc.so", "libm.so", "libdl.so"];
 /// macOS: SDL3 and FFmpeg (Homebrew's), and the system's OpenGL framework for the GL names nvn_gl.c refers to
 const MAC_LIBS: &[&str] = &[
     "-lSDL3",
@@ -217,9 +228,15 @@ fn runtime_files(t: Target) -> &'static [&'static str] {
         Target::Linux => &["libaffogato.so", GAME, "libag_glslang.so", "game_shim_eh.o"],
         Target::Windows => &[GAME_EXE, "ag_glslang.dll", "game_shim_eh.o", UCRT_IMPLIB],
         Target::MacOS => &["libaffogato.dylib", GAME, "libag_glslang.dylib", "game_shim_eh.o"],
+        Target::Android => &["libaffogato.so", "libag_glslang.so", "libgame.so", "game_shim_eh.o", ANDROID_BUILTINS, "libc.so", "libm.so", "libdl.so"],
     }
 }
 pub const PREBUILT: &str = "prebuilt";
+/// where a release ships the prebuilt runtime: prebuilt/ for this system, prebuilt-android/ for the Android build the
+/// player's PC links game.so for
+pub fn prebuilt_dir(repo: &Path, t: Target) -> PathBuf {
+    repo.join(if t == Target::host() { PREBUILT.to_string() } else { format!("{}-{}", PREBUILT, t.name()) })
+}
 
 fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
@@ -376,6 +393,9 @@ pub fn build_runtime(
     for d in [rt.join("split"), rt.clone(), game_rt.clone(), rt.join("gen_static"), install_inc.to_path_buf()] {
         flags.extend(["-I".into(), s(&d)]);
     }
+    if t.android() {
+        flags.push(format!("--embed-dir={}", s(&crate::layout::game(repo).join("lifter")))); // native.c: sdklift_roots.txt
+    }
     flags.extend(crate::game_hooks::RUNTIME_FLAGS.iter().map(|f| f.strip_prefix("-I").map_or(f.to_string(), |d| format!("-I{}", s(&game_rt.join(d))))));
     flags.extend(strs(&[
         "-Dfn_table=(*game_fn_table_p)",
@@ -401,7 +421,11 @@ pub fn build_runtime(
         "-Werror=int-conversion",
     ]));
     let t0 = Instant::now();
-    let sources: Vec<&str> = HOST_SOURCES.iter().chain(if t.windows() { &[][..] } else { POSIX_SOURCES }).cloned().collect();
+    let mut sources: Vec<&str> = HOST_SOURCES.iter().chain(if t.windows() { &[][..] } else { POSIX_SOURCES }).cloned().collect();
+    if t.android() {
+        sources.push("ag_main.c"); // SDL_main, called by the app's SDLActivity: the library is the program
+        sources.push("posix/gl_android.c"); // the GL 1.1 functions the GL back end calls: no desktop GL there
+    }
     let jobs: Vec<(PathBuf, PathBuf)> = sources
         .iter()
         .map(|n| (&rt, n))
@@ -468,7 +492,8 @@ pub fn build_runtime(
     a.extend(jobs.iter().map(|j| s(&j.1)));
     a.extend(["-Xlinker".into(), "--no-as-needed".into(), s(&stub.join("game.so"))]);
     a.extend(strs(&["-Xlinker", "-rpath=$ORIGIN", "-Xlinker", "-soname=libaffogato.so"]));
-    a.extend(strs(LIBS));
+    a.push(format!("-L{}", s(out))); // the libraries shipped beside it (CI copies them there first; the NDK's clang ignores LIBRARY_PATH)
+    a.extend(strs(if t.android() { ANDROID_LIBS } else { LIBS }));
     a.extend(["-o".into(), s(&host)]);
     let (code, o, _) = cl.run(&a);
     log(format!("libaffogato.so: link exit {}", code.unwrap_or(-1)));
@@ -477,18 +502,57 @@ pub fn build_runtime(
         return Err("libaffogato.so did not link".into());
     }
 
-    // 4. affogato-game: the same runtime as a program of its own (the launcher starts it when it cannot load the
-    // library); what libaffogato.so needs from game.so is resolved when it runs
-    let exe = out.join(GAME);
-    let mut a = strs(&["-fuse-ld=lld", "-g"]);
-    a.extend([s(&rt.join("ag_main.c")), s(&host)]);
-    a.extend(strs(&["-Xlinker", "-rpath=$ORIGIN", "-Xlinker", "--allow-shlib-undefined", "-o"]));
-    a.push(s(&exe));
-    let (code, o, _) = cl.run(&a);
-    log(format!("{GAME}: link exit {}", code.unwrap_or(-1)));
-    if code != Some(0) {
-        log(tail(&o, 3000).to_string());
-        return Err(format!("{GAME} did not link"));
+    if t.android() {
+        // the app loads the library: no program. The builtins go to the player's PC, for game.so's link
+        let b = cl.builtins().ok_or("the NDK's clang has no compiler-rt builtins for aarch64-linux-android")?;
+        fs::copy(&b, out.join(ANDROID_BUILTINS)).map_err(|e| format!("{}: {}", b, e))?;
+        for l in ANDROID_LIBC_STUBS {
+            let (_, p, _) = cl.run(&[format!("-print-file-name={}", l)]);
+            fs::copy(p.trim(), out.join(l)).map_err(|e| format!("{} ({}): {}", l, p.trim(), e))?;
+        }
+        // [witchtime] the app's own game library (game_tables.c): the overrides, storage for the tables the phone makes
+        // of the dump, and the game's functions the overrides call, which run in place (native.c)
+        let shim_c = fs::read_to_string(game_rt.join("game_shim_eh.c")).map_err(|e| e.to_string())?;
+        let mut c = String::from("#include \"game_tables.c\"\n");
+        let mut seen = std::collections::BTreeSet::new();
+        for (i, _) in shim_c.match_indices("f_71") {
+            let name: String = shim_c[i..].chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_').collect();
+            if seen.insert(name.clone()) {
+                c += &format!("void {}(Ctx *c) {{ call_indirect(c, 0x{}ULL); }}\n", name, &name[2..]);
+            }
+        }
+        let generic = objdir.join("game_generic.c");
+        fs::write(&generic, c).map_err(|e| e.to_string())?;
+        let mut a = strs(&["-c", "-O1", "-w", "-fPIC", "-D__declspec(x)="]);
+        a.extend(t.cpu());
+        a.extend(["-I".into(), s(&rt), "-I".into(), s(&game_rt), s(&generic), "-o".into(), s(&objdir.join("game_generic.o"))]);
+        let (code, o, _) = cl.run(&a);
+        if code != Some(0) {
+            log(tail(&o, 3000).to_string());
+            return Err("game_tables.c did not compile".into());
+        }
+        let mut a = strs(&["-shared", "-nostdlib", "-fuse-ld=lld", "-Xlinker", "-soname=game.so"]);
+        a.extend([s(&out.join("game_shim_eh.o")), s(&objdir.join("game_generic.o")), format!("-L{}", s(out)), "-lc".into(), "-lm".into(), "-ldl".into(), b.clone(), "-o".into(), s(&out.join("libgame.so"))]);
+        let (code, o, _) = cl.run(&a);
+        log(format!("libgame.so: exit {}", code.unwrap_or(-1)));
+        if code != Some(0) {
+            log(tail(&o, 3000).to_string());
+            return Err("libgame.so did not link".into());
+        }
+    } else {
+        // 4. affogato-game: the same runtime as a program of its own (the launcher starts it when it cannot load the
+        // library); what libaffogato.so needs from game.so is resolved when it runs
+        let exe = out.join(GAME);
+        let mut a = strs(&["-fuse-ld=lld", "-g"]);
+        a.extend([s(&rt.join("ag_main.c")), s(&host)]);
+        a.extend(strs(&["-Xlinker", "-rpath=$ORIGIN", "-Xlinker", "--allow-shlib-undefined", "-o"]));
+        a.push(s(&exe));
+        let (code, o, _) = cl.run(&a);
+        log(format!("{GAME}: link exit {}", code.unwrap_or(-1)));
+        if code != Some(0) {
+            log(tail(&o, 3000).to_string());
+            return Err(format!("{GAME} did not link"));
+        }
     }
 
     // 5. the shader compiler shim; LoadLibraryA("ag_glslang.dll") opens it beside the program
@@ -497,6 +561,9 @@ pub fn build_runtime(
     let mut a = strs(&["-shared", "-fPIC", "-O2", "-w", "-D_GNU_SOURCE", "-D__declspec(x)=", "-I"]);
     a.extend([s(&rt.join("posix")), "-I".into(), s(&rt), s(&rt.join("vk_glslang_shim.c"))]);
     a.extend(glslang.split_whitespace().map(String::from));
+    if t.android() {
+        a.push(s(&host)); // its InitOnceExecuteOnce: Android's linker does not show a library opened later what the app loaded
+    }
     a.extend(["-o".into(), s(&so)]);
     let (code, o, _) = cl.run(&a);
     log(format!("libag_glslang.so: exit {}", code.unwrap_or(-1)));
@@ -662,20 +729,15 @@ fn build_runtime_windows(repo: &Path, cl: &Clang, jobs: &[(PathBuf, PathBuf)], o
 
 /// game.so: the lifted objects, game_shim_eh.o and the player's tables, linked without the C library (what they call
 /// in it, and in the runtime, is found when the game starts). game.dll: the same, exporting its tables (game.def) and
-/// importing the C functions from the UCRT (`implibs`)
-fn link_game(
-    repo: &Path,
-    clang: &str,
-    t: Target,
-    env: &(dyn Fn(&mut Command) + Sync),
-    shim: &Path,
-    implibs: &[PathBuf],
-    log: &mut dyn FnMut(String),
-) -> Result<(), String> {
+/// importing the C functions from the UCRT. Android: the compiler-rt builtins and bionic's stand-ins the runtime build
+/// shipped (the bundled clang has neither for AArch64). `dir` holds game_shim_eh.o and those (prebuilt, or build/)
+fn link_game(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command) + Sync), dir: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
     let cl = Clang { path: clang, t, env };
+    let shim = dir.join("game_shim_eh.o");
+    let archives: Vec<PathBuf> = runtime_files(t).iter().filter(|f| f.ends_with(".a")).map(|f| dir.join(f)).collect();
     let rt = crate::layout::shared(repo).join("runtime");
-    let build = crate::layout::build(repo);
-    let (obj, objt) = (build.join("obj"), build.join("obj_tables"));
+    let build = t.out_dir(repo);
+    let (obj, objt) = (t.obj_dir(repo), crate::layout::build(repo).join("obj_tables"));
     fs::create_dir_all(&objt).map_err(|e| e.to_string())?;
 
     let mut flags = table_flags(t);
@@ -725,19 +787,25 @@ fn link_game(
     } else {
         strs(&["-shared", "-nostdlib", "-fuse-ld=lld"])
     };
-    if t == Target::Linux {
+    if t == Target::Linux || t.android() {
         a.extend(strs(&["-Xlinker", "-soname=game.so"]));
+    }
+    if t == Target::Linux {
         // a guest bl binds to the lifted function directly instead of through the PLT (nothing interposes f_ / u_)
         a.extend(strs(&["-Xlinker", "-Bsymbolic-functions"]));
     }
-    a.push(s(shim));
+    a.push(s(&shim));
     a.extend(jobs.iter().map(|j| s(&j.1)));
     a.push(format!("@{}", s(&rsp)));
     if t.windows() {
         let def = build.join("game.def");
         fs::write(&def, game_def()).map_err(|e| e.to_string())?;
         a.push(s(&def));
-        a.extend(implibs.iter().map(|p| s(p)));
+    }
+    a.extend(archives.iter().map(|p| s(p)));
+    if t.android() {
+        a.push(format!("-L{}", s(dir)));
+        a.extend(ANDROID_LIBC_STUBS.iter().map(|l| format!("-l{}", &l[3..l.len() - 3])));
     }
     let builtins = if t.macos() { None } else { cl.builtins() }; // macOS: clang links its own, with libSystem
     a.extend(builtins.iter().cloned());
@@ -760,21 +828,22 @@ fn link_game(
 
 /// prebuilt/manifest.json of a release, when its runtime was built from these sources: (folder, its files)
 fn prebuilt(repo: &Path, t: Target, log: &mut dyn FnMut(String)) -> Option<(PathBuf, Vec<String>)> {
-    let dir = repo.join(PREBUILT);
+    let dir = prebuilt_dir(repo, t);
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
     let m: Value = serde_json::from_slice(&fs::read(dir.join("manifest.json")).ok()?).ok()?;
     let files: Vec<String> = m.get("files")?.as_array()?.iter().filter_map(|v| v.as_str().map(String::from)).collect();
     // only the files the release had: one an older release left behind (an update unpacks over it) builds nothing (#114)
     let listed: Option<Vec<String>> = m.get("source_files").and_then(|v| serde_json::from_value(v.clone()).ok());
     let hash = listed.map_or_else(|| sources_hash(repo), |l| files_hash(repo, &l));
     if m.get("sources").and_then(|v| v.as_str()) != Some(hash.as_str()) {
-        log(format!("{}/ was built from other runtime sources: the runtime is built here", PREBUILT));
+        log(format!("{}/ was built from other runtime sources: the runtime is built here", name));
         return None;
     }
     let missing = (runtime_files(t).iter().map(|f| f.to_string()).filter(|f| !files.contains(f)))
         .chain(files.iter().filter(|f| !dir.join(f).is_file()).cloned())
         .next();
     if let Some(f) = missing {
-        log(format!("{}/ is incomplete (no {}): the runtime is built here", PREBUILT, f));
+        log(format!("{}/ is incomplete (no {}): the runtime is built here", name, f));
         return None;
     }
     Some((dir, files))
@@ -845,36 +914,38 @@ fn install(from: &Path, to: &Path) -> std::io::Result<bool> {
 
 /// an input of the player's link (game_shim_eh.o, the UCRT's import library), not a file of the runtime
 fn link_input(f: &str) -> bool {
-    f.ends_with(".o") || f.ends_with(".a")
+    f.ends_with(".o") || f.ends_with(".a") || ANDROID_LIBC_STUBS.contains(&f)
 }
 
 pub fn run_step(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command) + Sync), log: &mut dyn FnMut(String)) -> Result<(), String> {
-    let build = crate::layout::build(repo);
+    let build = t.out_dir(repo);
+    fs::create_dir_all(&build).map_err(|e| e.to_string())?;
     for e in fs::read_dir(build.join("old")).into_iter().flatten().flatten() {
         let _ = fs::remove_file(e.path()); // what make_way moved, once nothing holds it
     }
-    let (shim, implibs) = match prebuilt(repo, t, log) {
+    let dir = match prebuilt(repo, t, log) {
         Some((dir, files)) => {
             for f in files.iter().filter(|f| !link_input(f)) {
                 if install(&dir.join(f), &build.join(f)).map_err(|e| format!("{}: {}", f, e))? {
                     log(format!("{}: the old one is in use (a {}.exe still running?), moved to old/", f, GAME));
                 }
             }
-            log(format!("runtime: prebuilt, {} files from {}/", files.len(), PREBUILT));
-            (dir.join("game_shim_eh.o"), vec![dir.join(UCRT_IMPLIB)])
+            log(format!("runtime: prebuilt, {} files from {}/", files.len(), dir.file_name().unwrap().to_string_lossy()));
+            dir
         }
         None => {
             let gen = crate::layout::gen(repo);
             build_runtime(repo, clang, t, env, &build, &build.join("obj_host"), &gen, log)?;
-            (build.join("game_shim_eh.o"), vec![build.join(UCRT_IMPLIB)])
+            build
         }
     };
-    link_game(repo, clang, t, env, &shim, &implibs, log)?;
+    link_game(repo, clang, t, env, &dir, log)?;
+    let build = t.out_dir(repo);
     let mb = |f: &str| fs::metadata(build.join(f)).map(|m| m.len()).unwrap_or(0) as f64 / (1 << 20) as f64;
     let host = match t {
         Target::Windows => GAME_EXE,
         Target::MacOS => "libaffogato.dylib",
-        Target::Linux => "libaffogato.so",
+        Target::Linux | Target::Android => "libaffogato.so",
     };
     log(format!(
         "{}: {:.1} MB, {} {:.0} MB (TOOLCHAIN={})",

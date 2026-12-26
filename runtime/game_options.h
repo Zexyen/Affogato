@@ -23,6 +23,15 @@
 #ifndef GAME_FPS
 #define GAME_FPS 60
 #endif
+/* The rate in Hz of present interval iv (2 or more) at frame_rate `rate`, when that is not 60 (display.c). */
+#ifndef GAME_INTERVAL_HZ
+#define GAME_INTERVAL_HZ(iv, rate) (60 / (iv))
+#endif
+/* The frame rate the game is told of the movie file `name` with fps frames a second (nnmovie_mf.c), for a game that counts its
+ * subtitles in frames. */
+#ifndef GAME_MOVIE_FPS
+#define GAME_MOVIE_FPS(name, fps) (fps)
+#endif
 #define GAME_STR_(x) #x
 #define GAME_STR(x) GAME_STR_(x)
 /* 0 = no Cutscene frame rate row, for a game that has one rate everywhere. */
@@ -47,13 +56,41 @@ enum { GAME_SWITCHES(GAME_SWITCH_ID_) GAME_SWITCH_COUNT };
 #define GAME_PAD_SWITCH_ID_(id, key, name, note, help) GAME_PAD_SWITCH_##id,
 enum { GAME_PAD_SWITCHES(GAME_PAD_SWITCH_ID_) GAME_PAD_SWITCH_COUNT };
 
+/* GAME_INI "; text\r\n" "key = value\r\n" "\r\n": more keys for graphics.ini, without a row; the game reads them with gfx_ini_get. */
+
 /* Calls into the game's own runtime sources, each there only when project.h names it:
  * GAME_PAD_POLL f        void f(void): every poll of player 1's pad, on the game's thread (nnhid.c).
  * GAME_TEX_PACK_DIR f    const char *f(void): a texture pack's folder that is tried before cache/bc7, relative to build/run; NULL
  *                        for none (nvn_gl.c).
  * GAME_FS_HOOKS 1        nnfs.c calls game_fs_prompt_mod(romfs) for the button prompt mod in use, and for every file
  *                        game_fs_opened(h, rel, path, save, write), game_fs_read(h, off, buf, n) with what was read, and
- *                        game_fs_closed(h). */
+ *                        game_fs_closed(h).
+ * GAME_FS_ARCHIVES 1     the game's folder has a game_fs.h, compiled as part of nnfs.c, whose game_fs_* functions (nnfs.c declares
+ *                        them) read the game's archives with a data mod's single files laid over them. */
+
+/* A pad page for a game whose remapping is its own (pcmenu.c): GAME_PAD_LAYOUTS "Name", "Name", ... one button layout each,
+ * GAME_PAD_PRESETS "Name", ... what the Preset row offers. The page then shows the layout game_pad_button(who, slot) answers and
+ * changes it with game_pad_bind(who, slot, button), game_pad_preset(who) and game_pad_preset_set(who, preset).
+ * A settings screen of the game's own can use the panel's rows: pcmenu_key_get / _set / _hidden, pcmenu_note_for, and open the panel
+ * with pcmenu_open or pcmenu_open_pad(who) (pcmenu.c). */
+
+/* GAME_LIVE_ASPECT 1: the game library takes a new RECOMPS_ASPECT while the game runs, for a window that changes shape: a
+ * foldable phone (display.c, nvn_vk_draw.c). Without it the shape stays the start's. */
+
+/* Steps of the game's own in `agbuild setup` (STEPS in the game's agbuild/mod.rs), between link and check, for the launcher's
+ * progress: X("name", weight beside the shared steps' 100 in all, "what it does, as a player reads it"). */
+#ifndef GAME_STEPS
+#define GAME_STEPS(X)
+#endif
+
+/* Mods that are part of the game's hooks: X("key", "Name", "the row's note"). The launcher's Mods screen lists them first; the game
+ * reads config/mods.ini's [mods] key itself (mods_ini_get, nnfs.c). GAME_MODS_NOTE: a sentence after that screen's summary. */
+#ifndef GAME_BUILTIN_MODS
+#define GAME_BUILTIN_MODS(X)
+#endif
+#ifndef GAME_MODS_NOTE
+#define GAME_MODS_NOTE ""
+#endif
 
 /* The disk space in GB of the textures `agbuild textures` converts (the game's agbuild/mod.rs finds them): the launcher then
  * makes them after a build and has their row under Graphics. 0: it does not. */
@@ -97,6 +134,12 @@ enum { GAME_PAD_SWITCHES(GAME_PAD_SWITCH_ID_) GAME_PAD_SWITCH_COUNT };
 #endif
 #ifndef GAME_HAS_EFFECTS
 #define GAME_HAS_EFFECTS 0
+#endif
+
+/* 1 = game_stage_fx (nvn_vk_game_fx.h) names the tone map as FX_GRAIN and its film grain is there to be left out (nvn_vk_m4.c):
+ * the Film grain row is there. */
+#ifndef GAME_HAS_FILM_GRAIN
+#define GAME_HAS_FILM_GRAIN 0
 #endif
 
 /* What AG_VK_FLASHLOG is when it is not set (nvn_vk_flash.c): 0 = no search for white flashes, which reads a 16x9 copy of
@@ -200,6 +243,7 @@ static inline int game_row(const char *key) {
     if (!strcmp(key, "hud_area")) return GAME_HAS_ASPECT && GAME_HAS_HUD_AREA;
     if (!strcmp(key, "model_lod")) return GAME_HAS_MODEL_LOD;
     if (!strcmp(key, "effects")) return GAME_HAS_EFFECTS;
+    if (!strcmp(key, "film_grain")) return GAME_HAS_FILM_GRAIN;
     if (!strcmp(key, "shadow_scale")) return GAME_HAS_SHADOW_SCALE;
     if (!strcmp(key, "ambient_occlusion")) return GAME_HAS_AO;
     if (!strcmp(key, "ambient_occlusion_strength")) return GAME_HAS_AO;

@@ -1,5 +1,6 @@
 #include "build_runner.h"
 #include "config.h"
+#include "game_options.h"
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
@@ -17,7 +18,11 @@ double now_seconds() { return double(SDL_GetTicksNS()) * 1e-9; }
 
 const std::vector<std::string>& BuildRunner::steps()
 {
-	static const std::vector<std::string> s = {"deps", "verify", "convert", "mods", "tables", "lift", "compile", "link", "check"};
+	static const std::vector<std::string> s = {"deps", "verify", "convert", "mods", "tables", "lift", "compile", "link",
+#define STEP(name, ...) name,
+		GAME_STEPS(STEP)
+#undef STEP
+		"check"};
 	return s;
 }
 

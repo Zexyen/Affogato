@@ -34,6 +34,7 @@ struct ModEntry {
 	bool on = true;
 	bool code = true;                   // patches code (a change rebuilds); false: data files only, read at start
 	bool data = false;                  // also holds data files (romfs)
+	bool builtin = false;               // one of project.h's GAME_BUILTIN_MODS: the game reads config/mods.ini itself, at its start
 	bool live = false;                  // its code is all switches the last build compiled in: on or off at the next start
 };
 // agbuild mods-tree: the mods the build would use. error: what went wrong, or empty.

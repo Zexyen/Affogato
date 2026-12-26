@@ -83,6 +83,7 @@ static void hs_free(Sample *s) { if (s) { free(s->data); free(s); } }
 #include <string.h>
 #include "runtime.h"
 #include "hostrt.h"
+#include "game_options.h"
 
 void input_mark(const char *what);                       /* nnhid.c: anchor for scripted input */
 
@@ -670,7 +671,8 @@ static void ext_GetTrackConfiguration(Ctx *c) {       /* (int track, MediaData *
     md_set_i32(m, "max-input-size", 0x10000);
     if (tr->kind == 0) {
         md_set_i32(m, "width", tr->w); md_set_i32(m, "height", tr->h);
-        md_set_i32(m, "frame-rate", (int)(tr->fps + 0.5));
+        const char *name = strrchr(e->path, '/');
+        md_set_i32(m, "frame-rate", GAME_MOVIE_FPS(name ? name + 1 : e->path, (int)(tr->fps + 0.5)));
     } else if (tr->kind == 1) {
         md_set_i32(m, "sample-rate", tr->rate); md_set_i32(m, "channel-count", tr->ch);
     }

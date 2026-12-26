@@ -33,7 +33,7 @@ typedef struct {
     int fail; char why[200], failop[40];
     uint32_t cbufs, in_attr, out_attr, patch_attr, tex_units, clip_out, ssbos;
     uint8_t regs[256], preds[8], in_comp[32], in_mode[32];
-    int uses_gmem, uses_gstore, uses_cc, uses_layer_out, uses_vp_out, uses_psize, uses_lmem, insns, blocks, any_jump, uses_alpha, alpha_elided;
+    int uses_gmem, uses_gstore, uses_cc, uses_layer_out, uses_vp_out, uses_psize, uses_lmem, insns, blocks, any_jump, uses_alpha, alpha_elided, ifc;
     uint8_t *reach, *leader;
     const uint8_t *base;                      /* instruction word 0 (a scheduling word) */
     uint32_t gubos;                           /* compute: uniform buffers reached through global memory */
@@ -2108,7 +2108,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
             }
         }
     }
-    e->seq = e->any_jump && !e->has_back && (in->stage == MX_VERTEX || cs_seq || (in->stage == MX_FRAGMENT && in->target == 1 && (chain >= 16 || (mx_quadtest() & 4))));      /* [Hotel Luigi #131] bit 4: every such stage in order */
+    e->seq = e->any_jump && !e->has_back && (in->stage == MX_VERTEX || cs_seq || (in->stage == MX_FRAGMENT && in->target == 1 && (chain >= 16 || in->seq_all || (mx_quadtest() & 4))));      /* [Hotel Luigi #131] bit 4: every such stage in order */
     /* [issue 257] Fragment stages WITH jumps back run in order too (each looped stretch is a for (;;)), including stages
      * with quad SHFLs as long as NO SHFL or VOTE lies inside any loop stretch: the quad snapshots run between top-level
      * blocks (where all four lanes of every quad reconverge, as in issue 107), while the loops themselves run per-lane
@@ -2132,11 +2132,17 @@ int mx_translate(const MxIn *in, MxOut *out) {
             }
         }
     }
+    /* [witchtime] MxIn.no_switch: the plain dispatcher as an if-chain; the quad and issue 163 barrier dispatchers keep their switch */
+    e->ifc = in->no_switch && e->any_jump && !e->seq && !(in->stage == MX_FRAGMENT && shfl) && !(e->nbar && !e->has_back);
     for (unsigned pc = 1; pc < e->words && !e->fail; pc++) {
         if (!e->reach[pc]) continue;
         if (e->leader[pc] && e->any_jump) {
             if (e->qlead[pc] && pc != 1 && !e->seq) emit(e, "{ pc = %uu; continue; }\n", pc);      /* [issue 66] through the header: the snapshot first */
-            if (!e->seq) emit(e, "case %uu:\n", pc);
+            if (e->ifc) {                           /* [witchtime] MxIn.no_switch: falls into the next block as the switch did */
+                if (e->blocks) emit(e, "pc = %uu; }\nif (pc == %uu) {\n", pc, pc);
+                else emit(e, "if (pc == %uu) {\n", pc);
+            }
+            else if (!e->seq) emit(e, "case %uu:\n", pc);
             else {
                 if (e->blocks) emit(e, " pc = %uu; } while (false);\n", pc);
                 if (e->bar_lead[pc]) emit(e, " memoryBarrierShared(); memoryBarrierBuffer(); barrier();\n");
@@ -2338,16 +2344,21 @@ int mx_translate(const MxIn *in, MxOut *out) {
         } else if (in->track_writes && gstore) {
             emit(&h, "void mx_wm_flush() {}\n");
         }
+        const char *const pick = in->no_switch ? " uint mx_b = ad >> 27;\n" : " switch (ad >> 27) {\n", *const hit = in->no_switch ? " if (mx_b == %uu)" : " case %uu:";   /* no_switch: not here either */
+        const char *const none = in->no_switch ? " return 0u; }\n" : " } return 0u; }\n";
         if (e->uses_gmem) {
-            emit(&h, "uint mx_ldg(uint ad) { uint o = (ad & 0x07ffffffu) >> 2; switch (ad >> 27) {\n");
-            for (unsigned k = 0; k < 16; k++) if (e->ssbos >> k & 1) emit(&h, " case %uu: return s%u[o];\n", k + 1, k);
-            for (unsigned k = 0; k < 15; k++) if (e->gubos >> k & 1) emit(&h, in->cb_ubo ? " case %uu: return c%u[o >> 2][o & 3u];\n" : " case %uu: return c%u[o];\n", 17 + k, 3 + k);
-            emit(&h, " } return 0u; }\n");
+            emit(&h, "uint mx_ldg(uint ad) { uint o = (ad & 0x07ffffffu) >> 2;%s", pick);
+            for (unsigned k = 0; k < 16; k++) if (e->ssbos >> k & 1) { emit(&h, hit, k + 1); emit(&h, " return s%u[o];\n", k); }
+            for (unsigned k = 0; k < 15; k++) if (e->gubos >> k & 1) { emit(&h, hit, 17 + k); emit(&h, in->cb_ubo ? " return c%u[o >> 2][o & 3u];\n" : " return c%u[o];\n", 3 + k); }
+            emit(&h, "%s", none);
         }
         if (e->uses_gstore) {
-            emit(&h, "void mx_stg(uint ad, uint v) { uint o = (ad & 0x07ffffffu) >> 2; switch (ad >> 27) {\n");
-            for (unsigned k = 0; k < 16; k++) if (e->ssbos >> k & 1) emit(&h, " case %uu: s%u[o] = v;%s break;\n", k + 1, k, in->track_writes ? S(e, " mx_wml |= %uu;", 1u << k) : "");
-            emit(&h, " } }\n");
+            emit(&h, "void mx_stg(uint ad, uint v) { uint o = (ad & 0x07ffffffu) >> 2;%s", pick);
+            for (unsigned k = 0; k < 16; k++) if (e->ssbos >> k & 1) {
+                emit(&h, hit, k + 1);
+                emit(&h, in->no_switch ? " { s%u[o] = v;%s }\n" : " s%u[o] = v;%s break;\n", k, in->track_writes ? S(e, " mx_wml |= %uu;", 1u << k) : "");
+            }
+            emit(&h, in->no_switch ? " }\n" : " } }\n");
         }
         for (unsigned bit = 0; bit < 33; bit++) {               /* [witchtime] global atomics: one function per op and class, the atomic on the block itself */
             if (!(e->gatom >> bit & 1)) continue;
@@ -2355,14 +2366,15 @@ int mx_translate(const MxIn *in, MxOut *out) {
             static const char *const direct[9] = {"atomicAdd", "atomicMin", "atomicMax", NULL, NULL, "atomicAnd", "atomicOr", "atomicXor", "atomicExchange"};
             const char *dfn = cls == 2 || (cls == 1 && (aop == 1 || aop == 2)) ? NULL : direct[aop];
             const char *expr = cls == 2 ? "U(F(ov) + F(v))" : aop == 1 ? "uint(min(int(ov), int(v)))" : aop == 2 ? "uint(max(int(ov), int(v)))" : aop == 3 ? "ov >= v ? 0u : ov + 1u" : "(ov == 0u || ov > v) ? v : ov - 1u";
-            emit(&h, "uint mx_atom%u_%u(uint ad, uint v) { uint o = (ad & 0x07ffffffu) >> 2; switch (ad >> 27) {\n", cls, aop);
+            emit(&h, "uint mx_atom%u_%u(uint ad, uint v) { uint o = (ad & 0x07ffffffu) >> 2;%s", cls, aop, pick);
             for (unsigned k = 0; k < 16; k++) {
                 if (!(e->ssbos >> k & 1)) continue;
                 const char *wm = in->track_writes ? S(e, " mx_wml |= %uu;", 1u << k) : "";
-                if (dfn) emit(&h, " case %uu: {%s return %s(s%u[o], v); }\n", k + 1, wm, dfn, k);
-                else emit(&h, " case %uu: {%s uint ov = s%u[o]; for (;;) { uint nv = %s, r = atomicCompSwap(s%u[o], ov, nv); if (r == ov) return ov; ov = r; } }\n", k + 1, wm, k, expr, k);
+                emit(&h, hit, k + 1);
+                if (dfn) emit(&h, " {%s return %s(s%u[o], v); }\n", wm, dfn, k);
+                else emit(&h, " {%s uint ov = s%u[o]; for (;;) { uint nv = %s, r = atomicCompSwap(s%u[o], ov, nv); if (r == ov) return ov; ov = r; } }\n", wm, k, expr, k);
             }
-            emit(&h, " } return 0u; }\n");
+            emit(&h, "%s", none);
         }
         /* Motion vectors (MxIn.prev_cbufs): the code becomes mx_body(), and a copy that reads last frame's blocks runs first. A stage
          * that stores would store twice, so it gets no copy. */
@@ -2416,8 +2428,8 @@ int mx_translate(const MxIn *in, MxOut *out) {
         else if (!e->seq && e->nbar && !e->has_back)         /* [issue 163] see MXOP_BAR */
             emit(&h, " uint pc = 1u; bool mx_bar = false;\n for (uint mx_b = 0u; mx_b <= %uu; mx_b++) {\n  if (mx_b != 0u) { memoryBarrierShared(); memoryBarrierBuffer(); barrier(); }\n  mx_bar = false;\n  while (pc != 0u && !mx_bar) { switch (pc) {\n", (unsigned)e->nbar);
         else if (e->nbar && e->has_back)                     /* [issues 240, 244] see MXOP_BAR; the end in the sprintf below */
-            emit(&h, " uint pc = 1u; bool mx_bar = false;\n mx_barw[0] = 0u; mx_barw[1] = 0u; barrier();\n for (uint mx_b = 0u; ; mx_b++) {\n  mx_bar = false;\n  while (pc != 0u && !mx_bar) { switch (pc) {\n");
-        else if (e->any_jump) emit(&h, e->seq ? " uint pc = 1u;\n" : " uint pc = 1u;\n while (pc != 0u) { switch (pc) {\n");
+            emit(&h, " uint pc = 1u; bool mx_bar = false;\n mx_barw[0] = 0u; mx_barw[1] = 0u; barrier();\n for (uint mx_b = 0u; ; mx_b++) {\n  mx_bar = false;\n  while (pc != 0u && !mx_bar) {%s\n", e->ifc ? "" : " switch (pc) {");
+        else if (e->any_jump) emit(&h, e->seq ? " uint pc = 1u;\n" : e->ifc ? " uint pc = 1u;\n while (pc != 0u) {\n" : " uint pc = 1u;\n while (pc != 0u) { switch (pc) {\n");
         size_t need = h.len + e->len + strlen(e->exitcode) + 512 + 64 * (size_t)(open_loops + 1);
         res = malloc(need);
         memcpy(res, h.s, h.len);
@@ -2430,9 +2442,10 @@ int mx_translate(const MxIn *in, MxOut *out) {
         }
         else if (e->any_jump && e->nbar && e->has_back)      /* [issues 240, 244] the word of this pass's parity says whether anyone stopped at a BAR: set
                                                                * before the barrier, read by all between two, cleared after the second (a pass before its next use) */
-            n += (size_t)sprintf(res + n, " default: pc = 0u; continue;\n } }\n  if (mx_bar) mx_barw[mx_b & 1u] = 1u;\n  memoryBarrierShared(); memoryBarrierBuffer(); barrier();\n"
-                                 "  bool mx_again = mx_barw[mx_b & 1u] != 0u;\n  barrier();\n  mx_barw[mx_b & 1u] = 0u;\n  if (!mx_again) break;\n }\n %s\n}\n", e->exitcode);
-        else if (e->any_jump) n += (size_t)sprintf(res + n, "%s\n%s %s%s\n%s}\n", e->seq ? " pc = 0u; } while (false);" : e->nbar && !e->has_back ? " default: pc = 0u; continue;\n } } }" : " default: pc = 0u; continue;\n } }", e->uses_kill ? " if (mx_kill) discard; else {" : "",
+            n += (size_t)sprintf(res + n, "%s\n  if (mx_bar) mx_barw[mx_b & 1u] = 1u;\n  memoryBarrierShared(); memoryBarrierBuffer(); barrier();\n"
+                                 "  bool mx_again = mx_barw[mx_b & 1u] != 0u;\n  barrier();\n  mx_barw[mx_b & 1u] = 0u;\n  if (!mx_again) break;\n }\n %s\n}\n",
+                                 e->ifc ? (e->blocks ? " }\n pc = 0u;\n }" : " pc = 0u;\n }") : " default: pc = 0u; continue;\n } }", e->exitcode);
+        else if (e->any_jump) n += (size_t)sprintf(res + n, "%s\n%s %s%s\n%s}\n", e->seq ? " pc = 0u; } while (false);" : e->ifc ? (e->blocks ? " }\n pc = 0u;\n }" : " pc = 0u;\n }") : e->nbar && !e->has_back ? " default: pc = 0u; continue;\n } } }" : " default: pc = 0u; continue;\n } }", e->uses_kill ? " if (mx_kill) discard; else {" : "",
                                               e->exitcode, e->uses_kill ? " }" : "", e->uses_spun && !(in->int_out & 1) ? " if (mx_spun) frag0 = vec4(1.0, 0.0, 1.0, 1.0);\n" : "");
         else n += (size_t)sprintf(res + n, "%s %s%s\n}\n", e->uses_kill ? " if (mx_kill) discard; else {" : "", e->exitcode, e->uses_kill ? " }" : "");
         res[n] = 0;

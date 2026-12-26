@@ -1479,13 +1479,20 @@ static void fsr_draw(VStage *fs) {
                     if (persp && (F.cam_frame != F.frame || jt || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jt; }
                 }
             }
-            if (ao && F.ao_frame != F.frame && F.cam_frame == F.frame && c == F.scene && !game_ao_opaque((R.ds & 1) != 0, (unsigned)(R.ds >> 4) & 15, (R.ds >> 1 & 1) != 0, (R.blend_on & 1) && !(R.blend[0][0] == 2 && R.blend[0][1] == 1))) ao_run(c, d, ao);      /* the opaque scene is finished */
+            if (ao && !GAME_AO_RESOLVE && F.ao_frame != F.frame && F.cam_frame == F.frame && c == F.scene && !game_ao_opaque((R.ds & 1) != 0, (unsigned)(R.ds >> 4) & 15, (R.ds >> 1 & 1) != 0, (R.blend_on & 1) && !(R.blend[0][0] == 2 && R.blend[0][1] == 1))) ao_run(c, d, ao);      /* the opaque scene is finished */
             goto out;
         }
     }
     /* no draw of the scene came that was not opaque: AO before the first draw that reads the finished scene (and before the upscaler);
      * a target of the scene's size is a copy in the middle of the scene */
-    if (ao && F.ao_frame != F.frame && fs && c && !c->dead && c != F.scene && F.scene && F.depth && F.depth_frame == F.frame && F.cam_frame == F.frame && !F.depth->dead && !F.scene->dead &&
+    if (ao && GAME_AO_RESOLVE) {
+        if (F.ao_frame != F.frame && F.cam_frame == F.frame && F.depth && F.depth_frame == F.frame && !F.depth->dead && fs && R.prog[1] && stage_fx(&R.prog[1]->st[1]) == FX_RESOLVE)
+            for (int i = 0; i < fs->nsmp; i++) {
+                Tex *t = NULL; View view; SamplerParams sp;
+                if (fs->smp[i].unit >= 32 || !(nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) || !t || t->dead || !t->vk || t == c) continue;
+                if (t->b.width == F.depth->b.width && t->b.height == F.depth->b.height && fsr_scene_fmt(t->vk) && ((VTex *)t->vk)->samples == 1) { ao_run(t, F.depth, ao); break; }
+            }
+    } else if (ao && F.ao_frame != F.frame && fs && c && !c->dead && c != F.scene && F.scene && F.depth && F.depth_frame == F.frame && F.cam_frame == F.frame && !F.depth->dead && !F.scene->dead &&
         (wintex_is(c) || c->b.width != F.scene->b.width || c->b.height != F.scene->b.height) && fsr_reads_vt(fs, F.scene, F.scene->vk)) ao_run(F.scene, F.depth, ao);
     if (!up) goto out;
     if (GAME_SCENE_READER) {

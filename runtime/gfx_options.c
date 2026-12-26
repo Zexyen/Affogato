@@ -21,12 +21,17 @@
 static int g_gfx_latency = L1_LATENCY_DEFAULT;      /* track L1: latency = normal 0 | low 1 | lowest 2 (display.c); read with gfx_latency() */
 int gfx_latency(void) { gfx_options(); return g_gfx_latency; }
 
+static int ini_find(const char *b, size_t len, const char *key, size_t *vs, size_t *ve);
 static const char *const k_default_ini =
 "; graphics.ini: display and rendering options of the native build (read once at start by gfx_options.c).\r\n"
 "; Delete the file to get it written again with these defaults. A line starting with ';' is a comment.\r\n"
 "; A new version updates these comments and adds its new keys when the game starts. Your values stay; the file as it was\r\n"
 "; goes to graphics.ini.bak, which is where your own comments are then.\r\n"
+#ifdef __ANDROID__
+"; Every value below is the default; the defaults draw exactly what the game draws on the console.\r\n"
+#else
 "; Every value below is the default; the defaults draw what the game draws on the console, but for deband (on).\r\n"
+#endif
 "\r\n"
 "; renderer = vulkan | opengl\r\n"
 ";   vulkan: the default since 2026-10-09. opengl: the first renderer (NVIDIA only), kept as a fallback.\r\n"
@@ -36,7 +41,12 @@ static const char *const k_default_ini =
 ";   windowed:   a normal window with the client size below.\r\n"
 ";   borderless: no frame, covers the monitor the window is on (the desktop keeps its resolution).\r\n"
 ";   fullscreen: as borderless, and always on top. (Exclusive fullscreen with a mode change is not implemented.)\r\n"
+#ifdef __ANDROID__
+";   Android: fullscreen, without the system bars: 16:9 needs no clear of the bars around the picture.\r\n"
+"window = fullscreen\r\n"
+#else
 "window = windowed\r\n"
+#endif
 "width = 1280\r\n"
 "height = 720\r\n"
 "\r\n"
@@ -72,10 +82,22 @@ static const char *const k_default_ini =
 ";   'nvn_vk: device 0: ...'. Examples: gpu = 1      gpu = Intel      gpu = RTX\r\n"
 "gpu = auto\r\n"
 "\r\n"
+#ifdef __ANDROID__
+"; gpu_driver = turnip | system\r\n"
+";   turnip: on an Adreno GPU, the Mesa Turnip driver the app carries. system: the phone's own driver (Adreno 740:\r\n"
+";   its fragment stages get wrong inputs from some vertex stages, and most of the world goes missing in a fight).\r\n"
+"gpu_driver = turnip\r\n"
+"\r\n"
+#endif
 "; console_mode = docked | handheld      (applies at the next start)\r\n"
 ";   What nn::oe::GetOperationMode answers. Many games render smaller and lighter when told they run handheld;\r\n"
 ";   resolution_scale multiplies either.\r\n"
+#ifdef __ANDROID__
+";   Android: handheld, as on the console in the hand (measured on an Adreno 740: about a third less GPU time).\r\n"
+"console_mode = handheld\r\n"
+#else
 "console_mode = docked\r\n"
+#endif
 "\r\n"
 "; resolution_scale = 1.0\r\n"
 /* PR #8 (stephenjayakar): the range goes above 1.0 (supersampling); capped at 2.0 there (review 2026-10-16), strong GPUs only */
@@ -85,7 +107,12 @@ static const char *const k_default_ini =
 ";   size (width / height above). Measured on an RX 9070 XT (2026-10-25): 59.6-59.9 fps in a fight at every one of\r\n"
 ";   them; 2.4 takes about 1 GB of video memory more. The first run at a scale other than 1.0 holds the loading screens\r\n"
 ";   for about two minutes once, while the shaders are translated for it.\r\n"
+#ifdef __ANDROID__
+";   Android: 0.8 = 1280x720, the size on the console in the hand (measured on an Adreno 740: 40 % less GPU time than 1.0).\r\n"
+"resolution_scale = 0.8\r\n"
+#else
 "resolution_scale = 1.0\r\n"
+#endif
 "\r\n"
 "; shadow_scale = 1 | 2 | 4      (Vulkan; 1 .. 4; a game whose shadow maps the port knows)\r\n"
 ";   Shadow map resolution multiplier (1 = the game's own size). Higher values make shadows sharper at extra GPU and\r\n"
@@ -211,7 +238,12 @@ static const char *const k_default_ini =
 "; deband = on | off      (Vulkan)\r\n"
 ";   on: smooths the blocky colour bands of dark skies, fog and glows at the present (edges and texture are kept).\r\n"
 ";   off: the picture exactly as the game draws it. Applies while the game runs.\r\n"
+#ifdef __ANDROID__
+";   Android: off, the extra full-screen pass costs frame rate a phone does not have.\r\n"
+"deband = off\r\n"
+#else
 "deband = on\r\n"
+#endif
 "\r\n"
 "; color_depth = 8 | 16      (Vulkan)\r\n"
 ";   16: the 8-bit pictures of the screen's size (and its halves) that the game draws its scene and HUD into keep 16 bits a\r\n"
@@ -312,6 +344,9 @@ static const char *const k_default_ini =
 /* [Recomps#1] finding 147 */
 #define SWITCH_INI(id, key, name, note, help) "; " key " = on | off      (at once)\r\n;   " help "\r\n" key " = on\r\n\r\n"
 GAME_SWITCHES(SWITCH_INI)
+#ifdef GAME_INI
+GAME_INI
+#endif
 "; hdr = auto | off | on      (Vulkan)\r\n"
 ";   auto: while HDR is on for the monitor the game is on (Windows' HDR switch; on Linux a Wayland desktop with HDR on),\r\n"
 ";   the picture goes out as HDR: the game's colours at the brightness below, and the bright parts of the scene (lights,\r\n"
@@ -400,9 +435,18 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     GfxOptions *o = arg ? (GfxOptions *)arg : &g_opt;      /* [witchtime] arg: gfx_option_set reads the file again into a copy */
     int written = 0, unknown = 0, old_low = 0, old_wide = 0;
     memset(o, 0, sizeof *o);
+#ifdef __ANDROID__
+    o->handheld = 1;                               /* [witchtime] the default of a handheld (the ini written above says so too) */
+#endif
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
     o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (AG_TEXTURE_LOD_BIAS still changes the bias) */
     o->width = 1280; o->height = 720; o->scale = 1.0f; o->shadow_scale = 1.0f; o->volume = 1.0f; o->ao_strength = 0.75f; o->ao_radius = 1.0f; o->present = 5; o->multiplayer = multiplayer_of(GAME_MP_DEFAULT);      /* vsync = auto when the key is missing (track V session 14) */
+#ifdef __ANDROID__
+    o->scale = 0.8f; o->window_mode = 2;           /* [witchtime] as the ini written above */
+    o->no_deband = 1;                              /* [witchtime] as the ini written above: no frame rate to spare for the pass */
+    o->aniso = 0; o->texture_lod_bias = 0.0f;      /* [witchtime] a phone's GPU: the game's own filtering (AG_ANISO / AG_TEXTURE_LOD_BIAS change them) */
+    if (getenv("AG_ANISO")) o->aniso = atoi(getenv("AG_ANISO"));
+#endif
     opt_path(o->path);
     if (!arg && !getenv("AG_GRAPHICS_CONFIG") && !getenv("AG_CONFIG")) gfx_ini_refresh(o->path);      /* [witchtime] a test's file stays as it is */
     FILE *f = fopen(o->path, "rb");
@@ -431,6 +475,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "width")) { int v = atoi(val); if (v >= 320 && v <= 16384) o->width = v; }
         else if (!_stricmp(key, "height")) { int v = atoi(val); if (v >= 180 && v <= 16384) o->height = v; }
         else if (!_stricmp(key, "vsync")) o->present = !_stricmp(val, "on") ? 1 : !_stricmp(val, "off") ? 2 : !_stricmp(val, "mailbox") ? 3 : !_stricmp(val, "display") ? 4 : !_stricmp(val, "auto") ? 5 : 0;
+        else if (!_stricmp(key, "gpu_driver")) o->system_gpu_driver = !_stricmp(val, "system");
         else if (!_stricmp(key, "gpu")) { if (_stricmp(val, "auto")) snprintf(o->gpu, sizeof o->gpu, "%s", val); }
         else if (!_stricmp(key, "console_mode")) o->handheld = !_stricmp(val, "handheld");
         else if (!_stricmp(key, "resolution_scale")) { float v = (float)atof(val); if (v > 0) o->scale = v; }
@@ -479,11 +524,19 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
             int sw = -1;
 #define SWITCH_KEY(id, k, name, note, help) if (!_stricmp(key, k)) sw = GAME_SWITCH_##id;
             GAME_SWITCHES(SWITCH_KEY)
-            if (sw < 0) unknown++;
+            if (sw < 0) {
+#ifdef GAME_INI
+                size_t vs, ve; if (!ini_find(GAME_INI, sizeof GAME_INI - 1, key, &vs, &ve))
+#endif
+                unknown++;
+            }
             else if (!_stricmp(val, "off")) o->switches_off |= 1u << sw; else o->switches_off &= ~(1u << sw);
         }
     }
     if (f) fclose(f);
+#ifdef __ANDROID__
+    o->aspect_ratio = -1.0f; o->aspect_stretch = 0;      /* [witchtime] Android: always unlocked, the game's screen takes the phone's shape (gfx_aspect_window; no rows, the keys are not read) */
+#endif
     if (old_wide && o->aspect_ratio == 0.0f) o->aspect_ratio = -1.0f;      /* aspect = wide, of files up to Moon River v0.21.0 (gfx_ini_refresh) */
     if (!o->frame_rate) o->frame_rate = GAME_FPS;
     {   /* AG_FRAME_RATE wins over graphics.ini (30 .. 960) */
@@ -518,7 +571,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     else o->model_lod_high = !_stricmp(getenv("AG_MODEL_LOD"), "highest");
     if (!getenv("AG_EFFECTS")) _putenv_s("AG_EFFECTS", o->effects_reduced ? "reduced" : "game");      /* the same way */
     else o->effects_reduced = !_stricmp(getenv("AG_EFFECTS"), "reduced");
-    {   /* [witchtime] cutscene_fps: the game library (game_shim_eh.c) reads AG_CUTSCENE_FPS; a set variable (test runs) wins */
+    if (GAME_HAS_CUTSCENE_FPS) {      /* [witchtime] cutscene_fps: the game library (game_shim_eh.c) reads AG_CUTSCENE_FPS; a set variable (test runs) wins */
         const char *e = getenv("AG_CUTSCENE_FPS");
         if (e) o->cutscene_fps = atoi(e) == 60 ? 60 : 30;
         else { if (!o->cutscene_fps) o->cutscene_fps = 30; _putenv_s("AG_CUTSCENE_FPS", o->cutscene_fps == 60 ? "60" : "30"); }

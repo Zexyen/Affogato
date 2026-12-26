@@ -103,7 +103,7 @@ static int mouse_cam_value(const char *v) { return !_stricmp(v, "stick") ? 2 : !
 
 static CRITICAL_SECTION g_cs;
 static volatile LONG g_cs_ready;
-static volatile unsigned g_bind_gen = 1;     /* incremented whenever keyboard or controller bindings change */
+static volatile unsigned g_bind_gen = 1;     /* incremented when controllers.ini was read again and whenever keyboard or controller bindings change */
 static int g_sdl_ok, g_inited, g_only_virtual, g_quiet;
 static Cfg g_cfg;
 static Dev g_dev[MAXDEV];
@@ -198,7 +198,7 @@ static const char *const k_ini_head =
 "; Vibration: on / off and a strength factor (0..2)\r\n"
 "rumble = on\r\n"
 "rumble_strength = 1.00\r\n"
-"; HD rumble on a DualSense (RenHDrum, USB and Bluetooth): on / off. Off, or on another pad: plain rumble.\r\n"
+"; HD rumble (RenHDrum) on a DualSense, over USB and Bluetooth, and in some games on other pads (PC Settings says which): on / off. Off, or on a pad without it: plain rumble.\r\n"
 "hd_rumble = on\r\n"
 "; Button prompts the game shows: auto (follows what you use, at once: a PlayStation pad -> playstation, an Xbox pad -> xbox,\r\n"
 ";   another pad by its bottom button: Cross -> playstation, A -> xbox, else switch; keyboard or mouse, or no pad -> keyboard),\r\n"
@@ -220,6 +220,11 @@ GAME_PAD_SWITCHES(PAD_SWITCH_INI)
 "; Which input the game takes: both (pads and the keyboard + mouse, merged), keyboard (pads are ignored), controller (the\r\n"
 ";   keyboard and mouse are ignored). The keyboard part takes effect when the game starts, the pads part at once.\r\n"
 "input = both\r\n"
+#ifdef __ANDROID__
+"; Android: the on-screen touch controls (android/app TouchControls.java reads this key). auto = shown while no controller\r\n"
+";   is connected (a handheld's built-in controller, or one paired later, hides them), on = always, off = never.\r\n"
+"touch_controls = auto\r\n"
+#endif
 "; Devices that must never be used (GUIDs from --pad-test; e.g. a keyboard receiver that presents itself as a joystick). One line per device:\r\n"
 "; ignore = 03000000efbe00006d04000000000000\r\n"
 "\r\n"
@@ -734,9 +739,7 @@ static void cfg_load(int first) {                 /* lock held */
     }
     {   const char *l = getenv("AG_PAD_LAYOUT");
         if (l && l[0]) n.def.layout = !_stricmp(l, "label") || !_stricmp(l, "labels") ? 1 : 0; }
-    if (first || memcmp(g_cfg.kb_vk, n.kb_vk, sizeof n.kb_vk) || memcmp(g_cfg.pad_map, n.pad_map, sizeof n.pad_map) ||
-        g_cfg.mouse_cam != n.mouse_cam || g_cfg.def.layout != n.def.layout || g_cfg.prompts != n.prompts)
-        g_bind_gen++;
+    g_bind_gen++;                                /* a key only the game knows may be what changed (nnpad_game_key) */
     g_cfg = n;
     say("nn::pad: input=%s [keyboard] A=0x%x B=0x%x X=0x%x Y=0x%x L=0x%x R=0x%x ZL=0x%x ZR=0x%x PLUS=0x%x MINUS=0x%x\n",
         g_cfg.input == 1 ? "keyboard" : g_cfg.input == 2 ? "controller" : "both",
@@ -2056,6 +2059,7 @@ int nnpad_hd_rumble_set(const char *val) {
 }
 static volatile int g_prompts_kb;                    /* the last device player 1 used was the keyboard */
 void nnpad_prompts_used(int keyboard) { g_prompts_kb = keyboard; }
+int nnpad_keyboard_used(void) { return g_prompts_kb; }
 /* mash_assist and mouse_spin, the same way */
 int nnpad_mash_assist(void) {
     lock(); if (!g_cfg.path[0]) cfg_load(1); int on = g_cfg.mash_assist; unlock();

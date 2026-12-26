@@ -47,7 +47,9 @@ These are optional. A header is found when it is there, defines what it changes,
 | `runtime/game_2d.h` | How the game's flat draws (HUD, full-screen passes, page and menu art) are placed in a picture that is not 16:9 | `runtime/nvn_vk_draw.c` |
 | `runtime/game_rt.h` | Vulkan hardware ray tracing / path tracing hooks (pre-pass, G-buffer normal decode, shadow maps, deferred lights, materials) | `runtime/nvn_vk_game_rt.h` |
 | `runtime/game_keys.h` | The actions, default keys and mouse camera of keyboard and mouse | `runtime/nnpad_sdl.c` |
-| `runtime/game_panel.h` | The look of the in-game settings panel and the first-start screen | `runtime/pcmenu.c` |
+| `runtime/game_panel.h` | The look of the in-game settings panel and the first-start screen; with `GAME_PANEL_ART`, pictures that move in it | `runtime/pcmenu.c` |
+| `runtime/game_fs.h` | A data mod's single files laid over the game's own archives (`GAME_FS_ARCHIVES` in `project.h`) | `runtime/nnfs.c` |
+| `runtime/game_hd_rumble.c` | An HD rumble backend in place of the shared DualSense one, behind the functions of `runtime/nnpad_renhdrum.h` | `runtime/nnpad_renhdrum.c` |
 | `launcher/ui/` | The launcher's own screens, once it has a `launcher.rml`; `LAUNCHER_FONTS` in `project.h` names further fonts | `launcher/ui/` |
 | `launcher/launcher_art.h` | Pictures the launcher's screens draw in code (`game_picture`) | none |
 | `launcher/launcher_app.h` | What those screens do beyond the shared ones (`struct GameApp`): variables, events, file dialogs | none |
@@ -59,9 +61,12 @@ For a game that needs more than that, `project.h` also has: `GAME_NNSDK` (`docs/
 function that registers the game's own SDK imports), `GAME_IMAGE_OPTIONS` (one that writes settings into the loaded program),
 `GAME_PROMPT_TEXTURES` (`prompts.c` paints in the textures' own memory, `runtime/prompts.h`), `GAME_PAD_BIND_IN_PLAY`,
 `GAME_SWITCHES` and `GAME_PAD_SWITCHES` (on and off settings of the game's own), `GAME_PAD_POLL`, `GAME_TEX_PACK_DIR` and
-`GAME_FS_HOOKS` (calls into its sources), `GAME_TEXTURES_GB`, `GAME_SCALES` (`runtime/game_options.h` has all of these),
+`GAME_FS_HOOKS` (calls into its sources), `GAME_TEXTURES_GB`, `GAME_SCALES`, `GAME_PAD_LAYOUTS` (button layouts of the game's
+own), `GAME_STEPS` and `GAME_BUILTIN_MODS` (what the launcher shows of the game's own steps and mods), `GAME_LIVE_ASPECT`
+(`runtime/game_options.h` has all of these),
 `PROJECT_APPIMAGE_DIR`, `PROJECT_APPIMAGE_NAME` and `PROJECT_PACK_EXT` (`runtime/project_names.h`). Its `agbuild/mod.rs` may
-have `post_lift`, `command` and `RUNTIME_FLAGS` (`tools/agbuild/build.rs`, `game_hooks`).
+have `post_lift`, `edit_function`, `STEPS`, `command`, `verify_package`, the `texture*` functions, `native_edit` and
+`RUNTIME_FLAGS` (`tools/agbuild/build.rs`, `game_hooks`, says what each is for).
 
 ## Starting a game
 
@@ -78,7 +83,7 @@ have `post_lift`, `command` and `RUNTIME_FLAGS` (`tools/agbuild/build.rs`, `game
 ## Moving to a newer version
 
 ```
-git -C affogato fetch --tags && git -C affogato checkout v0.12.0
+git -C affogato fetch --tags && git -C affogato checkout v0.13.0
 ```
 
 Change the version in the game's `.github/workflows/release.yml` with it, build, play, and commit both. While Affogato is at
@@ -95,8 +100,11 @@ on: { push: { tags: ['v*'] }, workflow_dispatch: }
 permissions: { contents: write }
 jobs:
   release:
-    uses: Zexyen/Affogato/.github/workflows/release.yml@v0.11.0   # the version affogato/ is at
+    uses: Zexyen/Affogato/.github/workflows/release.yml@v0.13.0   # the version affogato/ is at
 ```
+
+A game with an Android app (its Gradle project and `build_deps.sh` in `android/`, as in
+[Witch Time](https://github.com/Zexyen/Witch-Time/tree/main/android)) adds `with: { android: true }` under `uses`.
 
 ## RecompLauncher
 

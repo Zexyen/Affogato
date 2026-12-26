@@ -42,3 +42,10 @@ const unsigned long long ag_sdka_vt_nvgpu_device = SDKA_vt_nvgpu_device;
 
 const int ag_nvn_devinfo_count = NVN_DEVINFO_SDK_COUNT;
 const int *const ag_nvn_devinfo_sdk = nvn_devinfo_sdk;
+
+/* [witchtime] main's own code run in place (native.h): the patches of a game library made for it (gen_eh/native/native.c
+ * defines these); none in a game library of lifted code */
+#include "native.h"
+__attribute__((weak)) const NatPatch ag_native_patch[1];
+__attribute__((weak)) const int ag_native_patch_count = 0;
+__attribute__((weak)) const unsigned long long ag_native_text = 0;
