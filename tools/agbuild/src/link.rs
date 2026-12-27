@@ -391,8 +391,9 @@ pub fn build_runtime(
     }
     let game_rt = crate::layout::game(repo).join("runtime");
     // where this game's runtime spends its time (llvm-profgen, from perf samples of real play,
-    // without the .__uniq suffixes, which depend on the checkout's folder); no other instructions are used for it, and clang
-    // leaves out the functions whose source no longer matches
+    // without the .__uniq suffixes, which depend on the checkout's folder); no other instructions are used for it. It goes
+    // by line numbers, without checksums: after an edit clang uses the old counts on the wrong lines, which can only cost
+    // speed, so record it again after larger changes to hot functions
     let prof = game_rt.join("runtime.prof");
     if prof.is_file() {
         flags.extend(["-fdebug-info-for-profiling".into(), format!("-fprofile-sample-use={}", s(&prof))]);
