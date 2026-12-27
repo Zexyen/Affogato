@@ -23,6 +23,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <arpa/inet.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #endif
 
@@ -151,12 +152,29 @@ static void test_scan_filter(void) {
 #ifndef _WIN32
 static volatile int g_notify_count, g_last_state = -1;
 static uint8_t g_last_notify_info[MP_LDN_INFO_SIZE];
+static pthread_mutex_t g_notify_lock = PTHREAD_MUTEX_INITIALIZER;      /* the info is written on the pump thread */
 
 static void on_ldn_notify(int new_state, int disc_reason, const uint8_t *net_info, const uint8_t *net_cfg) {
     (void)new_state; (void)disc_reason; (void)net_cfg;
     g_last_state = new_state;
+    pthread_mutex_lock(&g_notify_lock);
     if (net_info) memcpy(g_last_notify_info, net_info, MP_LDN_INFO_SIZE);
+    pthread_mutex_unlock(&g_notify_lock);
     __atomic_fetch_add(&g_notify_count, 1, __ATOMIC_SEQ_CST);
+}
+
+/* Waits (4 s) for a notification with this node count and AdvertiseData. Not for just any: a join sends its joiner one too,
+ * still with the old data. */
+static int wait_notify(int nodes, const char *adv) {
+    for (int t = 0; t < 400; t++) {
+        pthread_mutex_lock(&g_notify_lock);
+        int ok = g_last_notify_info[0x67] == nodes && rd_le16(g_last_notify_info + 0x26a) == strlen(adv) &&
+                 memcmp(g_last_notify_info + 0x26c, adv, strlen(adv)) == 0;
+        pthread_mutex_unlock(&g_notify_lock);
+        if (ok) return 1;
+        usleep(10000);
+    }
+    return 0;
 }
 
 static void build_host_network(uint8_t *info, uint8_t *cfg, uint8_t *sec, uint8_t *user) {
@@ -191,8 +209,8 @@ static void build_host_network(uint8_t *info, uint8_t *cfg, uint8_t *sec, uint8_
 }
 
 static void test_two_process_lan_session(void) {
-    /* Pick deterministic high ports unique to this PID so parallel runs don't collide */
-    uint16_t host_port = (uint16_t)(42000 + (getpid() % 1000) * 2);
+    /* Pick deterministic high ports unique to this PID so parallel runs don't collide, below the ports the system hands out (Linux: from 32768) */
+    uint16_t host_port = (uint16_t)(22000 + (getpid() % 1000) * 2);
     uint16_t cli_port  = (uint16_t)(host_port + 1);
 
     int p_ready[2];
@@ -266,10 +284,7 @@ static void test_two_process_lan_session(void) {
         assert(sip == MP_LDN_HOST_IP && sport == 7000);
 
         /* 5. Wait for live AdvertiseData update notification from host */
-        for (int t = 0; t < 300 && __atomic_load_n(&g_notify_count, __ATOMIC_SEQ_CST) == 0; t++) usleep(10000);
-        assert(__atomic_load_n(&g_notify_count, __ATOMIC_SEQ_CST) >= 1);
-        assert(rd_le16(g_last_notify_info + 0x26a) == 11);
-        assert(memcmp(g_last_notify_info + 0x26c, "STAGE_2_ADV", 11) == 0);
+        assert(wait_notify(2, "STAGE_2_ADV"));
 
         /* 6. Clean disconnect */
         mp_vudp_unbind(1);
@@ -302,9 +317,7 @@ static void test_two_process_lan_session(void) {
     close(p_ready[1]);
 
     /* Wait for client join notification */
-    for (int t = 0; t < 400 && __atomic_load_n(&g_notify_count, __ATOMIC_SEQ_CST) == 0; t++) usleep(10000);
-    assert(__atomic_load_n(&g_notify_count, __ATOMIC_SEQ_CST) >= 1);
-    assert(g_last_notify_info[0x67] == 2);
+    assert(wait_notify(2, "STAGE_1_ADV"));
     assert(mp_node_count() == 2);
 
     /* Receive client's unicast UDP packet */
@@ -320,15 +333,12 @@ static void test_two_process_lan_session(void) {
     assert(mp_vudp_sendto(1, bmsg, strlen(bmsg), MP_LDN_BROADCAST, 7000) == (int)strlen(bmsg));
 
     /* Push updated AdvertiseData to connected station */
-    int before_disc = __atomic_load_n(&g_notify_count, __ATOMIC_SEQ_CST);
     wr_le16(info + 0x26a, 11);
     memcpy(info + 0x26c, "STAGE_2_ADV", 11);
     mp_host_update(info);
 
     /* Wait for client's clean disconnect notification (node_count back to 1) */
-    for (int t = 0; t < 400 && g_last_notify_info[0x67] != 1; t++) usleep(10000);
-    assert(__atomic_load_n(&g_notify_count, __ATOMIC_SEQ_CST) > before_disc);
-    assert(g_last_notify_info[0x67] == 1);
+    assert(wait_notify(1, "STAGE_2_ADV"));
     assert(mp_node_count() == 1);
 
     int st = 0;
@@ -384,7 +394,7 @@ static void t_ack(int s, uint16_t port, uint8_t id, const uint8_t *info) {
 }
 static void test_strangers(void) {
     uint8_t info[MP_LDN_INFO_SIZE], cfg[MP_LDN_CONFIG_SIZE], sec[MP_LDN_SEC_SIZE], user[MP_LDN_USER_SIZE];
-    uint16_t port = (uint16_t)(44000 + getpid() % 1000), from = 0;
+    uint16_t port = (uint16_t)(24000 + getpid() % 1000), from = 0;
     int peer = t_sock(), stranger = t_sock();
     build_host_network(info, cfg, sec, user);
     wr_le16(sec, 0);
