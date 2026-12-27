@@ -1377,7 +1377,10 @@ fn step_lift(cx: &mut Ctx) -> Result<(), Fail> {
         crate::game::patches(&mut im)?;
         im.switches = pchtxt::Switches::read(&elf.with_extension("switches"))?; // the mods step's
         lifter::eh::lift_main(&im, &out, log)?;
-        if im.game { crate::game_hooks::post_lift(&out, log) } else { Ok(()) }
+        if im.game {
+            crate::game_hooks::post_lift(&out, log)?;
+        }
+        lifter::eh::whole_writes(&out)
     })
     .map(|_| ())
 }

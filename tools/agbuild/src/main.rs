@@ -85,7 +85,7 @@ fn main() {
                 let line = line.unwrap();
                 let f: Vec<i64> = line.split_whitespace().map(|s| i64::from_str_radix(s, 16).unwrap()).collect();
                 let (s, br) = lifter::lift_word(f[0] as u32, f[1], f[2], f[3]);
-                writeln!(out, "{}{}", if br { "BR " } else { "" }, s).unwrap();
+                writeln!(out, "{}{}", if br { "BR " } else { "" }, lifter::eh::whole_line(&s)).unwrap(); // as it is compiled
             }
         }
         Some("nso2elf") if args.len() == 3 => {
@@ -109,6 +109,7 @@ fn main() {
             if patched && im.game {
                 game_hooks::post_lift(Path::new(&args[2]), &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
             }
+            lifter::eh::whole_writes(Path::new(&args[2])).unwrap_or_else(|e| die(e));
         }
         Some("native-table") if args.len() == 2 => {
             // the patches of main run in place, as the game's table file has them (lifter/eh.rs native_table; developers)

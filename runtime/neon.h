@@ -78,13 +78,25 @@ static inline uint64_t vget(const V128 *v, int sz, int i) {
     default: return v->d[i];
     }
 }
-static inline void vset(V128 *v, int sz, int i, uint64_t x) {
+/* a lane of a local value (a result being put together, written back once) */
+static inline void vlane(V128 *v, int sz, int i, uint64_t x) {
     switch (sz) {
     case 0: v->b[i] = (uint8_t)x; break;
     case 1: v->h[i] = (uint16_t)x; break;
     case 2: v->w[i] = (uint32_t)x; break;
     default: v->d[i] = x; break;
     }
+}
+/* a lane of a guest register: the whole register is written, not the lane alone: see vput (runtime.h) */
+static inline void vset(V128 *v, int sz, int i, uint64_t x) {
+    V128 r = *v;
+    switch (sz) {
+    case 0: r.b[i] = (uint8_t)x; break;
+    case 1: r.h[i] = (uint16_t)x; break;
+    case 2: { v_u32x4 w; memcpy(&w, &r, 16); w[i] = (uint32_t)x; memcpy(&r, &w, 16); break; }
+    default: { v_u64x2 w; memcpy(&w, &r, 16); w[i] = x; memcpy(&r, &w, 16); break; }
+    }
+    vput(v, r);
 }
 static inline int64_t vsext(uint64_t x, int sz) {
     switch (sz) {
@@ -480,7 +492,7 @@ static inline void v_i1v(V128 *d, const V128 *pn, int op, int sz, int n) {
         r.d[0] = 0; r.d[1] = 0;
         for (int i = 0; i < n; i++) {
             uint64_t x = vget(&a, sz, i);
-            vset(&r, sz, i, x ? (uint64_t)(__builtin_clzll(x) - (64 - (8 << sz))) : (uint64_t)(8 << sz));
+            vlane(&r, sz, i, x ? (uint64_t)(__builtin_clzll(x) - (64 - (8 << sz))) : (uint64_t)(8 << sz));
         }
         *d = r;
         return;
@@ -505,7 +517,7 @@ static inline void v_xtn(V128 *d, const V128 *pn, int sz, int q) {
     V128 a = *pn, r = *d;
     int cnt = 8 >> sz;
     if (!q) r.d[1] = 0;   /* XTN2 (q) fills the upper half and keeps the lower (issue 294) */
-    for (int i = 0; i < cnt; i++) vset(&r, sz, i + q * cnt, vget(&a, sz + 1, i));
+    for (int i = 0; i < cnt; i++) vlane(&r, sz, i + q * cnt, vget(&a, sz + 1, i));
     *d = r;
 }
 
@@ -549,6 +561,13 @@ static inline void v_ext(V128 *d, const V128 *pn, const V128 *pm, int imm, int q
         uint64_t a0 = pn->d[0], b0 = pm->d[0];
         d->d[0] = imm == 0 ? a0 : (a0 >> (imm * 8)) | (b0 << ((8 - imm) * 8));
         d->d[1] = 0;
+        return;
+    }
+    if (imm == 8) {                               /* the usual one (the upper half down): one shuffle, no way through the integer registers */
+        v_u64x2 a, b;
+        memcpy(&a, pn, 16); memcpy(&b, pm, 16);
+        v_u64x2 r = { a[1], b[0] };
+        memcpy(d, &r, 16);
         return;
     }
     unsigned __int128 lo, hi, res;
@@ -605,7 +624,7 @@ static inline void v_ldn(Ctx *c, uint64_t a, int rt, int n, int sz, int q) {
         for (int k = 0; k < n; k++) {
             uint64_t v = 0;
             memcpy(&v, (void *)(uintptr_t)(a + (uint64_t)((i * n + k) * es)), (size_t)es);
-            vset(&r[k], sz, i, v);
+            vlane(&r[k], sz, i, v);
         }
     for (int k = 0; k < n; k++) c->v[(rt + k) & 31] = r[k];
 }
@@ -649,14 +668,14 @@ static inline void v_perm(V128 *d, const V128 *pn, const V128 *pm, int opcode, i
     int half = n / 2;
     for (int i = 0; i < half; i++) {
         if (kind == 1) {                                     /* uzp */
-            vset(&r, sz, i, vget(&a, sz, 2 * i + part));
-            vset(&r, sz, half + i, vget(&b, sz, 2 * i + part));
+            vlane(&r, sz, i, vget(&a, sz, 2 * i + part));
+            vlane(&r, sz, half + i, vget(&b, sz, 2 * i + part));
         } else if (kind == 2) {                              /* trn */
-            vset(&r, sz, 2 * i, vget(&a, sz, 2 * i + part));
-            vset(&r, sz, 2 * i + 1, vget(&b, sz, 2 * i + part));
+            vlane(&r, sz, 2 * i, vget(&a, sz, 2 * i + part));
+            vlane(&r, sz, 2 * i + 1, vget(&b, sz, 2 * i + part));
         } else {                                             /* zip */
-            vset(&r, sz, 2 * i, vget(&a, sz, part * half + i));
-            vset(&r, sz, 2 * i + 1, vget(&b, sz, part * half + i));
+            vlane(&r, sz, 2 * i, vget(&a, sz, part * half + i));
+            vlane(&r, sz, 2 * i + 1, vget(&b, sz, part * half + i));
         }
     }
     *d = r;
@@ -669,7 +688,7 @@ static inline void v_shll(V128 *d, const V128 *pn, int shift, int sz, int is_uns
     r.d[0] = 0; r.d[1] = 0;
     for (int i = 0; i < n; i++) {
         uint64_t x = vget(&a, sz, i + (upper ? n : 0));
-        vset(&r, sz + 1, i, (is_unsigned ? x : (uint64_t)vsext(x, sz)) << shift);
+        vlane(&r, sz + 1, i, (is_unsigned ? x : (uint64_t)vsext(x, sz)) << shift);
     }
     *d = r;
 }
@@ -683,7 +702,7 @@ static inline void v_shift(V128 *d, const V128 *pn, int shift, int sz, int kind,
         if (kind == 0) z = x << shift;
         else if (kind == 1) z = (uint64_t)(vsext(x, sz) >> (shift >= bits ? bits - 1 : shift));
         else z = shift >= bits ? 0 : x >> shift;
-        vset(&r, sz, i, z);
+        vlane(&r, sz, i, z);
     }
     *d = r;
 }
