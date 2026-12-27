@@ -81,10 +81,22 @@ static __attribute__((noinline, cold)) void (*lookup_guest_bsearch(uint64_t addr
     }
     return NULL;
 }
+/* R2-CP1: 256-entry L1d-resident per-thread guest indirect-call cache (4 KB) ahead of 2 MB g_fn_hash. */
+typedef struct { uint64_t addr; void (*fn)(Ctx *); } GuestICEntry;
+static _Thread_local GuestICEntry t_icall_l1[256];
+static inline unsigned icall_l1_idx(uint64_t addr) {
+    return (unsigned)(((addr >> 2) * 0x9E3779B97F4A7C15ULL) >> 56);
+}
 static inline void (*lookup_guest(uint64_t addr))(Ctx *) {
     if (__builtin_expect(g_fn_mask != 0, 1)) {
+        GuestICEntry *e = &t_icall_l1[icall_l1_idx(addr)];
+        if (__builtin_expect(e->addr == addr, 1)) return e->fn;
         for (unsigned h = fn_hash(addr) & g_fn_mask;; h = (h + 1) & g_fn_mask) {
-            if (g_fn_hash[h].addr == addr) return g_fn_hash[h].fn;
+            if (g_fn_hash[h].addr == addr) {
+                void (*fn)(Ctx *) = g_fn_hash[h].fn;
+                e->addr = addr; e->fn = fn;
+                return fn;
+            }
             if (!g_fn_hash[h].addr) return NULL;
         }
     }

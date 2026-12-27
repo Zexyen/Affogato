@@ -493,6 +493,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         None
     };
     let shadow_flush = shadow.as_ref().map_or("", |s| s.flush_written.as_str());
+    let shadow_exit_flush = shadow.as_ref().map_or("", |s| s.exit_flush.as_str());
     let mut out = String::with_capacity(lines.len() * 64);
     out += &format!(
         "void {}_{}(Ctx *c{}) {{\n  c->fn = 0x{}ULL;",
@@ -533,9 +534,9 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         }
     }
     if falls {
-        out += &format!("\n  {}{}f_{}(c); return;", shadow_flush, spill, hx(end));
+        out += &format!("\n  {}{}f_{}(c); return;", shadow_exit_flush, spill, hx(end));
     } else {
-        out += &format!("\n  {}{}return;", shadow_flush, spill);
+        out += &format!("\n  {}{}return;", shadow_exit_flush, spill);
     }
     if has_dispatch {
         out += "\nL_dispatch: switch (jt) {";

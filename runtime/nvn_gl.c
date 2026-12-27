@@ -534,6 +534,21 @@ static void *hnew(uint64_t g, uint32_t kind, size_t size) {
 
 static SRWLOCK g_pool_lock = SRWLOCK_INIT;
 static volatile LONG64 g_pool_gen;                     /* #257: counts every change of a texture or sampler pool (nvn_front_pool_gen) */
+static volatile LONG64 g_pool_full_gen;                /* R2: bumped on pool finalize; selective history below avoids global cache flushes */
+typedef struct { TexPool *tp; SamplerPool *sp; uint32_t id; LONG64 gen; } PoolHistEnt;
+#define POOL_HIST_N 64
+static PoolHistEnt g_pool_hist[POOL_HIST_N];
+static inline void pool_gen_bump_slot(TexPool *tp, SamplerPool *sp, uint32_t id) {
+    LONG64 ng = g_pool_gen + 1;
+    PoolHistEnt *h = &g_pool_hist[ng & (POOL_HIST_N - 1)];
+    h->tp = tp; h->sp = sp; h->id = id; h->gen = ng;
+    __atomic_store_n(&g_pool_gen, ng, __ATOMIC_RELEASE);
+}
+static inline void pool_gen_bump_full(void) {
+    LONG64 ng = g_pool_gen + 1;
+    g_pool_full_gen = ng;
+    __atomic_store_n(&g_pool_gen, ng, __ATOMIC_RELEASE);
+}
 static Tex *volatile g_all_tex;            /* every texture, newest first (never unlinked: host records of textures are not freed) */
 static volatile LONG g_tex_dead_gen;       /* textures finalized so far (nvn_gl_memory_written's index) */
 void nvn_label_set(uint64_t obj, const char *text);
@@ -4937,10 +4952,14 @@ static void spool_register(Ctx *c) {                   /* (pool, id, sampler) or
     gl_barrier();
     SamplerPool *sp = hobj(A0, K_SPOOL);
     if (!sp || (uint32_t)A1 >= (uint32_t)sp->count || !A2) return;
+    SamplerParams np;
+    memcpy(&np, P(A2), sizeof(SamplerParams));
     AcquireSRWLockExclusive(&g_pool_lock);
-    memcpy(&sp->e[(uint32_t)A1], P(A2), sizeof(SamplerParams));
-    sp->used[(uint32_t)A1] = 1;
-    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
+    if (!sp->used[(uint32_t)A1] || memcmp(&sp->e[(uint32_t)A1], &np, sizeof(SamplerParams)) != 0) {
+        sp->e[(uint32_t)A1] = np;
+        sp->used[(uint32_t)A1] = 1;
+        pool_gen_bump_slot(NULL, sp, (uint32_t)A1);
+    }
     ReleaseSRWLockExclusive(&g_pool_lock);
 }
 
@@ -5220,8 +5239,10 @@ static void tpool_register(Ctx *c) {                   /* (pool, id, texture, vi
     e.tex = hobj(A2, K_TEX);
     if (A3) memcpy(&e.view, P(A3), sizeof e.view);
     AcquireSRWLockExclusive(&g_pool_lock);
-    tp->e[(uint32_t)A1] = e;
-    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
+    if (memcmp(&tp->e[(uint32_t)A1], &e, sizeof e) != 0) {
+        tp->e[(uint32_t)A1] = e;
+        pool_gen_bump_slot(tp, NULL, (uint32_t)A1);
+    }
     ReleaseSRWLockExclusive(&g_pool_lock);
 }
 
@@ -5294,17 +5315,20 @@ static void cmd_end(Ctx *c) {
     cb->last_len = cb->len; cb->data = NULL; cb->len = cb->cap = 0; cb->recording = 0;
     RET(h);
 }
-static void cmd_call(Ctx *c) { uint64_t src = A2; int n = (int)A1; Cmd *m = rec(c, OP_CALL, (size_t)n * 8); memcpy(BLOB(m), P(src), (size_t)n * 8); }
+static void cmd_call(Ctx *c) { uint64_t src = A2; int n = (int)A1; if (n < 0) n = 0; Cmd *m = rec(c, OP_CALL, (size_t)n * 8); m->a[0] = (uint64_t)n; if (n) memcpy(BLOB(m), P(src), (size_t)n * 8); }
 static void cmd_texpool(Ctx *c) { rec(c, OP_TEXPOOL, 0)->a[0] = (uint64_t)(uintptr_t)hobj(A1, K_TPOOL); }
 static void cmd_smppool(Ctx *c) { rec(c, OP_SMPPOOL, 0)->a[0] = (uint64_t)(uintptr_t)hobj(A1, K_SPOOL); }
 static void cmd_program(Ctx *c) { rec(c, OP_PROGRAM, 0)->a[0] = (uint64_t)(uintptr_t)hobj(A1, K_PROG); }
 static void rec_ranges(Ctx *c, uint32_t op, int single) {      /* (cmdbuf, stage, index, address, size) or (cmdbuf, stage, first, count, ranges) */
     int n = single ? 1 : (int)A3;
+    if (n < 0) n = 0;
     uint64_t src = A4, addr = A3, size = A4;
     Cmd *m = rec(c, op, (size_t)n * 16);
     if (single) { m->a[2] = 1; memcpy(BLOB(m), &addr, 8); memcpy(BLOB(m) + 8, &size, 8); }
-    else if (src) memcpy(BLOB(m), P(src), (size_t)n * 16);
-    else memset(BLOB(m), 0, (size_t)n * 16);
+    else {
+        m->a[2] = (uint64_t)n;
+        if (n) { if (src) memcpy(BLOB(m), P(src), (size_t)n * 16); else memset(BLOB(m), 0, (size_t)n * 16); }
+    }
 }
 static void cmd_ubo(Ctx *c) { rec_ranges(c, OP_UBO, 1); }
 static void cmd_ubos(Ctx *c) { rec_ranges(c, OP_UBO, 0); }
@@ -5313,19 +5337,23 @@ static void cmd_ssbos(Ctx *c) { rec_ranges(c, OP_SSBO, 0); }
 static void cmd_texture(Ctx *c) { uint64_t h = A3; Cmd *m = rec(c, OP_TEXTURES, 8); m->a[2] = 1; memcpy(BLOB(m), &h, 8); }   /* (cmdbuf, stage, index, handle) */
 static void cmd_textures(Ctx *c) {                      /* (cmdbuf, stage, first, count, handles) */
     int n = (int)A3;
+    if (n < 0) n = 0;
     uint64_t src = A4;
     Cmd *m = rec(c, OP_TEXTURES, (size_t)n * 8);
-    if (src) memcpy(BLOB(m), P(src), (size_t)n * 8); else memset(BLOB(m), 0, (size_t)n * 8);
+    m->a[2] = (uint64_t)n;
+    if (n) { if (src) memcpy(BLOB(m), P(src), (size_t)n * 8); else memset(BLOB(m), 0, (size_t)n * 8); }
 }
 static void cmd_vbuf(Ctx *c) { uint64_t addr = A2, size = A3; Cmd *m = rec(c, OP_VBUF, 16); m->a[1] = 1; memcpy(BLOB(m), &addr, 8); memcpy(BLOB(m) + 8, &size, 8); }   /* (cmdbuf, index, address, size) */
 static void cmd_vbufs(Ctx *c) {                         /* (cmdbuf, first, count, ranges) */
     int n = (int)A2;
+    if (n < 0) n = 0;
     uint64_t src = A3;
     Cmd *m = rec(c, OP_VBUF, (size_t)n * 16);
-    if (src) memcpy(BLOB(m), P(src), (size_t)n * 16); else memset(BLOB(m), 0, (size_t)n * 16);
+    m->a[1] = (uint64_t)n;
+    if (n) { if (src) memcpy(BLOB(m), P(src), (size_t)n * 16); else memset(BLOB(m), 0, (size_t)n * 16); }
 }
-static void cmd_vattr(Ctx *c) { int n = (int)A1; uint64_t src = A2; Cmd *m = rec(c, OP_VATTR, (size_t)n * 4); if (n) memcpy(BLOB(m), P(src), (size_t)n * 4); }       /* (cmdbuf, count, states) */
-static void cmd_vstream(Ctx *c) { int n = (int)A1; uint64_t src = A2; Cmd *m = rec(c, OP_VSTREAM, (size_t)n * 8); if (n) memcpy(BLOB(m), P(src), (size_t)n * 8); }   /* (cmdbuf, count, states) */
+static void cmd_vattr(Ctx *c) { int n = (int)A1; if (n < 0) n = 0; if (n > 32) n = 32; uint64_t src = A2; Cmd *m = rec(c, OP_VATTR, (size_t)n * 4); m->a[0] = (uint64_t)n; if (n) memcpy(BLOB(m), P(src), (size_t)n * 4); }       /* (cmdbuf, count, states) */
+static void cmd_vstream(Ctx *c) { int n = (int)A1; if (n < 0) n = 0; if (n > 32) n = 32; uint64_t src = A2; Cmd *m = rec(c, OP_VSTREAM, (size_t)n * 8); m->a[0] = (uint64_t)n; if (n) memcpy(BLOB(m), P(src), (size_t)n * 8); }   /* (cmdbuf, count, states) */
 static void rec_state(Ctx *c, uint32_t op, size_t size) { uint64_t src = A1; Cmd *m = rec(c, op, 0); m->a[0] = m->a[1] = m->a[2] = 0; if (src) memcpy(m->a, P(src), size); }
 static void cmd_blend(Ctx *c) { rec_state(c, OP_BLEND, 8); }
 static void cmd_color(Ctx *c) { rec_state(c, OP_COLOR, 4); }
@@ -5431,9 +5459,11 @@ static void cmd_dispatch(Ctx *c) { cb_get(A0)->dispatches++; rec(c, OP_DISPATCH,
 static void cmd_image(Ctx *c) { uint64_t h = A3; Cmd *m = rec(c, OP_IMAGES, 8); m->a[2] = 1; memcpy(BLOB(m), &h, 8); }   /* (cmdbuf, stage, index, imageHandle) */
 static void cmd_images(Ctx *c) {                        /* (cmdbuf, stage, first, count, handles) */
     int n = (int)A3;
+    if (n < 0) n = 0;
     uint64_t src = A4;
     Cmd *m = rec(c, OP_IMAGES, (size_t)n * 8);
-    if (src) memcpy(BLOB(m), P(src), (size_t)n * 8); else memset(BLOB(m), 0, (size_t)n * 8);
+    m->a[2] = (uint64_t)n;
+    if (n) { if (src) memcpy(BLOB(m), P(src), (size_t)n * 8); else memset(BLOB(m), 0, (size_t)n * 8); }
 }
 
 /* Round 18, TEST ONLY (AG_RACECHK=1): does guest memory that submitted commands NAME (uniform / storage / vertex
@@ -6108,7 +6138,7 @@ static void spool_finalize(Ctx *c) {
     if (!sp) return;
     AcquireSRWLockExclusive(&g_pool_lock);
     sp->count = 0;                                      /* the record itself stays: recorded SetSamplerPool commands may still name it */
-    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
+    pool_gen_bump_full();
     ReleaseSRWLockExclusive(&g_pool_lock);
     wr32(A0 + 8, 0);
     nvn_label_drop(A0);
@@ -6232,7 +6262,7 @@ static void tpool_finalize(Ctx *c) {
     if (!tp) return;
     AcquireSRWLockExclusive(&g_pool_lock);
     tp->count = 0;                                      /* the record itself stays: recorded SetTexturePool commands may still name it */
-    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
+    pool_gen_bump_full();
     ReleaseSRWLockExclusive(&g_pool_lock);
     wr32(A0 + 8, 0);
     nvn_label_drop(A0);
@@ -6857,6 +6887,27 @@ encode:
 /* #257: what nvn_front_handle answers for a pool pair and a handle stays the same while this number does (the texture's
  * `dead` apart): the Vulkan renderer asks once per binding, not once per draw (resolve_sampler). */
 LONG64 nvn_front_pool_gen(void) { return __atomic_load_n(&g_pool_gen, __ATOMIC_ACQUIRE); }
+int nvn_front_pool_unchanged(TexPool *tp, SamplerPool *sp, uint64_t nh, LONG64 old_gen, LONG64 cur_gen) {
+    if (cur_gen == old_gen) return 1;
+    if (old_gen < 0 || cur_gen < old_gen || cur_gen - old_gen > POOL_HIST_N) return 0;
+    uint32_t tid = (uint32_t)nh & 0xfffffu, sid = (uint32_t)(nh >> 20) & 0xfffu;
+    int ok = 1;
+    AcquireSRWLockShared(&g_pool_lock);
+    LONG64 live_gen = __atomic_load_n(&g_pool_gen, __ATOMIC_RELAXED);
+    if (cur_gen > live_gen || live_gen - old_gen > POOL_HIST_N || old_gen < g_pool_full_gen) {
+        ok = 0;
+    } else {
+        for (LONG64 g = old_gen + 1; g <= cur_gen; g++) {
+            const PoolHistEnt *h = &g_pool_hist[g & (POOL_HIST_N - 1)];
+            if (h->gen != g || (h->tp == tp && h->id == tid) || (h->sp == sp && h->id == sid)) {
+                ok = 0;
+                break;
+            }
+        }
+    }
+    ReleaseSRWLockShared(&g_pool_lock);
+    return ok;
+}
 int nvn_front_handle(TexPool *tp, SamplerPool *sp, uint64_t nh, Tex **t, View *v, SamplerParams *p) {
     uint32_t tid = (uint32_t)nh & 0xfffff, sid = (uint32_t)(nh >> 20) & 0xfff;
     int r = 0;

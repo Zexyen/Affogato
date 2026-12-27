@@ -414,9 +414,31 @@ pub fn build_runtime(
     // where this game's runtime spends its time (llvm-profgen, from perf samples of real play,
     // without the .__uniq suffixes, which depend on the checkout's folder); no other instructions are used for it. It goes
     // by line numbers, without checksums: after an edit clang uses the old counts on the wrong lines, which can only cost
-    // speed, so record it again after larger changes to hot functions
-    let prof = game_rt.join("runtime.prof");
-    if prof.is_file() {
+    // speed, so record it again after larger changes to hot functions. Portable release prebuilts ignore external overrides.
+    let prof_path = if portable {
+        let p = game_rt.join("runtime.prof");
+        p.is_file().then_some(p)
+    } else {
+        match std::env::var("AGBUILD_RT_PROF").ok().as_deref() {
+            Some("0") => {
+                log("runtime: sample PGO disabled (AGBUILD_RT_PROF=0)".into());
+                None
+            }
+            Some(p) if !p.is_empty() => {
+                let pb = PathBuf::from(p);
+                if !pb.is_file() {
+                    return Err(format!("runtime: AGBUILD_RT_PROF={} not found", p));
+                }
+                log(format!("runtime: sample PGO profile {} (AGBUILD_RT_PROF)", pb.display()));
+                Some(pb)
+            }
+            _ => {
+                let p = game_rt.join("runtime.prof");
+                p.is_file().then_some(p)
+            }
+        }
+    };
+    if let Some(prof) = prof_path {
         flags.extend(["-fdebug-info-for-profiling".into(), format!("-fprofile-sample-use={}", s(&prof))]);
     }
     for d in [rt.join("split"), rt.clone(), game_rt.clone(), rt.join("gen_static"), install_inc.to_path_buf()] {
@@ -845,6 +867,17 @@ fn link_game(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command) + 
     if t == Target::Linux {
         // a guest bl binds to the lifted function directly instead of through the PLT (nothing interposes f_ / u_)
         a.extend(strs(&["-Xlinker", "-Bsymbolic-functions"]));
+        if crate::compile::lift_lto_thin(t) {
+            let cache = build.join("thinlto_cache");
+            let _ = fs::create_dir_all(&cache);
+            a.push("-flto=thin".into());
+            a.extend(strs(&["-Xlinker", "--thinlto-jobs=all"]));
+            a.extend(["-Xlinker".into(), format!("--thinlto-cache-dir={}", s(&cache))]);
+            a.extend(strs(&["-Xlinker", "-mllvm", "-Xlinker", "-import-instr-limit=100"]));
+            if crate::compile::lift_native_cpu(t) {
+                a.push("-march=native".into());
+            }
+        }
     }
     a.push(s(&shim));
     a.extend(jobs.iter().map(|j| s(&j.1)));
@@ -983,7 +1016,15 @@ pub fn run_step(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command)
     for e in fs::read_dir(build.join("old")).into_iter().flatten().flatten() {
         let _ = fs::remove_file(e.path()); // what make_way moved, once nothing holds it
     }
-    let dir = match prebuilt(repo, t, log) {
+    let custom_rt = std::env::var("AGBUILD_RT_PROF").ok().is_some_and(|v| !v.is_empty())
+        || std::env::var("AGBUILD_RT_OPT").ok().is_some_and(|v| !v.is_empty() && v != "O1");
+    let pre = if custom_rt {
+        log("runtime: custom AGBUILD_RT_* override set, building runtime locally instead of using prebuilt/".into());
+        None
+    } else {
+        prebuilt(repo, t, log)
+    };
+    let dir = match pre {
         Some((dir, files)) => {
             for f in files.iter().filter(|f| !link_input(f)) {
                 if install(&dir.join(f), &build.join(installed_name(f))).map_err(|e| format!("{}: {}", f, e))? {

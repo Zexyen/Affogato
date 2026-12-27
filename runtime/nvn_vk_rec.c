@@ -33,7 +33,15 @@ enum {
     RCDP_SET0 = 1u << 5,
     RCDP_SET1 = 1u << 6,
     RCDP_PC   = 1u << 7,
+    RCDP_DRAW = 1u << 8,
+    RCDP_DRAW_IDX = 1u << 9,
 };
+typedef struct {
+    VkBuffer ib_buf;
+    VkDeviceSize ib_off;
+    uint32_t count, inst, first, base_vertex, first_inst, it;
+} RcDrawTail;
+_Static_assert(sizeof(RcDrawTail) == 40 && _Alignof(RcDrawTail) <= 8, "RcDrawTail ABI");
 typedef struct {
     uint32_t flags, vtopo, rst, vi_ver, vi_pres;
     uint16_t vnb, vna, nbuf, ndtex;
@@ -314,7 +322,18 @@ static void rc_run_draw_pack(VkCommandBuffer c, const uint8_t *p) {
             memcpy(g_rc_sh.pc.pc, pk->pc, sizeof g_rc_sh.pc.pc); g_rc_sh.pc.layout = pk->layout; g_rc_sh.pc.ok = 1; g_rc_sh.sent++;
         } else g_rc_sh.kept++;
     }
-    (void)q;
+    if (fl & RCDP_DRAW_IDX) {
+        const RcDrawTail *dt = (const RcDrawTail *)q;
+        VkIndexType it = (VkIndexType)dt->it;
+        if (!dsh || !g_rc_sh.ib_ok || g_rc_sh.ib != dt->ib_buf || g_rc_sh.iboff != dt->ib_off || g_rc_sh.it != it) {
+            vkCmdBindIndexBuffer(c, dt->ib_buf, dt->ib_off, it);
+            g_rc_sh.ib = dt->ib_buf; g_rc_sh.iboff = dt->ib_off; g_rc_sh.it = it; g_rc_sh.ib_ok = 1; g_rc_sh.sent++;
+        } else g_rc_sh.kept++;
+        vkCmdDrawIndexed(c, dt->count, dt->inst, dt->first, (int32_t)dt->base_vertex, dt->first_inst);
+    } else if (fl & RCDP_DRAW) {
+        const RcDrawTail *dt = (const RcDrawTail *)q;
+        vkCmdDraw(c, dt->count, dt->inst, dt->first, dt->first_inst);
+    }
 }
 static void rc_run(const RcHdr *h) {
     const uint8_t *p = (const uint8_t *)(h + 1);
@@ -473,8 +492,10 @@ static void rc_run(const RcHdr *h) {
         break;
     }
 }
+static int g_rc_spin = -1;
 static DWORD WINAPI rc_thread(LPVOID arg) {
     (void)arg;
+    int spin_max = g_rc_spin >= 0 ? g_rc_spin : 4000;
     uint64_t t = 0, head = 0;
     int batch = 0;
     for (int idle = 0;;) {
@@ -482,7 +503,7 @@ static DWORD WINAPI rc_thread(LPVOID arg) {
             head = __atomic_load_n(&g_rq.head, __ATOMIC_SEQ_CST);
             if (t != head) { idle = 0; continue; }
             if (__atomic_load_n(&g_rc_stop, __ATOMIC_ACQUIRE)) break;
-            if (++idle < 4000) { YieldProcessor(); continue; }
+            if (++idle < spin_max) { YieldProcessor(); continue; }
             __atomic_store_n(&g_rq.asleep, 1, __ATOMIC_SEQ_CST);      /* the writer looks at this after it has published (rc_pub): one of the two sees the other */
             head = __atomic_load_n(&g_rq.head, __ATOMIC_SEQ_CST);
             if (t == head && !__atomic_load_n(&g_rc_stop, __ATOMIC_SEQ_CST)) WaitForSingleObject(g_rc_wake, 100);
@@ -508,6 +529,8 @@ static int rc_on(void) {
         const char *e = getenv("AG_VK_REC");
         int on = e ? atoi(e) != 0 : g_rc_default;
         if (on) {
+            const char *sp = getenv("AG_VK_REC_SPIN");
+            g_rc_spin = sp && sp[0] ? atoi(sp) : 4000;
             g_rc_stop = 0;
             g_rc_buf = malloc(RC_BYTES);
             g_rc_wake = g_rc_buf ? CreateEventA(NULL, FALSE, FALSE, NULL) : NULL;
@@ -922,7 +945,8 @@ static void rc_DrawPack(VkCommandBuffer c, const RcDrawPack *pk,
                         const DynSh *dyn, const DynSh3 *dyn3,
                         const VkVertexInputBindingDescription2EXT *vbd, const VkVertexInputAttributeDescription2EXT *vad,
                         const VkBuffer *vb, const VkDeviceSize *vo,
-                        const BufRef *bufs, const DTex *dtex) {
+                        const BufRef *bufs, const DTex *dtex,
+                        const RcDrawTail *dt) {
     uint32_t fl = pk->flags;
     uint32_t dyn_sz = (fl & RCDP_DYN) ? (uint32_t)((sizeof(DynSh) + 7u) & ~7u) : 0u;
     uint32_t dyn3_sz = (fl & RCDP_DYN3) ? (uint32_t)((sizeof(DynSh3) + 7u) & ~7u) : 0u;
@@ -932,7 +956,8 @@ static void rc_DrawPack(VkCommandBuffer c, const RcDrawPack *pk,
     uint32_t vb_sz = (fl & RCDP_VB) ? 16u * pk->vnb : 0u;
     uint32_t b0_sz = (fl & RCDP_SET0) ? (uint32_t)pk->nbuf * (uint32_t)sizeof(BufRef) : 0u;
     uint32_t t1_sz = (fl & RCDP_SET1) ? (uint32_t)pk->ndtex * (uint32_t)sizeof(DTex) : 0u;
-    uint32_t total = (uint32_t)sizeof(RcDrawPack) + dyn_sz + dyn3_sz + vi_sz + vb_sz + b0_sz + t1_sz;
+    uint32_t dt_sz = (fl & (RCDP_DRAW | RCDP_DRAW_IDX)) ? (uint32_t)sizeof(RcDrawTail) : 0u;
+    uint32_t total = (uint32_t)sizeof(RcDrawPack) + dyn_sz + dyn3_sz + vi_sz + vb_sz + b0_sz + t1_sz + dt_sz;
     uint8_t *p = rc_put(RC_DRAW_PACK, c, total);
     memcpy(p, pk, sizeof *pk);
     uint8_t *q = p + sizeof *pk;
@@ -950,6 +975,7 @@ static void rc_DrawPack(VkCommandBuffer c, const RcDrawPack *pk,
     }
     if (b0_sz) { memcpy(q, bufs, b0_sz); q += b0_sz; }
     if (t1_sz) { memcpy(q, dtex, t1_sz); q += t1_sz; }
+    if (dt_sz) { memcpy(q, dt, sizeof *dt); rc_pub_draw(); }
 }
 /* the hot calls go to the queue */
 #define vkCmdBindPipeline(...) rc_BindPipeline(__VA_ARGS__)

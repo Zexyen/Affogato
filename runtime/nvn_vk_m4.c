@@ -2943,21 +2943,25 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
     if (!data) return;
     LONG64 gen1 = nvn_front_pool_gen() + 1;
     for (size_t off = 0; off + sizeof(Cmd) <= len;) {
-        const Cmd *m = (const Cmd *)(data + off);
+        const Cmd *m;
+        const uint8_t *blob;
+        size_t blob_len;
+        if (!nvn_cmd_unpack(data, len, off, &m, &blob, &blob_len)) break;
         const uint64_t *a = m->a;
-        if (m->size < sizeof(Cmd)) break;
         switch (m->op) {
-        case OP_PROGRAM: for (int st = 0; st < 5; st++) if (a[1] & (1u << st)) { Prog *p = P(a[0]); s->prog[st] = p && !p->dead && p->st[st].state ? p : NULL; } break;
-        case OP_PATCHSIZE: s->patch = (uint32_t)a[0]; break;
-        case OP_TEXPOOL: s->tpool = P(a[0]); break;
+        case OP_PROGRAM: if (m->nargs < 2) break; for (int st = 0; st < 5; st++) if (a[1] & (1u << st)) { Prog *p = P(a[0]); s->prog[st] = p && !p->dead && p->st[st].state ? p : NULL; } break;
+        case OP_PATCHSIZE: if (m->nargs < 1) break; s->patch = (uint32_t)a[0]; break;
+        case OP_TEXPOOL: if (m->nargs < 1) break; s->tpool = P(a[0]); break;
         case OP_TEXTURES: {
+            if (m->nargs < 3) break;
             unsigned stage = (unsigned)a[0] % 6u;
             int first = (int)a[1], count = (int)a[2];
+            if ((size_t)(count > 0 ? count : 0) * 8 > blob_len) count = (int)(blob_len / 8);
             if (stage < 2u && first >= 0 && first < 32 && count > 0) {
                 for (int i = 0; i < count && first + i < 32; i++) {
                     uint64_t h;
                     unsigned u = (unsigned)(first + i);
-                    memcpy(&h, BLOB(m) + i * 8, 8);
+                    memcpy(&h, blob + i * 8, 8);
                     int isint = 0;
                     if (h) {
                         uint32_t tid = (uint32_t)h & 0xfffffu;
@@ -2982,8 +2986,11 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
             break;
         }
         case OP_TARGETS: {
-            const TargetRef *col = (const TargetRef *)BLOB(m), *dep = col + 8;
-            int n = (int)a[0] < 8 ? (int)a[0] : 8;
+            if (m->nargs < 1 || blob_len < 9 * sizeof(TargetRef)) break;
+            const TargetRef *col = (const TargetRef *)blob, *dep = col + 8;
+            int n = (int)a[0];
+            if (n < 0) n = 0;
+            if (n > 8) n = 8;
             memset(s->col, 0, sizeof s->col); memset(&s->depth, 0, sizeof s->depth); s->ncol = 0;
             for (int i = 0; i < n; i++) if (col[i].tex && !col[i].tex->dead) { s->col[i] = col[i]; s->ncol = i + 1; }
             if (dep->tex && !dep->tex->dead) s->depth = *dep;
@@ -2991,15 +2998,26 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
             break;
         }
         case OP_VATTR: {
-            int n = (int)a[0] < 32 ? (int)a[0] : 32;
-            if (n != s->nattr || (n && memcmp(s->vattr, BLOB(m), (size_t)n * 4))) { s->nattr = n; if (n) memcpy(s->vattr, BLOB(m), (size_t)n * 4); s->attr_new = 1; }
+            if (m->nargs < 1) break;
+            int n = (int)a[0];
+            if (n < 0) n = 0;
+            if (n > 32) n = 32;
+            if ((size_t)n * 4 > blob_len) n = (int)(blob_len / 4);
+            if (n != s->nattr || (n && memcmp(s->vattr, blob, (size_t)n * 4))) { s->nattr = n; if (n) memcpy(s->vattr, blob, (size_t)n * 4); s->attr_new = 1; }
             break;
         }
-        case OP_VBUF: if (!D.has_vids) for (int i = 0; i < (int)a[1] && (int)a[0] + i < 32; i++) { uint64_t r2[2]; memcpy(r2, BLOB(m) + i * 16, 16); if (r2[0] && r2[1]) s->vbuf_on |= 1u << (a[0] + i); else s->vbuf_on &= ~(1u << (a[0] + i)); } break;
-        case OP_VSTREAM: if (!D.has_vids) for (int i = 0; i < (int)a[0] && i < 32; i++) memcpy(&s->vstream[i * 2], BLOB(m) + i * 8, 8); break;
-        case OP_COLOR: s->logic = ((const uint8_t *)&a[0])[1]; break;
-        case OP_DRAW_ARRAYS: case OP_DRAW_ELEMENTS: scan_draw(s, (unsigned)a[0]); break;
-        case OP_CALL: for (int i = 0; i < (int)a[0]; i++) { uint64_t h; memcpy(&h, BLOB(m) + i * 8, 8); if (depth < 8) scan_list(h, depth + 1, s); } break;
+        case OP_VBUF: if (!D.has_vids && m->nargs >= 2) { int first = (int)a[0], count = (int)a[1]; if (first >= 0 && first < 32 && count > 0) { if ((size_t)count * 16 > blob_len) count = (int)(blob_len / 16); for (int i = 0; i < count && first + i < 32; i++) { uint64_t r2[2]; memcpy(r2, blob + i * 16, 16); if (r2[0] && r2[1]) s->vbuf_on |= 1u << (first + i); else s->vbuf_on &= ~(1u << (first + i)); } } } break;
+        case OP_VSTREAM: if (!D.has_vids && m->nargs >= 1) { int n = (int)a[0]; if (n < 0) n = 0; if (n > 32) n = 32; if ((size_t)n * 8 > blob_len) n = (int)(blob_len / 8); for (int i = 0; i < n; i++) memcpy(&s->vstream[i * 2], blob + i * 8, 8); } break;
+        case OP_COLOR: if (m->nargs < 1) break; s->logic = ((const uint8_t *)&a[0])[1]; break;
+        case OP_DRAW_ARRAYS: case OP_DRAW_ELEMENTS: if (m->nargs < 1) break; scan_draw(s, (unsigned)a[0]); break;
+        case OP_CALL: {
+            if (m->nargs < 1) break;
+            int count = (int)a[0];
+            if (count <= 0) break;
+            if ((size_t)count * 8 > blob_len) count = (int)(blob_len / 8);
+            for (int i = 0; i < count; i++) { uint64_t h; memcpy(&h, blob + i * 8, 8); if (depth < 8) scan_list(h, depth + 1, s); }
+            break;
+        }
         default: break;
         }
         off += m->next_scan ? (size_t)m->next_scan * 8 : m->size;    /* zero at the tail or across a long gap: walk normally */
