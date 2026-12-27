@@ -1,4 +1,4 @@
-/* [witchtime] issue 257 (AG_VK_REC=1; on by default on desktop Linux, opt-in elsewhere until tested on other platforms):
+/* [witchtime] issue 257 (AG_VK_REC=1; on by default with AMD's RADV driver, opt-in elsewhere until tested on other drivers):
  * a second thread records the per-draw Vulkan commands. A quarter of the render thread's time in a ride is the driver's,
  * most of it in the draw calls and the binds before them. With this on, those calls (the "hot" ones below) are written into
  * a queue and a recording thread makes them, in order, while the render thread prepares the next draw. Every other
@@ -47,7 +47,7 @@ static struct {
 #define g_rc_n g_rq.n
 #define g_rc_flushes g_rq.flushes
 #define g_rc_waits g_rq.waits
-static int g_rc_on = -1;
+static int g_rc_on = -1, g_rc_default;            /* g_rc_default: without AG_VK_REC (the driver is RADV: nvn_vk_draw.c, where it is known) */
 static HANDLE g_rc_wake, g_rc_thr;
 static volatile int g_rc_stop;
 static void rc_run(const RcHdr *h) {
@@ -161,11 +161,7 @@ static DWORD WINAPI rc_thread(LPVOID arg) {
 static int rc_on(void) {
     if (g_rc_on < 0) {
         const char *e = getenv("AG_VK_REC");
-#if defined(__linux__) && !defined(__ANDROID__)
-        int on = e ? (atoi(e) != 0) : 1;
-#else
-        int on = e && (atoi(e) != 0);
-#endif
+        int on = e ? atoi(e) != 0 : g_rc_default;
         if (on) {
             g_rc_stop = 0;
             g_rc_buf = malloc(RC_BYTES);
