@@ -7580,7 +7580,9 @@ static void lr_record(Tex *d) {
 /* [standin] Fast path for LM3's D16_UNORM shadow-map copy passes: the game copies a static 16-bit depth shadow map into a
  * dynamic one by binding the destination through an R16_UNORM colour view and drawing a fullscreen/circular strip with
  * vs=0x59763bc5 and fs=0x6632cd6f (pixel-exact 1:1 copy). Doing that via the R16 twin path requires two depth<->buffer<->R16
- * copies plus a render pass; replace the exact verified pattern with a single depth-to-depth vkCmdCopyImage. AG_VK_TWINCOPY=0: off. */
+ * copies plus a render pass; replace the exact verified pattern with a single depth-to-depth vkCmdCopyImage. AG_VK_TWINCOPY=0: off.
+ * [Hotel Luigi #255] Also while SAMPLES_PASSED counts (the flashlight's lens flare, every frame it is on): the copy adds nothing to
+ * the counter, and LM3 copies at the start of a frame, never between the two reports it subtracts. */
 static LONG64 g_twin_fast;
 static int twin_fast_on(void) {
     static int on = -1;
@@ -7588,7 +7590,7 @@ static int twin_fast_on(void) {
     return on;
 }
 static int twin_fast_copy(unsigned prim, uint32_t first, uint32_t count, uint32_t inst) {
-    if (!GAME_SHADOW_COPY_VS || !twin_fast_on() || !R.have_targets || R.in_pass || g_oq_on || g_dump_on || drawlog_on() || shlog_on() || nvn_front_draw_tag()) return 0;
+    if (!GAME_SHADOW_COPY_VS || !twin_fast_on() || !R.have_targets || R.in_pass || g_dump_on || drawlog_on() || shlog_on() || nvn_front_draw_tag()) return 0;
     if (prim != 5 || count < 4 || inst > 1 || R.ncol != 1 || R.depth.tex || !R.col[0].tex || R.col[0].tex->dead || R.render_off || R.rast_discard) return 0;
     if (R.prog[2] || R.prog[3] || R.prog[4] || !R.prog[0] || !R.prog[1]) return 0;
     if (!R.prog[0]->st[0].code || R.prog[0]->st[0].code_len != 208 || !R.prog[1]->st[1].code || R.prog[1]->st[1].code_len != 208) return 0;
