@@ -12,6 +12,8 @@
  *     0 = legacy shared-G / cold-visit=1 behavior (preserves existing contracts for unaudited games).
  *     1 = per-field fractional accumulator from activation, field-only identity across multi-path stores, and stateless
  *         fps_fs (eliminates cold-start acceleration, global-accumulator phase bias, and paired-key resets).
+ *         Only for sites visited every update or every few: each visit moves by one update's step, so a one-off event, or a
+ *         site visited less than once in FC_SPARSE_WINDOW updates, moves 0 above 60 fps where mode 0 moves it as made.
  *   FPS_SITE_SCALE(key, outer_scale) (default 1.0f):
  *     Optional per-site step multiplier using the coherent outer_scale published with each tick. */
 #ifndef FPS_COUNTERS_H
@@ -369,16 +371,15 @@ uint32_t fps_ci(Ctx *c, uint64_t key, uint64_t field, uint32_t wb, int k, int si
     uint64_t n = tk.upd;
     uint8_t mode = (uint8_t)(sign > 0 ? 1 : 0);
     if (r->U != ~0ull && n < r->U) { fc_leave(b, ovf); return 0; }
-    if (r->U == ~0ull || r->mode != mode || r->last_k != k) {
-        r->acc = 0.0; r->carry = 0; r->pass_new = 0; r->active = 0;
-        r->mode = mode; r->last_k = k; r->after.i = 0; r->U = ~0ull;
-    }
+    /* another site of the field, or code that is no site, moved it since: what a limit held back is not owed to this visit. The
+     * fraction stays: started anew at every such visit it would never reach a whole frame above 60 fps, and the counter would stop. */
+    if (r->mode != mode || r->last_k != k || w != r->after.i) { r->carry = 0; r->mode = mode; r->last_k = k; }
     if (sign < 0 && w <= 0) {
         r->acc = 0.0; r->carry = 0; r->pass_new = 0; r->active = 0; r->after.i = 0; r->U = n;
         fc_leave(b, ovf);
         return (uint32_t)k;
     }
-    int fresh = !r->active || w != r->after.i || (r->U != ~0ull && n > r->U && n - r->U > FC_SPARSE_WINDOW);
+    int fresh = !r->active || (r->U != ~0ull && n > r->U && n - r->U > FC_SPARSE_WINDOW);
     int64_t de = fc_step_pf(r, &tk, key, fresh);
     if (sign < 0) {
         int64_t keep = 1 + ((int64_t)w - 1) / (int64_t)k;
@@ -415,16 +416,13 @@ int fps_cf(Ctx *c, uint64_t key, uint64_t field, float w, int sign) {
     uint64_t n = tk.upd;
     uint8_t mode = (uint8_t)(2u | (sign > 0 ? 1u : 0u));
     if (r->U != ~0ull && n < r->U) { fc_leave(b, ovf); return 0; }
-    if (r->U == ~0ull || r->mode != mode) {
-        r->acc = 0.0; r->carry = 0; r->pass_new = 0; r->active = 0;
-        r->mode = mode; r->last_k = 1; r->after.f = 0.0f; r->U = ~0ull;
-    }
+    if (r->mode != mode || fabsf(w - r->after.f) > 1e-3f) { r->carry = 0; r->mode = mode; r->last_k = 1; }      /* as in fps_ci */
     if (sign < 0 && (!isfinite(w) || w <= 0.0f)) {
         r->acc = 0.0; r->carry = 0; r->pass_new = 0; r->active = 0; r->after.f = 0.0f; r->U = n;
         fc_leave(b, ovf);
         return 1;
     }
-    int fresh = !r->active || !isfinite(w) || fabsf(w - r->after.f) > 1e-3f || (r->U != ~0ull && n > r->U && n - r->U > FC_SPARSE_WINDOW);
+    int fresh = !r->active || !isfinite(w) || (r->U != ~0ull && n > r->U && n - r->U > FC_SPARSE_WINDOW);
     int64_t de = fc_step_pf(r, &tk, key, fresh);
     if (sign < 0) {
         int64_t keep = w >= 16777216.0f ? 16777216 : (int64_t)ceilf(w);

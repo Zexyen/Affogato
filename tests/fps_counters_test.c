@@ -323,6 +323,33 @@ int main(void) {
         pthread_join(clk, NULL);
         check("concurrent clock publication and worker bucket access are coherent", !a1.saw_bad && !a2.saw_bad);
     }
+    /* 20. A field that other code or another site also moves between the visits keeps the game's time, and never stops */
+    {
+        static const int hzs[] = {45, 60, 75, 120, 144, 240, 960};
+        for (int h = 0; h < 7; h++) {
+            int hz = hzs[h];
+            uint64_t f = 0x50000ull + (uint64_t)h * 0x100ull;
+            int32_t other = 100000, both = 100000, two = 100000, slot[3] = {100000, 200000, 300000};
+            float fother = 1000.0f;
+            int m_other = 0, m_up = 0, m_down = 0, m_two = 0, m_slot = 0, m_f = 0;
+            for (int u = 0; u < hz * 10; u++) {         /* 600 frames of game time */
+                fps_counters_tick(&c, 60.0f / (float)hz);
+                int d = (int)fps_ci(&c, 0x130, f, (uint32_t)other, 1, -1);
+                m_other += d; other += 3 - d;
+                d = fps_cf(&c, 0x131, f + 8, fother, -1);
+                m_f += d; fother += 3.0f - (float)d;
+                d = (int)fps_ci(&c, 0x132, f + 16, (uint32_t)both, 1, 1); both += d; m_up += d;
+                d = (int)fps_ci(&c, 0x133, f + 16, (uint32_t)both, 1, -1); both -= d; m_down += d;
+                d = (int)fps_ci(&c, 0x134, f + 24, (uint32_t)two, 1, -1); two -= d; m_two += d;
+                two -= (int32_t)fps_ci(&c, 0x135, f + 24, (uint32_t)two, 2, -1);
+                for (int j = 0; j < 3; j++) { d = (int)fps_ci(&c, 0x136, f + 32, (uint32_t)slot[j], 1, -1); slot[j] -= d; m_slot += d; }
+            }
+            check("a field other code changes keeps time", abs(m_other - 600) <= 1 && abs(m_f - 600) <= 1);
+            check("a field two sites move up and down keeps time", abs(m_down - 600) <= 1 && abs(m_up - (hz < 60 ? hz * 10 : 600)) <= 1);
+            check("a field two sites move by different amounts keeps time", abs(m_two - 600) <= 1);
+            check("a slot three objects share keeps time", abs(m_slot - 1800) <= 3);
+        }
+    }
     if (!bad) printf("fps_counters (per-field): ok\n");
 #endif
     return bad;
