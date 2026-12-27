@@ -1451,7 +1451,7 @@ const SOURCE_GLOBS: [(&str, &[&str]); 8] = [
     ("runtime/freestanding", &[".h"]),
 ];
 /// the same of games/<name>/
-const GAME_GLOBS: [(&str, &[&str]); 2] = [("lifter", &[".txt"]), ("runtime", &[".c", ".h"])];
+const GAME_GLOBS: [(&str, &[&str]); 2] = [("lifter", &[".txt"]), ("runtime", &[".c", ".h", ".prof"])];
 
 fn source_fingerprint(repo: &Path) -> String {
     let mut h = Sha256::new();

@@ -50,6 +50,7 @@ These are optional. A header is found when it is there, defines what it changes,
 | `runtime/game_panel.h` | The look of the in-game settings panel and the first-start screen; with `GAME_PANEL_ART`, pictures that move in it | `runtime/pcmenu.c` |
 | `runtime/game_fs.h` | A data mod's single files laid over the game's own archives (`GAME_FS_ARCHIVES` in `project.h`) | `runtime/nnfs.c` |
 | `runtime/game_hd_rumble.c` | An HD rumble backend in place of the shared DualSense one, behind the functions of `runtime/nnpad_renhdrum.h` | `runtime/nnpad_renhdrum.c` |
+| `runtime/runtime.prof` | A sample profile of the runtime in this game (`llvm-profgen` from `perf` branch samples, without the `.__uniq` suffixes): clang lays the runtime out and inlines by it | no profile |
 | `launcher/ui/` | The launcher's own screens, once it has a `launcher.rml`; `LAUNCHER_FONTS` in `project.h` names further fonts | `launcher/ui/` |
 | `launcher/launcher_art.h` | Pictures the launcher's screens draw in code (`game_picture`) | none |
 | `launcher/launcher_app.h` | What those screens do beyond the shared ones (`struct GameApp`): variables, events, file dialogs | none |
