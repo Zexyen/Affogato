@@ -83,7 +83,7 @@ have `post_lift`, `edit_function`, `STEPS`, `command`, `verify_package`, the `te
 ## Moving to a newer version
 
 ```
-git -C affogato fetch --tags && git -C affogato checkout v0.13.0
+git -C affogato fetch --tags && git -C affogato checkout v0.13.1
 ```
 
 Change the version in the game's `.github/workflows/release.yml` with it, build, play, and commit both. While Affogato is at
@@ -100,7 +100,7 @@ on: { push: { tags: ['v*'] }, workflow_dispatch: }
 permissions: { contents: write }
 jobs:
   release:
-    uses: Zexyen/Affogato/.github/workflows/release.yml@v0.13.0   # the version affogato/ is at
+    uses: Zexyen/Affogato/.github/workflows/release.yml@v0.13.1   # the version affogato/ is at
 ```
 
 A game with an Android app (its Gradle project and `build_deps.sh` in `android/`, as in
