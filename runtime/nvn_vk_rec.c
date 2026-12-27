@@ -152,7 +152,9 @@ static DWORD WINAPI rc_thread(LPVOID arg) {
         if (h->op != RC_WRAP) rc_run(h);
         t += len;
         if (++batch >= 16 || t == head) {
-            __atomic_store_n(&g_rq.tail, t, __ATOMIC_RELEASE);
+            /* SEQ_CST, a locked store on x86: it drains this core's write-combining buffers. The driver's command buffers and
+             * descriptors are write-combined memory; after a plain store the render thread submitted them half written, and the GPU hung (Hotel Luigi #258) */
+            __atomic_store_n(&g_rq.tail, t, __ATOMIC_SEQ_CST);
             batch = 0;
         }
     }
