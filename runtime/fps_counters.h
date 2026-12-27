@@ -112,6 +112,19 @@ void fps_census(Ctx *c, uint64_t site, uint64_t field, uint64_t v, int code) {
     __atomic_store_n(&fc_lock, 0, __ATOMIC_RELEASE);
 }
 
+/* Frame counters at any frame rate (the game's lifter/fps_counters.txt: the sites; the lifter makes their +/-1 a call of
+ * fps_ci / fps_cf / fps_fs). The game's counters move 1 a frame, made for 60 Hz frames (30 Hz in 30 fps scenes). Each clock
+ * update adds its step (frames of the game's own cadence) to an accumulator; G = the whole frames due so far (at most 4
+ * an update). A counter visit moves by the frames due since that field's last visit when it also ran in the previous
+ * update, so it keeps the game's time at 30, 60, 90, 120, 144 fps or a rate that changes from frame to frame (at a steady
+ * 60 fps, step == 1.0 gives the stock 1); a second visit in the same update moves as the first did (a counter the game
+ * steps twice a frame); any other visit (the first, a one-off event) moves 1 as made. A countdown never passes 0 in one
+ * visit and takes the stock step at 0 (a test of the result for 0 fires as made; hitting 0 owes nothing); an up-counter
+ * moves at most 1 a visit (a test for an exact value is not passed over); what a limit holds back is owed to the next
+ * visits (at most 8). The rules of B2recomp's fps_patch.py (finding 134), written again for Bayonetta 3.
+ * With FPS_COUNTERS_PER_FIELD the limits are the same, but each field has an accumulator of its own in place of G, and the
+ * first visit moves by the update's step like any other. */
+
 /* AG_FPS_COUNTERS=0 keeps the stock 1 at any rate (tests: is a fault the sites'). Initialized atomically before
  * the first published tick (and safely on concurrent first use). */
 static int fc_sites_on(void) {
@@ -392,6 +405,8 @@ uint32_t fps_ci(Ctx *c, uint64_t key, uint64_t field, uint32_t wb, int k, int si
     ret = (uint32_t)((int64_t)k * de);
 #else
     int64_t de = fc_visit_legacy(r, &tk);
+    /* at 0 a countdown takes the stock step and owes nothing: frames of 2+ below 60 fps would pile up there and cut the next
+     * window short (Witch Time #134); hitting 0 on this visit clears carry for the same reason */
     if (sign < 0 && w == 0) { r->carry = 0; r->active = 0; fc_leave(b, ovf); return (uint32_t)k; }
     if (sign < 0) {
         int64_t keep = w > k ? 1 + (w - k) / k : 1;
