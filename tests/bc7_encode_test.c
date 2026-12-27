@@ -2,6 +2,7 @@
  *   clang -O2 -I runtime tests/bc7_encode_test.c runtime/tex_decode.c -lm -o /tmp/bc7_encode_test && /tmp/bc7_encode_test */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include "tex_decode.h"
 
@@ -28,6 +29,14 @@ int main(void) {
         if (tex_astc_bad_blocks != b0 + 2 || out[0] || out[1] || out[2] || out[3]) { printf("astc all-zero invalid block FAIL\n"); bad++; }
         tex_decode_block_rgba8(TEX_FMT_ASTC_4x4, ve_hdr, out, 16);
         if (tex_astc_hdr_blocks != h0 + 1 || tex_astc_bad_blocks != b0 + 2 || out[0] != 255 || out[1] != 128 || out[2] != 0 || out[3] != 255) { printf("astc HDR void-extent FAIL\n"); bad++; }
+    }
+    {   /* Hotel Luigi #262: clear white stays clear, alone in its block and beside opaque white */
+        uint8_t src[32 * 4], out[32 * 4], blk[32];
+        memset(src, 255, sizeof src);
+        for (int i = 0; i < 32; i++) if (i % 8 < 6) src[i * 4 + 3] = 0;
+        tex_encode_bc7(src, 8, 4, blk);
+        tex_decode_rgba8(0x4D, blk, 8, 4, out);
+        for (int i = 0; i < 32; i++) if (out[i * 4 + 3] != src[i * 4 + 3]) { printf("clear white: texel %d has alpha %d  FAIL\n", i, out[i * 4 + 3]); bad++; break; }
     }
     srand(1);
     for (int s = 0; s < 4; s++)

@@ -1486,7 +1486,7 @@ static void bc7_block_enc(const uint8_t px[16][4], uint8_t *out) {
     for (int c = 0; c < 4; c++) { int s = cov[c] < 0; e[s][c] = mn[c]; e[!s][c] = mx[c]; }
     for (int k = 0; k < 2; k++) {
         int low = (e[k][0] & 1) + (e[k][1] & 1) + (e[k][2] & 1) + (e[k][3] & 1);
-        p[k] = low >= 2;
+        p[k] = low >= 2 && e[k][3];                /* alpha 0 stays 0: the shared bit would make a clear white texel 1/255 opaque */
         for (int c = 0; c < 4; c++) { int v = (e[k][c] - p[k] + 1) >> 1; q[k][c] = v < 0 ? 0 : v > 127 ? 127 : v; }
     }
     for (int c = 0; c < 4; c++) { d[c] = (q[1][c] * 2 + p[1]) - (q[0][c] * 2 + p[0]); dd += d[c] * d[c]; }
