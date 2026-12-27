@@ -171,7 +171,8 @@ impl Target {
 
 fn level_flags(level: u8) -> Vec<String> {
     match level {
-        3.. => vec!["-march=x86-64-v3".into()],
+        4.. => vec!["-march=x86-64-v4".into()],
+        3 => vec!["-march=x86-64-v3".into()],
         2 => vec!["-march=x86-64-v2".into()],
         _ => vec![],
     }
@@ -180,7 +181,13 @@ fn level_flags(level: u8) -> Vec<String> {
 /// equivalent `-m...` feature flags for Clang < 12, which does not know `-march=x86-64-v2` / `-march=x86-64-v3`
 fn level_feature_flags(level: u8) -> Vec<String> {
     match level {
-        3.. => ["-msse4.2", "-mpopcnt", "-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mf16c", "-mlzcnt", "-mmovbe"]
+        4.. => [
+            "-msse4.2", "-mpopcnt", "-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mf16c", "-mlzcnt", "-mmovbe",
+            "-mavx512f", "-mavx512bw", "-mavx512cd", "-mavx512dq", "-mavx512vl",
+        ]
+        .map(String::from)
+        .into(),
+        3 => ["-msse4.2", "-mpopcnt", "-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mf16c", "-mlzcnt", "-mmovbe"]
             .map(String::from)
             .into(),
         2 => ["-msse4.2", "-mpopcnt"].map(String::from).into(),

@@ -966,6 +966,75 @@ UINT ResetWriteWatch(LPVOID base, SIZE_T size) {
     if (ww == 3) { ULONG_PTR all = n >> 12; soft_query(1, a, a + n, NULL, &all); return 0; }
     return ww == 1 && !ww_protect(a, n);
 }
+/* Largest kernel-watched (ww == 1, Linux PAGEMAP_SCAN) region for dense stamp indexing and safe worker scanning. */
+int plat_ww_primary(uintptr_t *base, size_t *size) {
+#if !defined(__APPLE__)
+    uintptr_t best_b = 0; size_t best_s = 0;
+    pthread_mutex_lock(&g_reg_lock);
+    for (size_t i = 0; i < g_nregions; i++) {
+        if (g_regions[i].ww == 1 && g_regions[i].size > best_s) {
+            best_b = g_regions[i].base; best_s = g_regions[i].size;
+        }
+    }
+    pthread_mutex_unlock(&g_reg_lock);
+    if (best_s) { if (base) *base = best_b; if (size) *size = best_s; return 1; }
+#else
+    (void)base; (void)size;
+#endif
+    return 0;
+}
+/* Direct range-level PAGEMAP_SCAN on Linux ww == 1 regions: avoids expanding dirty runs into per-page pointer arrays.
+ * Returns 1 on success, 0 if not a kernel-watched region or scan failed (caller falls back to GetWriteWatch). */
+int plat_ww_scan_ranges(const void *base, size_t size, int reset, PlatWwRange *out, size_t cap, size_t *n_out, int *full_out) {
+    if (n_out) *n_out = 0;
+    if (full_out) *full_out = 0;
+#if !defined(__APPLE__)
+    if (!size || !out || !cap) return 0;
+    uintptr_t start = (uintptr_t)base & ~(uintptr_t)4095, end = page_up((uintptr_t)base + size);
+    if (ww_of(start, end - start) != 1) return 0;
+    size_t n = 0;
+    struct page_region vec[256];
+    while (start < end && n < cap) {
+        size_t want = cap - n < 256 ? cap - n : 256;
+        struct pm_scan_arg a = {
+            .size = sizeof a,
+            .flags = PM_SCAN_CHECK_WPASYNC | (reset ? PM_SCAN_WP_MATCHING : 0),
+            .start = start, .end = end,
+            .vec = (uintptr_t)vec, .vec_len = want,
+            .max_pages = 0,
+            .category_mask = PAGE_IS_WRITTEN, .return_mask = PAGE_IS_WRITTEN
+        };
+        long k = ioctl(g_pagemap, PAGEMAP_SCAN, &a);
+        if (k < 0) {
+            if (reset) {
+                /* Any error on an attempted resetting scan over a UFFD-WP tracked region may have
+                 * partially cleared dirty state: conservatively mark the remaining span dirty. */
+                ww_protect(start, end - start);
+                if (full_out) *full_out = 1;
+                if (n_out) *n_out = n;
+                return 1;
+            }
+            return 0;
+        }
+        for (long i = 0; i < k && n < cap; i++) {
+            out[n].start = (uintptr_t)vec[i].start;
+            out[n].end = (uintptr_t)vec[i].end;
+            n++;
+        }
+        if (a.walk_end <= start) break;
+        start = (uintptr_t)a.walk_end;
+    }
+    if (start < end) {
+        if (reset) ww_protect(start, end - start);
+        if (full_out) *full_out = 1;
+    }
+    if (n_out) *n_out = n;
+    return 1;
+#else
+    (void)base; (void)size; (void)reset; (void)out; (void)cap;
+    return 0;
+#endif
+}
 void GetSystemInfo(SYSTEM_INFO *si) {
     memset(si, 0, sizeof *si);
     si->wProcessorArchitecture = 9;            /* PROCESSOR_ARCHITECTURE_AMD64 */

@@ -175,6 +175,7 @@ struct Cfg {
     gen: String,
     obj: PathBuf,
     flags: Vec<String>,
+    cpu_fp: String,
     inc: String,
     /// a read-only folder (src_root): its path is left out of the hash, as a mounted AppImage has a new one each start
     ro: Option<String>,
@@ -205,6 +206,7 @@ impl Cfg {
             J::I(mtime_ns),
             J::S(OPT),
             J::L(flags),
+            J::S(&self.cpu_fp),
             J::I(OPTNONE as i128),
             J::S(self.target.name()),
         ]);
@@ -473,7 +475,46 @@ pub fn run_step(repo: &str, clang: &str, t: Target, jobs: usize, env: &(dyn Fn(&
     let free = format!("{}/freestanding", inc); // no system headers: runtime/freestanding/README.md
     let mut flags = t.clang_flags();
     flags.extend(lifted_flags(t));
-    let level = t.cpu_level_for(clang); // in the stamps' hash with the rest: a build moved to another processor compiles again
+    let lift_native = t == Target::host()
+        && std::env::var("AGBUILD_LIFT_CPU").ok().as_deref() == Some("native");
+    let (level, cpu_fp) = if lift_native {
+        let m = vec!["-march=native".to_string()];
+        // Fingerprint resolved -triple, -target-cpu, and -target-feature pairs so moving build/obj across CPUs invalidates stamps.
+        let null_in = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let (rc, out, _) = run(
+            Command::new(clang).args(&t.clang_flags()).args(["-###", "-c", "-march=native", "-x", "c", null_in]),
+            Some(10),
+        );
+        if rc != Some(0) {
+            return Err(format!("compile: native CPU probe failed (exit {:?}): {}", rc, out.trim()));
+        }
+        let cc1 = out
+            .lines()
+            .find(|l| l.contains("-cc1"))
+            .ok_or_else(|| "compile: native CPU probe produced no -cc1 invocation".to_string())?;
+        let toks: Vec<&str> = cc1.split_whitespace().map(|s| s.trim_matches('"')).collect();
+        let mut parts = Vec::new();
+        let mut has_cpu = false;
+        let mut i = 0;
+        while i < toks.len() {
+            match toks[i] {
+                "-triple" | "-target-cpu" | "-target-feature" | "-target-abi" if i + 1 < toks.len() => {
+                    if toks[i] == "-target-cpu" {
+                        has_cpu = true;
+                    }
+                    parts.push(format!("{}={}", toks[i], toks[i + 1]));
+                    i += 2;
+                }
+                _ => i += 1,
+            }
+        }
+        if !has_cpu {
+            return Err(format!("compile: native CPU probe found no -target-cpu in: {}", cc1));
+        }
+        (m, parts.join(" "))
+    } else {
+        (t.cpu_level_for(clang), String::new())
+    };
     if let Some(l) = level.first() {
         log(format!("compile: for this PC's processor ({})", l));
     }
@@ -493,6 +534,7 @@ pub fn run_step(repo: &str, clang: &str, t: Target, jobs: usize, env: &(dyn Fn(&
         gen: gen.clone(),
         obj: t.obj_dir(Path::new(repo)),
         flags,
+        cpu_fp,
         inc,
         ro: (root == repo).then(|| repo.to_string()),
     };
@@ -674,6 +716,7 @@ mod tests {
                 gen: t.join("gen").to_string_lossy().into_owned(),
                 obj: t.join("obj"),
                 flags: vec!["-I".into(), format!("{}/runtime", repo)],
+                cpu_fp: String::new(),
                 inc: format!("{}/runtime", repo),
                 ro: ro.then_some(repo),
             }

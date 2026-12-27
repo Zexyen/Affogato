@@ -9,22 +9,75 @@ enum {
     RC_WRAP, RC_G1, RC_G2, RC_PIPE, RC_VIN, RC_VB, RC_PUSH, RC_SETS, RC_PC, RC_IB,
     RC_DRAW, RC_DRAWX, RC_IND, RC_INDX, RC_INDC, RC_INDXC, RC_VP, RC_SC,
     RC_POLY, RC_LW, RC_DBND, RC_DBIAS, RC_BC, RC_SOP, RC_CBE, RC_CBEQ, RC_CBADV, RC_CWM, RC_SMASK, RC_UPDT,
-    RC_BQUERY, RC_EQUERY, RC_BEGINR, RC_ENDR, RC_BARRIER, RC_CLRA
+    RC_BQUERY, RC_EQUERY, RC_BEGINR, RC_ENDR, RC_BARRIER, RC_CLRA,
+    RC_DISPATCH, RC_COPY_BUF, RC_UPD_BUF, RC_COPY_B2I, RC_COPY_I2B, RC_COPY_IMG, RC_BLIT_IMG,
+    RC_CLR_COL, RC_CLR_DS, RC_RESOLVE_IMG, RC_WR_TS, RC_RST_QP,
+    RC_SLOT_BEGIN, RC_SLOT_SETS, RC_FORGET, RC_IB_SH, RC_DRAW_PACK
 };
+/* Shared POD types for dynamic state & descriptor templates (used by both nvn_vk_draw.c and DrawPacket offload). */
+typedef struct { VkViewport vp; VkRect2D sc; float lw, bias[3], blendc[4]; uint32_t scm[2], swm[2], sref[2], cull, ff, dte, dwe, dop, ste, sop[2][4], dbe, rd, dbt; float dbr[2]; } DynSh;
+typedef struct { VkBool32 en[8]; VkColorBlendEquationEXT eq[8]; VkColorComponentFlags wm[8]; uint32_t poly, a2c, smask, samples, dclamp; uint8_t adv[8][2]; } DynSh3;
+typedef struct { VkPipelineLayout layout; uint32_t pc[5]; int ok; } DshPc;
+typedef struct { VkBuffer buf; VkDeviceSize off, size; int zero; } BufRef;
+typedef struct { VkSampler smp; VkImageView view; VkImageLayout layout; } DTex;
+_Static_assert(sizeof(DshPc) == 32, "DshPc ABI");
+_Static_assert(sizeof(BufRef) == 32 && _Alignof(BufRef) <= 8, "BufRef ABI");
+_Static_assert(sizeof(DTex) == 24 && _Alignof(DTex) <= 8, "DTex ABI");
+_Static_assert(_Alignof(DynSh) <= 8 && _Alignof(DynSh3) <= 8, "DynSh ABI");
+enum {
+    RCDP_PIPE = 1u << 0,
+    RCDP_DYN  = 1u << 1,
+    RCDP_DYN3 = 1u << 2,
+    RCDP_VI   = 1u << 3,
+    RCDP_VB   = 1u << 4,
+    RCDP_SET0 = 1u << 5,
+    RCDP_SET1 = 1u << 6,
+    RCDP_PC   = 1u << 7,
+};
+typedef struct {
+    uint32_t flags, vtopo, rst, vi_ver, vi_pres;
+    uint16_t vnb, vna, nbuf, ndtex;
+    uint8_t nsv, pad[3];
+    VkPipeline pipe;
+    VkPipelineLayout layout;
+    VkDescriptorUpdateTemplate ut0, ut1;
+    VkDescriptorSetLayout dl1;
+    uint64_t tbind_key;
+    const void *sv[4];
+    uint32_t pc[5], pad2;
+} RcDrawPack;
+_Static_assert(sizeof(RcDrawPack) % 8 == 0 && _Alignof(RcDrawPack) <= 8, "RcDrawPack ABI");
+typedef struct {
+    VkDescriptorSet *buf_sets, *tex_sets;
+    uint32_t buf_cap, tex_cap, buf_used, tex_used;
+    uint8_t dsh_en, has_db, has_dc, has_a2c, has_vids, max_col, pad[2];
+} RcSlotCfg;
+_Static_assert(sizeof(RcSlotCfg) % 8 == 0 && _Alignof(RcSlotCfg) <= 8, "RcSlotCfg ABI");
 #define RC_BYTES (8u << 20)
 _Static_assert(sizeof(VkCommandBuffer) == 8 && sizeof(VkDescriptorSet) == 8 &&
                sizeof(VkDescriptorUpdateTemplate) == 8 && sizeof(VkDevice) == 8 &&
-               sizeof(VkQueryPool) == 8 && sizeof(VkQueryControlFlags) == 4, "rc Vulkan handle ABI");
+               sizeof(VkQueryPool) == 8 && sizeof(VkQueryControlFlags) == 4 &&
+               sizeof(VkBuffer) == 8 && sizeof(VkImage) == 8 && sizeof(VkDeviceSize) == 8, "rc Vulkan handle ABI");
 typedef struct { uint32_t op, len; } RcHdr;
 _Static_assert(sizeof(RcHdr) == 8, "rc header ABI");
 #define RC_ARRAY_ABI(T) _Static_assert(sizeof(T) % 8 == 0 && _Alignof(T) <= 8, #T " rc ABI")
+#define RC_ARRAY4_ABI(T) _Static_assert(_Alignof(T) <= 8, #T " rc align ABI")
 RC_ARRAY_ABI(VkRenderingAttachmentInfo);
 RC_ARRAY_ABI(VkMemoryBarrier);
 RC_ARRAY_ABI(VkBufferMemoryBarrier);
 RC_ARRAY_ABI(VkImageMemoryBarrier);
 RC_ARRAY_ABI(VkClearAttachment);
 RC_ARRAY_ABI(VkClearRect);
+RC_ARRAY_ABI(VkBufferCopy);
+RC_ARRAY_ABI(VkBufferImageCopy);
+RC_ARRAY4_ABI(VkImageCopy);
+RC_ARRAY4_ABI(VkImageBlit);
+RC_ARRAY4_ABI(VkImageResolve);
+RC_ARRAY4_ABI(VkImageSubresourceRange);
+RC_ARRAY4_ABI(VkClearColorValue);
+RC_ARRAY4_ABI(VkClearDepthStencilValue);
 #undef RC_ARRAY_ABI
+#undef RC_ARRAY4_ABI
 typedef struct {
     VkRenderingFlags flags;
     VkRect2D renderArea;
@@ -42,24 +95,237 @@ static struct {
     _Alignas(64) int asleep;                                /* the recording thread waits for g_rc_wake */
     _Alignas(64) uint64_t wr, pub, tail_seen;               /* writer-private: written, published, last tail observed */
     uint32_t draws;                                         /* writer-private draws queued since last publish */
-    LONG64 n, flushes, waits;                               /* entries; flushes; flushes that found the queue not empty */
+    LONG64 n, flushes, waits, wait_ticks;                   /* entries; flushes; flushes that found the queue not empty; wait QPC ticks */
 } g_rq;
 #define g_rc_n g_rq.n
 #define g_rc_flushes g_rq.flushes
 #define g_rc_waits g_rq.waits
-static int g_rc_on = -1, g_rc_default;            /* g_rc_default: without AG_VK_REC (the driver is RADV: nvn_vk_draw.c, where it is known) */
+#define g_rc_wait_ticks g_rq.wait_ticks
+static int g_rc_on = -1, g_rc_default, g_rc_dp_on = -1; /* g_rc_default: RADV; g_rc_dp_on: AG_VK_DRAWPACK */
 static HANDLE g_rc_wake, g_rc_thr;
 static volatile int g_rc_stop;
+/* Worker-owned graphics state shadow, descriptor-set consumption, and per-slot texture-set cache.
+ * Touched ONLY by rc_thread while entries are in flight; render thread touches it ONLY after rc_flush(). */
+static struct {
+    DynSh dsh;
+    DynSh3 dsh3;
+    DshPc pc;
+    int dsh_ok, dsh3_ok, topo, rst;
+    int vi_ok, vb_ok, ib_ok;
+    uint32_t vi_ver, vi_pres, vnb;
+    VkBuffer vb[17], ib;
+    VkDeviceSize vo[17], iboff;
+    VkIndexType it;
+    VkDescriptorSet bset;
+    VkDescriptorUpdateTemplate bset_ut;
+    VkPipelineLayout bset_lay;
+    int bset_n;
+    BufRef bset_bufs[40];
+    VkDescriptorSet tset;
+    VkPipelineLayout tset_lay;
+    VkDescriptorSetLayout tset_dl;
+    int tset_n, tset_nsv;
+    const void *tset_sv[4];
+    DTex tset_list[64];
+    uint32_t tset_gen;
+    int tset_used, tset_list_used;
+    struct { uint64_t key; VkDescriptorSet set; VkDescriptorUpdateTemplate ut1; uint32_t gen; VkDescriptorSetLayout dl; int n, off; } tset_tab[4096];
+    DTex tset_pool[32768];
+    VkDescriptorSet *buf_sets, *tex_sets;
+    uint32_t buf_used, buf_cap, tex_used, tex_cap;
+    uint8_t dsh_en, has_db, has_dc, has_a2c, has_vids, max_col;
+    LONG64 sent, kept, sets_reused, tset_collisions;
+} g_rc_sh;
+/* Producer-private trackers (reset on rc_flush / rc_Forget / rc_SlotBegin). */
+static int g_rc_vi_ok, g_rc_need_dyn;
+static uint32_t g_rc_vi_ver, g_rc_vi_pres;
+static void rc_sh_forget(void) {
+    g_rc_sh.dsh_ok = g_rc_sh.dsh3_ok = 0; g_rc_sh.topo = g_rc_sh.rst = -1;
+    g_rc_sh.vi_ok = g_rc_sh.vb_ok = g_rc_sh.ib_ok = 0;
+    g_rc_sh.pc.ok = 0; g_rc_sh.pc.layout = VK_NULL_HANDLE;
+    g_rc_sh.tset = VK_NULL_HANDLE; g_rc_sh.tset_lay = VK_NULL_HANDLE; g_rc_sh.tset_dl = VK_NULL_HANDLE;
+    g_rc_sh.tset_n = 0; g_rc_sh.tset_nsv = 0;
+    g_rc_sh.bset = VK_NULL_HANDLE; g_rc_sh.bset_ut = VK_NULL_HANDLE; g_rc_sh.bset_lay = VK_NULL_HANDLE;
+    g_rc_sh.bset_n = 0;
+}
+static void rc_run_draw_pack(VkCommandBuffer c, const uint8_t *p) {
+    const RcDrawPack *pk = (const RcDrawPack *)p;
+    const uint8_t *q = p + sizeof(RcDrawPack);
+    uint32_t fl = pk->flags;
+    int dsh = g_rc_sh.dsh_en;
+    if (fl & RCDP_PIPE) vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pk->pipe);
+    if (fl & RCDP_DYN) {
+        const DynSh *n = (const DynSh *)q;
+        q += (sizeof(DynSh) + 7u) & ~7u;
+        int all = !g_rc_sh.dsh_ok || !dsh, sent = 0;
+        const DynSh *o = &g_rc_sh.dsh;
+#define RDIFF(f) (all || memcmp(&n->f, &o->f, sizeof n->f))
+        if (RDIFF(vp)) { vkCmdSetViewport(c, 0, 1, &n->vp); sent++; }
+        if (RDIFF(sc)) { vkCmdSetScissor(c, 0, 1, &n->sc); sent++; }
+        if (RDIFF(lw)) { vkCmdSetLineWidth(c, n->lw); sent++; }
+        if (RDIFF(bias)) { vkCmdSetDepthBias(c, n->bias[0], n->bias[1], n->bias[2]); sent++; }
+        if (RDIFF(blendc)) { vkCmdSetBlendConstants(c, n->blendc); sent++; }
+        if (all || n->scm[0] != o->scm[0]) { vkCmdSetStencilCompareMask(c, VK_STENCIL_FACE_FRONT_BIT, n->scm[0]); sent++; }
+        if (all || n->scm[1] != o->scm[1]) { vkCmdSetStencilCompareMask(c, VK_STENCIL_FACE_BACK_BIT, n->scm[1]); sent++; }
+        if (all || n->swm[0] != o->swm[0]) { vkCmdSetStencilWriteMask(c, VK_STENCIL_FACE_FRONT_BIT, n->swm[0]); sent++; }
+        if (all || n->swm[1] != o->swm[1]) { vkCmdSetStencilWriteMask(c, VK_STENCIL_FACE_BACK_BIT, n->swm[1]); sent++; }
+        if (all || n->sref[0] != o->sref[0]) { vkCmdSetStencilReference(c, VK_STENCIL_FACE_FRONT_BIT, n->sref[0]); sent++; }
+        if (all || n->sref[1] != o->sref[1]) { vkCmdSetStencilReference(c, VK_STENCIL_FACE_BACK_BIT, n->sref[1]); sent++; }
+        if (RDIFF(cull)) { vkCmdSetCullMode(c, n->cull); sent++; }
+        if (RDIFF(ff)) { vkCmdSetFrontFace(c, (VkFrontFace)n->ff); sent++; }
+        if (RDIFF(dte)) { vkCmdSetDepthTestEnable(c, n->dte); sent++; }
+        if (RDIFF(dwe)) { vkCmdSetDepthWriteEnable(c, n->dwe); sent++; }
+        if (RDIFF(dop)) { vkCmdSetDepthCompareOp(c, (VkCompareOp)n->dop); sent++; }
+        if (RDIFF(ste)) { vkCmdSetStencilTestEnable(c, n->ste); sent++; }
+        if (all || memcmp(n->sop[0], o->sop[0], sizeof n->sop[0])) { vkCmdSetStencilOp(c, VK_STENCIL_FACE_FRONT_BIT, (VkStencilOp)n->sop[0][0], (VkStencilOp)n->sop[0][1], (VkStencilOp)n->sop[0][2], (VkCompareOp)n->sop[0][3]); sent++; }
+        if (all || memcmp(n->sop[1], o->sop[1], sizeof n->sop[1])) { vkCmdSetStencilOp(c, VK_STENCIL_FACE_BACK_BIT, (VkStencilOp)n->sop[1][0], (VkStencilOp)n->sop[1][1], (VkStencilOp)n->sop[1][2], (VkCompareOp)n->sop[1][3]); sent++; }
+        if (RDIFF(dbe)) { vkCmdSetDepthBiasEnable(c, n->dbe); sent++; }
+        if (RDIFF(rd)) { vkCmdSetRasterizerDiscardEnable(c, n->rd); sent++; }
+        if (g_rc_sh.has_db && RDIFF(dbt)) { vkCmdSetDepthBoundsTestEnable(c, n->dbt); sent++; }
+        if (g_rc_sh.has_db && RDIFF(dbr)) { vkCmdSetDepthBounds(c, n->dbr[0], n->dbr[1]); sent++; }
+#undef RDIFF
+        g_rc_sh.dsh = *n; g_rc_sh.dsh_ok = 1;
+        g_rc_sh.sent += sent; g_rc_sh.kept += 23 - sent;
+    }
+    if (fl & RCDP_DYN3) {
+        const DynSh3 *n = (const DynSh3 *)q;
+        q += (sizeof(DynSh3) + 7u) & ~7u;
+        uint32_t cnt = g_rc_sh.max_col;
+        int all = !g_rc_sh.dsh3_ok || !dsh, sent = 0;
+        const DynSh3 *o = &g_rc_sh.dsh3;
+        if (all || memcmp(n->en, o->en, sizeof n->en)) { vkCmdSetColorBlendEnableEXT(c, 0, cnt, n->en); sent++; }
+        if (all || memcmp(n->eq, o->eq, sizeof n->eq) || memcmp(n->adv, o->adv, sizeof n->adv)) {
+            vkCmdSetColorBlendEquationEXT(c, 0, cnt, n->eq); sent++;
+            for (uint32_t i = 0; i < cnt; i++) if (n->adv[i][0]) {
+                static const uint8_t op[46] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 35, 36, 37, 38, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 39, 40, 22, 41, 23, 24, 42, 25, 26, 27, 28, 29, 30, 43, 44, 45, 31, 32, 33, 34};
+                unsigned m = n->adv[i][0], f = n->adv[i][1];
+                VkColorBlendAdvancedEXT a = {(VkBlendOp)(VK_BLEND_OP_ZERO_EXT + op[m - 5]), (f >> 5) & 1, VK_TRUE, (VkBlendOverlapEXT)((f >> 3) & 3), (f >> 6) & 1};
+                vkCmdSetColorBlendAdvancedEXT(c, i, 1, &a);
+            }
+        }
+        if (all || memcmp(n->wm, o->wm, sizeof n->wm)) { vkCmdSetColorWriteMaskEXT(c, 0, cnt, n->wm); sent++; }
+        if (all || n->poly != o->poly) { vkCmdSetPolygonModeEXT(c, (VkPolygonMode)n->poly); sent++; }
+        if (g_rc_sh.has_a2c && (all || n->a2c != o->a2c)) { vkCmdSetAlphaToCoverageEnableEXT(c, n->a2c); sent++; }
+        if (all || n->smask != o->smask || n->samples != o->samples) { VkSampleMask m[2] = {n->smask, 0}; vkCmdSetSampleMaskEXT(c, (VkSampleCountFlagBits)n->samples, m); sent++; }
+        if (g_rc_sh.has_dc && (all || n->dclamp != o->dclamp)) { vkCmdSetDepthClampEnableEXT(c, n->dclamp); sent++; }
+        g_rc_sh.dsh3 = *n; g_rc_sh.dsh3_ok = 1;
+        g_rc_sh.sent += sent; g_rc_sh.kept += 7 - sent;
+    }
+    if ((int)pk->vtopo != g_rc_sh.topo || !dsh) { vkCmdSetPrimitiveTopology(c, (VkPrimitiveTopology)pk->vtopo); g_rc_sh.topo = (int)pk->vtopo; g_rc_sh.sent++; } else g_rc_sh.kept++;
+    if ((int)pk->rst != g_rc_sh.rst || !dsh) { vkCmdSetPrimitiveRestartEnable(c, pk->rst); g_rc_sh.rst = (int)pk->rst; g_rc_sh.sent++; } else g_rc_sh.kept++;
+    if (fl & RCDP_VI) {
+        size_t bsz = (size_t)pk->vnb * sizeof(VkVertexInputBindingDescription2EXT);
+        size_t asz = (size_t)pk->vna * sizeof(VkVertexInputAttributeDescription2EXT);
+        const VkVertexInputBindingDescription2EXT *vbd = (const VkVertexInputBindingDescription2EXT *)q;
+        const VkVertexInputAttributeDescription2EXT *vad = (const VkVertexInputAttributeDescription2EXT *)(q + bsz);
+        q += (bsz + asz + 7u) & ~7u;
+        if (g_rc_sh.has_vids) {
+            if (!dsh || !g_rc_sh.vi_ok || g_rc_sh.vi_ver != pk->vi_ver || g_rc_sh.vi_pres != pk->vi_pres) {
+                vkCmdSetVertexInputEXT(c, pk->vnb, vbd, pk->vna, vad);
+                g_rc_sh.vi_ver = pk->vi_ver; g_rc_sh.vi_pres = pk->vi_pres; g_rc_sh.vi_ok = 1; g_rc_sh.sent++;
+            } else g_rc_sh.kept++;
+        }
+    } else if (g_rc_sh.has_vids) {
+        g_rc_sh.kept++;
+    }
+    if (fl & RCDP_VB) {
+        const VkBuffer *vb = (const VkBuffer *)q;
+        const VkDeviceSize *vo = (const VkDeviceSize *)(q + 8u * pk->vnb);
+        q += 16u * pk->vnb;
+        if (!dsh || !g_rc_sh.vb_ok || g_rc_sh.vnb != pk->vnb || memcmp(g_rc_sh.vb, vb, 8u * pk->vnb) || memcmp(g_rc_sh.vo, vo, 8u * pk->vnb)) {
+            vkCmdBindVertexBuffers(c, 0, pk->vnb, vb, vo);
+            g_rc_sh.vnb = pk->vnb; memcpy(g_rc_sh.vb, vb, 8u * pk->vnb); memcpy(g_rc_sh.vo, vo, 8u * pk->vnb); g_rc_sh.vb_ok = 1; g_rc_sh.sent++;
+        } else g_rc_sh.kept++;
+    }
+    VkDescriptorSet sets[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    if (fl & RCDP_SET0) {
+        const BufRef *bufs = (const BufRef *)q;
+        size_t bbytes = (size_t)pk->nbuf * sizeof(BufRef);
+        q += bbytes;
+        if (dsh && g_rc_sh.bset != VK_NULL_HANDLE && g_rc_sh.bset_ut == pk->ut0 &&
+            g_rc_sh.bset_lay == pk->layout && g_rc_sh.bset_n == (int)pk->nbuf &&
+            !memcmp(g_rc_sh.bset_bufs, bufs, bbytes)) {
+            g_rc_sh.kept++;
+        } else {
+            if (g_rc_sh.buf_used >= g_rc_sh.buf_cap) { fprintf(stderr, "nvn_vk_rec: fatal: buf descriptor arena exhausted (%u/%u)\n", g_rc_sh.buf_used, g_rc_sh.buf_cap); abort(); }
+            sets[0] = g_rc_sh.buf_sets[g_rc_sh.buf_used++];
+            vkUpdateDescriptorSetWithTemplate(V.device, sets[0], pk->ut0, bufs);
+            if (pk->layout != g_rc_sh.tset_lay) g_rc_sh.tset = VK_NULL_HANDLE;
+            g_rc_sh.bset = sets[0]; g_rc_sh.bset_ut = pk->ut0; g_rc_sh.bset_lay = pk->layout; g_rc_sh.bset_n = (int)pk->nbuf;
+            memcpy(g_rc_sh.bset_bufs, bufs, bbytes);
+        }
+    }
+    if (fl & RCDP_SET1) {
+        const DTex *dtex = (const DTex *)q;
+        size_t tbytes = (size_t)pk->ndtex * sizeof(DTex);
+        q += tbytes;
+        if (dsh && g_rc_sh.tset != VK_NULL_HANDLE && g_rc_sh.tset_lay == pk->layout &&
+            g_rc_sh.tset_dl == pk->dl1 && g_rc_sh.tset_n == (int)pk->ndtex && g_rc_sh.tset_nsv == (int)pk->nsv &&
+            !memcmp(g_rc_sh.tset_sv, pk->sv, (size_t)pk->nsv * sizeof pk->sv[0]) &&
+            !memcmp(g_rc_sh.tset_list, dtex, tbytes)) {
+            g_rc_sh.sets_reused++; g_rc_sh.kept++;
+        } else {
+#define RTSK(v) (key = (key ^ (uint64_t)(v)) * 0x9E3779B97F4A7C15ull, key ^= key >> 29)
+            uint64_t key = pk->tbind_key;
+            for (int i = 0; i < (int)pk->ndtex; i++) { RTSK((uintptr_t)dtex[i].view); RTSK((uintptr_t)dtex[i].smp); RTSK(dtex[i].layout); }
+#undef RTSK
+            if (!key) key = 1;
+            unsigned slot;
+            for (slot = (unsigned)key & 4095u; g_rc_sh.tset_tab[slot].gen == g_rc_sh.tset_gen && g_rc_sh.tset_tab[slot].key != key; slot = (slot + 1u) & 4095u) {}
+            int hit = g_rc_sh.tset_tab[slot].gen == g_rc_sh.tset_gen && g_rc_sh.tset_tab[slot].key == key;
+            if (hit && (g_rc_sh.tset_tab[slot].dl != pk->dl1 || g_rc_sh.tset_tab[slot].ut1 != pk->ut1 || g_rc_sh.tset_tab[slot].n != (int)pk->ndtex || memcmp(&g_rc_sh.tset_pool[g_rc_sh.tset_tab[slot].off], dtex, tbytes))) {
+                hit = 0; g_rc_sh.tset_collisions++; slot = 4096u;
+            }
+            if (hit) {
+                sets[1] = g_rc_sh.tset_tab[slot].set; g_rc_sh.sets_reused++;
+            } else {
+                if (g_rc_sh.tex_used >= g_rc_sh.tex_cap) { fprintf(stderr, "nvn_vk_rec: fatal: tex descriptor arena exhausted (%u/%u)\n", g_rc_sh.tex_used, g_rc_sh.tex_cap); abort(); }
+                sets[1] = g_rc_sh.tex_sets[g_rc_sh.tex_used++];
+                vkUpdateDescriptorSetWithTemplate(V.device, sets[1], pk->ut1, dtex);
+                if (slot < 4096u && g_rc_sh.tset_used < 3000 && g_rc_sh.tset_list_used + (int)pk->ndtex <= 32768) {
+                    g_rc_sh.tset_tab[slot].key = key; g_rc_sh.tset_tab[slot].set = sets[1]; g_rc_sh.tset_tab[slot].ut1 = pk->ut1; g_rc_sh.tset_tab[slot].gen = g_rc_sh.tset_gen;
+                    g_rc_sh.tset_tab[slot].dl = pk->dl1; g_rc_sh.tset_tab[slot].n = (int)pk->ndtex; g_rc_sh.tset_tab[slot].off = g_rc_sh.tset_list_used;
+                    memcpy(&g_rc_sh.tset_pool[g_rc_sh.tset_list_used], dtex, tbytes);
+                    g_rc_sh.tset_list_used += (int)pk->ndtex; g_rc_sh.tset_used++;
+                }
+            }
+            if (!dsh || sets[1] != g_rc_sh.tset || pk->layout != g_rc_sh.tset_lay) {
+                uint32_t first = sets[0] ? 0u : 1u;
+                if (first == 1u && pk->layout != g_rc_sh.bset_lay) g_rc_sh.bset = VK_NULL_HANDLE;
+                vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pk->layout, first, 2u - first, sets + first, 0, NULL);
+                sets[0] = VK_NULL_HANDLE;
+                g_rc_sh.tset = sets[1]; g_rc_sh.tset_lay = pk->layout; g_rc_sh.tset_dl = pk->dl1; g_rc_sh.tset_n = (int)pk->ndtex; g_rc_sh.tset_nsv = (int)pk->nsv;
+                memcpy(g_rc_sh.tset_sv, pk->sv, (size_t)pk->nsv * sizeof pk->sv[0]);
+                memcpy(g_rc_sh.tset_list, dtex, tbytes);
+                g_rc_sh.sent++;
+            } else {
+                g_rc_sh.tset_dl = pk->dl1; g_rc_sh.tset_n = (int)pk->ndtex; g_rc_sh.tset_nsv = (int)pk->nsv;
+                memcpy(g_rc_sh.tset_sv, pk->sv, (size_t)pk->nsv * sizeof pk->sv[0]);
+                memcpy(g_rc_sh.tset_list, dtex, tbytes);
+                g_rc_sh.kept++;
+            }
+        }
+    }
+    if (sets[0]) vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pk->layout, 0, 1, sets, 0, NULL);
+    if (fl & RCDP_PC) {
+        if (!dsh || !g_rc_sh.pc.ok || g_rc_sh.pc.layout != pk->layout ||
+            g_rc_sh.pc.pc[0] != pk->pc[0] || g_rc_sh.pc.pc[1] != pk->pc[1] || g_rc_sh.pc.pc[2] != pk->pc[2] || g_rc_sh.pc.pc[3] != pk->pc[3] || g_rc_sh.pc.pc[4] != pk->pc[4]) {
+            vkCmdPushConstants(c, pk->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 20, pk->pc);
+            memcpy(g_rc_sh.pc.pc, pk->pc, sizeof g_rc_sh.pc.pc); g_rc_sh.pc.layout = pk->layout; g_rc_sh.pc.ok = 1; g_rc_sh.sent++;
+        } else g_rc_sh.kept++;
+    }
+    (void)q;
+}
 static void rc_run(const RcHdr *h) {
     const uint8_t *p = (const uint8_t *)(h + 1);
     VkCommandBuffer c; memcpy(&c, p, sizeof c); p += 8;
     const uint32_t *u = (const uint32_t *)p;
     switch (h->op) {
-    case RC_G1: { RcG1 f; memcpy(&f, p, 8); f(c, u[2]); break; }
-    case RC_G2: { RcG2 f; memcpy(&f, p, 8); f(c, u[2], u[3]); break; }
+    case RC_G1: { RcG1 f; memcpy(&f, p, 8); f(c, u[2]); g_rc_sh.dsh_ok = g_rc_sh.dsh3_ok = 0; g_rc_sh.topo = g_rc_sh.rst = -1; break; }
+    case RC_G2: { RcG2 f; memcpy(&f, p, 8); f(c, u[2], u[3]); g_rc_sh.dsh_ok = 0; break; }
     case RC_PIPE: { VkPipeline pl; memcpy(&pl, p + 8, 8); vkCmdBindPipeline(c, (VkPipelineBindPoint)u[0], pl); break; }
-    case RC_VIN: vkCmdSetVertexInputEXT(c, u[0], (const VkVertexInputBindingDescription2EXT *)(p + 8), u[1], (const VkVertexInputAttributeDescription2EXT *)(p + 8 + u[0] * sizeof(VkVertexInputBindingDescription2EXT))); break;
-    case RC_VB: vkCmdBindVertexBuffers(c, u[0], u[1], (const VkBuffer *)(p + 8), (const VkDeviceSize *)(p + 8 + 8 * u[1])); break;
+    case RC_VIN: vkCmdSetVertexInputEXT(c, u[0], (const VkVertexInputBindingDescription2EXT *)(p + 8), u[1], (const VkVertexInputAttributeDescription2EXT *)(p + 8 + u[0] * sizeof(VkVertexInputBindingDescription2EXT))); g_rc_sh.vi_ok = 0; break;
+    case RC_VB: vkCmdBindVertexBuffers(c, u[0], u[1], (const VkBuffer *)(p + 8), (const VkDeviceSize *)(p + 8 + 8 * u[1])); g_rc_sh.vb_ok = 0; break;
     case RC_PUSH: {                                         /* per write 16 bytes (binding, element, count, type and kind), then its infos */
         VkPipelineLayout lay; memcpy(&lay, p + 16, 8);
         VkWriteDescriptorSet w[64];
@@ -72,10 +338,11 @@ static void rc_run(const RcHdr *h) {
             else { w[i].pBufferInfo = (const VkDescriptorBufferInfo *)q; q += e[2] * sizeof(VkDescriptorBufferInfo); }
         }
         vkCmdPushDescriptorSetKHR(c, (VkPipelineBindPoint)u[0], lay, u[1], u[2], w);
+        if ((VkPipelineBindPoint)u[0] == VK_PIPELINE_BIND_POINT_GRAPHICS) { g_rc_sh.bset = VK_NULL_HANDLE; g_rc_sh.tset = VK_NULL_HANDLE; }
         break; }
-    case RC_SETS: { VkPipelineLayout lay; memcpy(&lay, p + 16, 8); vkCmdBindDescriptorSets(c, (VkPipelineBindPoint)u[0], lay, u[1], u[2], (const VkDescriptorSet *)(p + 24), u[3], (const uint32_t *)(p + 24 + 8 * u[2])); break; }
-    case RC_PC: { VkPipelineLayout lay; memcpy(&lay, p + 16, 8); vkCmdPushConstants(c, lay, u[0], u[1], u[2], p + 24); break; }
-    case RC_IB: { VkBuffer b; VkDeviceSize o; memcpy(&b, p + 8, 8); memcpy(&o, p + 16, 8); vkCmdBindIndexBuffer(c, b, o, (VkIndexType)u[0]); break; }
+    case RC_SETS: { VkPipelineLayout lay; memcpy(&lay, p + 16, 8); vkCmdBindDescriptorSets(c, (VkPipelineBindPoint)u[0], lay, u[1], u[2], (const VkDescriptorSet *)(p + 24), u[3], (const uint32_t *)(p + 24 + 8 * u[2])); if ((VkPipelineBindPoint)u[0] == VK_PIPELINE_BIND_POINT_GRAPHICS) { g_rc_sh.bset = VK_NULL_HANDLE; g_rc_sh.tset = VK_NULL_HANDLE; } break; }
+    case RC_PC: { VkPipelineLayout lay; memcpy(&lay, p + 16, 8); vkCmdPushConstants(c, lay, u[0], u[1], u[2], p + 24); g_rc_sh.pc.ok = 0; break; }
+    case RC_IB: { VkBuffer b; VkDeviceSize o; memcpy(&b, p + 8, 8); memcpy(&o, p + 16, 8); vkCmdBindIndexBuffer(c, b, o, (VkIndexType)u[0]); g_rc_sh.ib_ok = 0; break; }
     case RC_DRAW: vkCmdDraw(c, u[0], u[1], u[2], u[3]); break;
     case RC_DRAWX: vkCmdDrawIndexed(c, u[0], u[1], u[2], (int32_t)u[3], u[4]); break;
     case RC_IND: case RC_INDX: { VkBuffer b; VkDeviceSize o; memcpy(&b, p + 8, 8); memcpy(&o, p + 16, 8); if (h->op == RC_IND) vkCmdDrawIndirect(c, b, o, u[0], u[1]); else vkCmdDrawIndexedIndirect(c, b, o, u[0], u[1]); break; }
@@ -83,19 +350,19 @@ static void rc_run(const RcHdr *h) {
         VkBuffer b, cb; VkDeviceSize o, co; memcpy(&b, p + 8, 8); memcpy(&o, p + 16, 8); memcpy(&cb, p + 24, 8); memcpy(&co, p + 32, 8);
         if (h->op == RC_INDC) vkCmdDrawIndirectCount_(c, b, o, cb, co, u[0], u[1]); else vkCmdDrawIndexedIndirectCount_(c, b, o, cb, co, u[0], u[1]);
         break; }
-    case RC_VP: vkCmdSetViewport(c, u[0], u[1], (const VkViewport *)(p + 8)); break;
-    case RC_SC: vkCmdSetScissor(c, u[0], u[1], (const VkRect2D *)(p + 8)); break;
-    case RC_POLY: vkCmdSetPolygonModeEXT(c, (VkPolygonMode)u[0]); break;
-    case RC_LW: { float w; memcpy(&w, p, 4); vkCmdSetLineWidth(c, w); break; }
-    case RC_DBND: { float f[2]; memcpy(f, p, 8); vkCmdSetDepthBounds(c, f[0], f[1]); break; }
-    case RC_DBIAS: { float f[3]; memcpy(f, p, 12); vkCmdSetDepthBias(c, f[0], f[1], f[2]); break; }
-    case RC_BC: { float f[4]; memcpy(f, p, 16); vkCmdSetBlendConstants(c, f); break; }
-    case RC_SOP: vkCmdSetStencilOp(c, (VkStencilFaceFlags)u[0], (VkStencilOp)u[1], (VkStencilOp)u[2], (VkStencilOp)u[3], (VkCompareOp)u[4]); break;
-    case RC_CBE: vkCmdSetColorBlendEnableEXT(c, u[0], u[1], (const VkBool32 *)(p + 8)); break;
-    case RC_CBEQ: vkCmdSetColorBlendEquationEXT(c, u[0], u[1], (const VkColorBlendEquationEXT *)(p + 8)); break;
-    case RC_CBADV: vkCmdSetColorBlendAdvancedEXT(c, u[0], u[1], (const VkColorBlendAdvancedEXT *)(p + 8)); break;
-    case RC_CWM: vkCmdSetColorWriteMaskEXT(c, u[0], u[1], (const VkColorComponentFlags *)(p + 8)); break;
-    case RC_SMASK: vkCmdSetSampleMaskEXT(c, (VkSampleCountFlagBits)u[0], (const VkSampleMask *)(p + 4)); break;
+    case RC_VP: vkCmdSetViewport(c, u[0], u[1], (const VkViewport *)(p + 8)); g_rc_sh.dsh_ok = 0; break;
+    case RC_SC: vkCmdSetScissor(c, u[0], u[1], (const VkRect2D *)(p + 8)); g_rc_sh.dsh_ok = 0; break;
+    case RC_POLY: vkCmdSetPolygonModeEXT(c, (VkPolygonMode)u[0]); g_rc_sh.dsh3_ok = 0; break;
+    case RC_LW: { float w; memcpy(&w, p, 4); vkCmdSetLineWidth(c, w); g_rc_sh.dsh_ok = 0; break; }
+    case RC_DBND: { float f[2]; memcpy(f, p, 8); vkCmdSetDepthBounds(c, f[0], f[1]); g_rc_sh.dsh_ok = 0; break; }
+    case RC_DBIAS: { float f[3]; memcpy(f, p, 12); vkCmdSetDepthBias(c, f[0], f[1], f[2]); g_rc_sh.dsh_ok = 0; break; }
+    case RC_BC: { float f[4]; memcpy(f, p, 16); vkCmdSetBlendConstants(c, f); g_rc_sh.dsh_ok = 0; break; }
+    case RC_SOP: vkCmdSetStencilOp(c, (VkStencilFaceFlags)u[0], (VkStencilOp)u[1], (VkStencilOp)u[2], (VkStencilOp)u[3], (VkCompareOp)u[4]); g_rc_sh.dsh_ok = 0; break;
+    case RC_CBE: vkCmdSetColorBlendEnableEXT(c, u[0], u[1], (const VkBool32 *)(p + 8)); g_rc_sh.dsh3_ok = 0; break;
+    case RC_CBEQ: vkCmdSetColorBlendEquationEXT(c, u[0], u[1], (const VkColorBlendEquationEXT *)(p + 8)); g_rc_sh.dsh3_ok = 0; break;
+    case RC_CBADV: vkCmdSetColorBlendAdvancedEXT(c, u[0], u[1], (const VkColorBlendAdvancedEXT *)(p + 8)); g_rc_sh.dsh3_ok = 0; break;
+    case RC_CWM: vkCmdSetColorWriteMaskEXT(c, u[0], u[1], (const VkColorComponentFlags *)(p + 8)); g_rc_sh.dsh3_ok = 0; break;
+    case RC_SMASK: vkCmdSetSampleMaskEXT(c, (VkSampleCountFlagBits)u[0], (const VkSampleMask *)(p + 4)); g_rc_sh.dsh3_ok = 0; break;
     case RC_UPDT: {
         VkDescriptorSet set; VkDescriptorUpdateTemplate ut;
         memcpy(&set, p, 8); memcpy(&ut, p + 8, 8);
@@ -128,6 +395,82 @@ static void rc_run(const RcHdr *h) {
         const VkClearRect *pr = (const VkClearRect *)q;
         vkCmdClearAttachments(c, u[0], pa, u[1], pr);
         break; }
+    case RC_DISPATCH:
+        vkCmdDispatch(c, u[0], u[1], u[2]);
+        break;
+    case RC_COPY_BUF: {
+        VkBuffer src, dst; memcpy(&src, p, 8); memcpy(&dst, p + 8, 8);
+        vkCmdCopyBuffer(c, src, dst, u[4], (const VkBufferCopy *)(p + 24));
+        break; }
+    case RC_UPD_BUF: {
+        VkBuffer dst; VkDeviceSize off; memcpy(&dst, p, 8); memcpy(&off, p + 8, 8);
+        vkCmdUpdateBuffer(c, dst, off, (VkDeviceSize)u[4], p + 24);
+        break; }
+    case RC_COPY_B2I: {
+        VkBuffer src; VkImage dst; memcpy(&src, p, 8); memcpy(&dst, p + 8, 8);
+        vkCmdCopyBufferToImage(c, src, dst, (VkImageLayout)u[4], u[5], (const VkBufferImageCopy *)(p + 24));
+        break; }
+    case RC_COPY_I2B: {
+        VkImage src; VkBuffer dst; memcpy(&src, p, 8); memcpy(&dst, p + 8, 8);
+        vkCmdCopyImageToBuffer(c, src, (VkImageLayout)u[4], dst, u[5], (const VkBufferImageCopy *)(p + 24));
+        break; }
+    case RC_COPY_IMG: {
+        VkImage src, dst; memcpy(&src, p, 8); memcpy(&dst, p + 8, 8);
+        vkCmdCopyImage(c, src, (VkImageLayout)u[4], dst, (VkImageLayout)u[5], u[6], (const VkImageCopy *)(p + 32));
+        break; }
+    case RC_BLIT_IMG: {
+        VkImage src, dst; memcpy(&src, p, 8); memcpy(&dst, p + 8, 8);
+        vkCmdBlitImage(c, src, (VkImageLayout)u[4], dst, (VkImageLayout)u[5], u[7], (const VkImageBlit *)(p + 32), (VkFilter)u[6]);
+        break; }
+    case RC_CLR_COL: {
+        VkImage img; VkClearColorValue cv; memcpy(&img, p, 8); memcpy(&cv, p + 16, sizeof cv);
+        vkCmdClearColorImage(c, img, (VkImageLayout)u[2], &cv, u[3], (const VkImageSubresourceRange *)(p + 32));
+        break; }
+    case RC_CLR_DS: {
+        VkImage img; VkClearDepthStencilValue cv; memcpy(&img, p, 8); memcpy(&cv, p + 16, sizeof cv);
+        vkCmdClearDepthStencilImage(c, img, (VkImageLayout)u[2], &cv, u[3], (const VkImageSubresourceRange *)(p + 24));
+        break; }
+    case RC_RESOLVE_IMG: {
+        VkImage src, dst; memcpy(&src, p, 8); memcpy(&dst, p + 8, 8);
+        vkCmdResolveImage(c, src, (VkImageLayout)u[4], dst, (VkImageLayout)u[5], u[6], (const VkImageResolve *)(p + 32));
+        break; }
+    case RC_WR_TS: {
+        VkQueryPool qp; memcpy(&qp, p, 8);
+        vkCmdWriteTimestamp(c, (VkPipelineStageFlagBits)u[2], qp, u[3]);
+        break; }
+    case RC_RST_QP: {
+        VkQueryPool qp; memcpy(&qp, p, 8);
+        vkCmdResetQueryPool(c, qp, u[2], u[3]);
+        break; }
+    case RC_SLOT_BEGIN: {
+        const RcSlotCfg *sc = (const RcSlotCfg *)p;
+        g_rc_sh.buf_sets = sc->buf_sets; g_rc_sh.buf_cap = sc->buf_cap; g_rc_sh.buf_used = 0;
+        g_rc_sh.tex_sets = sc->tex_sets; g_rc_sh.tex_cap = sc->tex_cap; g_rc_sh.tex_used = 0;
+        g_rc_sh.dsh_en = sc->dsh_en; g_rc_sh.has_db = sc->has_db; g_rc_sh.has_dc = sc->has_dc;
+        g_rc_sh.has_a2c = sc->has_a2c; g_rc_sh.has_vids = sc->has_vids; g_rc_sh.max_col = sc->max_col;
+        if (++g_rc_sh.tset_gen == 0) { memset(g_rc_sh.tset_tab, 0, sizeof g_rc_sh.tset_tab); g_rc_sh.tset_gen = 1; }
+        g_rc_sh.tset_used = 0; g_rc_sh.tset_list_used = 0;
+        rc_sh_forget();
+        break; }
+    case RC_SLOT_SETS: {
+        const RcSlotCfg *sc = (const RcSlotCfg *)p;
+        g_rc_sh.buf_sets = sc->buf_sets; g_rc_sh.buf_cap = sc->buf_cap; g_rc_sh.buf_used = sc->buf_used;
+        g_rc_sh.tex_sets = sc->tex_sets; g_rc_sh.tex_cap = sc->tex_cap; g_rc_sh.tex_used = sc->tex_used;
+        break; }
+    case RC_FORGET:
+        rc_sh_forget();
+        break;
+    case RC_IB_SH: {
+        VkBuffer b; VkDeviceSize o; memcpy(&b, p + 8, 8); memcpy(&o, p + 16, 8);
+        VkIndexType it = (VkIndexType)u[0];
+        if (!g_rc_sh.dsh_en || !g_rc_sh.ib_ok || g_rc_sh.ib != b || g_rc_sh.iboff != o || g_rc_sh.it != it) {
+            vkCmdBindIndexBuffer(c, b, o, it);
+            g_rc_sh.ib = b; g_rc_sh.iboff = o; g_rc_sh.it = it; g_rc_sh.ib_ok = 1; g_rc_sh.sent++;
+        } else g_rc_sh.kept++;
+        break; }
+    case RC_DRAW_PACK:
+        rc_run_draw_pack(c, p);
+        break;
     }
 }
 static DWORD WINAPI rc_thread(LPVOID arg) {
@@ -191,14 +534,31 @@ static void rc_pub(void) {                              /* forced publish: hands
 static void rc_pub_draw(void) {                         /* batched publish after a completed draw entry */
     if (++g_rq.draws >= 4 || g_rq.wr - g_rq.pub >= 8192) rc_pub();
 }
+static void rc_pub_bytes(void) {                        /* byte-threshold publish for non-draw transfer/dispatch bursts */
+    if (g_rq.wr - g_rq.pub >= 8192) rc_pub();
+}
 /* The queue is empty and its last command made: the caller may record, end or hand over a command buffer. */
 static void rc_flush(void) {
     if (g_rc_on <= 0) return;
     rc_pub();
     g_rc_flushes++;
-    if (__atomic_load_n(&g_rq.tail, __ATOMIC_ACQUIRE) == g_rq.wr) return;
-    g_rc_waits++;
-    while (__atomic_load_n(&g_rq.tail, __ATOMIC_ACQUIRE) != g_rq.wr) YieldProcessor();
+    if (__atomic_load_n(&g_rq.tail, __ATOMIC_ACQUIRE) != g_rq.wr) {
+        LARGE_INTEGER t0, t1;
+        QueryPerformanceCounter(&t0);
+        g_rc_waits++;
+        while (__atomic_load_n(&g_rq.tail, __ATOMIC_ACQUIRE) != g_rq.wr) YieldProcessor();
+        QueryPerformanceCounter(&t1);
+        g_rq.wait_ticks += t1.QuadPart - t0.QuadPart;
+    }
+    /* Worker is idle: invalidate graphics state shadows so direct Vulkan calls after rc_flush cannot leave stale state. */
+    rc_sh_forget();
+    g_rc_vi_ok = 0;
+    g_rc_need_dyn = 1;
+}
+static int rc_dp_on(void) {
+    if (!rc_on()) return 0;
+    if (g_rc_dp_on < 0) { const char *e = getenv("AG_VK_DRAWPACK"); g_rc_dp_on = !e || atoi(e) != 0; }
+    return g_rc_dp_on;
 }
 static void rc_shutdown(void) {
     if (g_rc_on > 0) {
@@ -211,8 +571,12 @@ static void rc_shutdown(void) {
         free(g_rc_buf); g_rc_buf = NULL;
         g_rc_stop = 0;
         memset(&g_rq, 0, sizeof g_rq);
+        memset(&g_rc_sh, 0, sizeof g_rc_sh);
+        g_rc_vi_ok = 0;
+        g_rc_need_dyn = 1;
     }
     g_rc_on = -1;
+    g_rc_dp_on = -1;
 }
 static void rc_room(uint64_t end) {
     while (end - g_rq.tail_seen > RC_BYTES) { rc_pub(); g_rq.tail_seen = __atomic_load_n(&g_rq.tail, __ATOMIC_ACQUIRE); if (end - g_rq.tail_seen > RC_BYTES) YieldProcessor(); }
@@ -410,6 +774,7 @@ static void rc_PipelineBarrier(VkCommandBuffer c, VkPipelineStageFlags src, VkPi
     if (nm) { size_t k = nm * sizeof(VkMemoryBarrier); memcpy(q, pm, k); q += k; }
     if (nb) { size_t k = nb * sizeof(VkBufferMemoryBarrier); memcpy(q, pb, k); q += k; }
     if (ni) { size_t k = ni * sizeof(VkImageMemoryBarrier); memcpy(q, pi, k); }
+    rc_pub_bytes();
     return;
 sync:
     rc_flush(); vkCmdPipelineBarrier(c, src, dst, dep, nm, pm, nb, pb, ni, pi);
@@ -425,6 +790,166 @@ static void rc_ClearAttachments(VkCommandBuffer c, uint32_t na, const VkClearAtt
     uint8_t *q = p + 8;
     size_t ka = na * sizeof(VkClearAttachment); memcpy(q, pa, ka); q += ka;
     memcpy(q, pr, nr * sizeof(VkClearRect));
+    rc_pub_bytes();
+}
+static void rc_Dispatch(VkCommandBuffer c, uint32_t gx, uint32_t gy, uint32_t gz) {
+    if (!rc_on()) { vkCmdDispatch(c, gx, gy, gz); return; }
+    uint32_t v[3] = {gx, gy, gz};
+    memcpy(rc_put(RC_DISPATCH, c, 12), v, 12);
+    rc_pub();
+}
+static void rc_CopyBuffer(VkCommandBuffer c, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy *r) {
+    if (!n || !r) return;
+    if (!rc_on() || n > 64) { rc_flush(); vkCmdCopyBuffer(c, src, dst, n, r); return; }
+    uint8_t *p = rc_put(RC_COPY_BUF, c, 24u + n * (uint32_t)sizeof(VkBufferCopy));
+    memcpy(p, &src, 8); memcpy(p + 8, &dst, 8); memcpy(p + 16, &n, 4); memset(p + 20, 0, 4);
+    memcpy(p + 24, r, n * sizeof(VkBufferCopy));
+    rc_pub_bytes();
+}
+static void rc_UpdateBuffer(VkCommandBuffer c, VkBuffer dst, VkDeviceSize off, VkDeviceSize size, const void *data) {
+    if (!size || !data) return;
+    if (!rc_on() || size > 256u) { rc_flush(); vkCmdUpdateBuffer(c, dst, off, size, data); return; }
+    uint32_t sz = (uint32_t)size;
+    uint8_t *p = rc_put(RC_UPD_BUF, c, 24u + sz);
+    memcpy(p, &dst, 8); memcpy(p + 8, &off, 8); memcpy(p + 16, &sz, 4); memset(p + 20, 0, 4);
+    memcpy(p + 24, data, sz);
+    rc_pub_bytes();
+}
+static void rc_CopyBufferToImage(VkCommandBuffer c, VkBuffer src, VkImage dst, VkImageLayout lay, uint32_t n, const VkBufferImageCopy *r) {
+    if (!n || !r) return;
+    if (!rc_on() || n > 64) { rc_flush(); vkCmdCopyBufferToImage(c, src, dst, lay, n, r); return; }
+    uint32_t l = (uint32_t)lay;
+    uint8_t *p = rc_put(RC_COPY_B2I, c, 24u + n * (uint32_t)sizeof(VkBufferImageCopy));
+    memcpy(p, &src, 8); memcpy(p + 8, &dst, 8); memcpy(p + 16, &l, 4); memcpy(p + 20, &n, 4);
+    memcpy(p + 24, r, n * sizeof(VkBufferImageCopy));
+    rc_pub_bytes();
+}
+static void rc_CopyImageToBuffer(VkCommandBuffer c, VkImage src, VkImageLayout lay, VkBuffer dst, uint32_t n, const VkBufferImageCopy *r) {
+    if (!n || !r) return;
+    if (!rc_on() || n > 64) { rc_flush(); vkCmdCopyImageToBuffer(c, src, lay, dst, n, r); return; }
+    uint32_t l = (uint32_t)lay;
+    uint8_t *p = rc_put(RC_COPY_I2B, c, 24u + n * (uint32_t)sizeof(VkBufferImageCopy));
+    memcpy(p, &src, 8); memcpy(p + 8, &dst, 8); memcpy(p + 16, &l, 4); memcpy(p + 20, &n, 4);
+    memcpy(p + 24, r, n * sizeof(VkBufferImageCopy));
+    rc_pub_bytes();
+}
+static void rc_CopyImage(VkCommandBuffer c, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageCopy *r) {
+    if (!n || !r) return;
+    if (!rc_on() || n > 64) { rc_flush(); vkCmdCopyImage(c, src, sl, dst, dl, n, r); return; }
+    uint32_t u[4] = {(uint32_t)sl, (uint32_t)dl, n, 0};
+    uint8_t *p = rc_put(RC_COPY_IMG, c, 32u + n * (uint32_t)sizeof(VkImageCopy));
+    memcpy(p, &src, 8); memcpy(p + 8, &dst, 8); memcpy(p + 16, u, 16);
+    memcpy(p + 32, r, n * sizeof(VkImageCopy));
+    rc_pub_bytes();
+}
+static void rc_BlitImage(VkCommandBuffer c, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageBlit *r, VkFilter filt) {
+    if (!n || !r) return;
+    if (!rc_on() || n > 64) { rc_flush(); vkCmdBlitImage(c, src, sl, dst, dl, n, r, filt); return; }
+    uint32_t u[4] = {(uint32_t)sl, (uint32_t)dl, (uint32_t)filt, n};
+    uint8_t *p = rc_put(RC_BLIT_IMG, c, 32u + n * (uint32_t)sizeof(VkImageBlit));
+    memcpy(p, &src, 8); memcpy(p + 8, &dst, 8); memcpy(p + 16, u, 16);
+    memcpy(p + 32, r, n * sizeof(VkImageBlit));
+    rc_pub_bytes();
+}
+static void rc_ClearColorImage(VkCommandBuffer c, VkImage img, VkImageLayout lay, const VkClearColorValue *cv, uint32_t n, const VkImageSubresourceRange *r) {
+    if (!cv || !n || !r) return;
+    if (!rc_on() || n > 64) { rc_flush(); vkCmdClearColorImage(c, img, lay, cv, n, r); return; }
+    uint32_t u[2] = {(uint32_t)lay, n};
+    uint8_t *p = rc_put(RC_CLR_COL, c, 32u + n * (uint32_t)sizeof(VkImageSubresourceRange));
+    memcpy(p, &img, 8); memcpy(p + 8, u, 8); memcpy(p + 16, cv, sizeof *cv);
+    memcpy(p + 32, r, n * sizeof(VkImageSubresourceRange));
+    rc_pub_bytes();
+}
+static void rc_ClearDepthStencilImage(VkCommandBuffer c, VkImage img, VkImageLayout lay, const VkClearDepthStencilValue *cv, uint32_t n, const VkImageSubresourceRange *r) {
+    if (!cv || !n || !r) return;
+    if (!rc_on() || n > 64) { rc_flush(); vkCmdClearDepthStencilImage(c, img, lay, cv, n, r); return; }
+    uint32_t u[2] = {(uint32_t)lay, n};
+    uint8_t *p = rc_put(RC_CLR_DS, c, 24u + n * (uint32_t)sizeof(VkImageSubresourceRange));
+    memcpy(p, &img, 8); memcpy(p + 8, u, 8); memcpy(p + 16, cv, sizeof *cv);
+    memcpy(p + 24, r, n * sizeof(VkImageSubresourceRange));
+    rc_pub_bytes();
+}
+static void rc_ResolveImage(VkCommandBuffer c, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageResolve *r) {
+    if (!n || !r) return;
+    if (!rc_on() || n > 64) { rc_flush(); vkCmdResolveImage(c, src, sl, dst, dl, n, r); return; }
+    uint32_t u[4] = {(uint32_t)sl, (uint32_t)dl, n, 0};
+    uint8_t *p = rc_put(RC_RESOLVE_IMG, c, 32u + n * (uint32_t)sizeof(VkImageResolve));
+    memcpy(p, &src, 8); memcpy(p + 8, &dst, 8); memcpy(p + 16, u, 16);
+    memcpy(p + 32, r, n * sizeof(VkImageResolve));
+    rc_pub_bytes();
+}
+static void rc_WriteTimestamp(VkCommandBuffer c, VkPipelineStageFlagBits st, VkQueryPool qp, uint32_t q) {
+    if (!rc_on()) { vkCmdWriteTimestamp(c, st, qp, q); return; }
+    uint32_t u[2] = {(uint32_t)st, q};
+    uint8_t *p = rc_put(RC_WR_TS, c, 16);
+    memcpy(p, &qp, 8); memcpy(p + 8, u, 8);
+    rc_pub_bytes();
+}
+static void rc_ResetQueryPool(VkCommandBuffer c, VkQueryPool qp, uint32_t first, uint32_t count) {
+    if (!rc_on()) { vkCmdResetQueryPool(c, qp, first, count); return; }
+    uint32_t u[2] = {first, count};
+    uint8_t *p = rc_put(RC_RST_QP, c, 16);
+    memcpy(p, &qp, 8); memcpy(p + 8, u, 8);
+    rc_pub_bytes();
+}
+static void rc_SlotBegin(VkDescriptorSet *buf_sets, uint32_t buf_cap, VkDescriptorSet *tex_sets, uint32_t tex_cap,
+                         uint8_t dsh_en, uint8_t has_db, uint8_t has_dc, uint8_t has_a2c, uint8_t has_vids, uint8_t max_col) {
+    if (!rc_on()) return;
+    RcSlotCfg sc = {buf_sets, tex_sets, buf_cap, tex_cap, 0, 0, dsh_en, has_db, has_dc, has_a2c, has_vids, max_col, {0, 0}};
+    memcpy(rc_put(RC_SLOT_BEGIN, VK_NULL_HANDLE, (uint32_t)sizeof sc), &sc, sizeof sc);
+    g_rc_vi_ok = 0;
+    g_rc_need_dyn = 1;
+}
+static void rc_SlotSets(VkDescriptorSet *buf_sets, uint32_t buf_cap, uint32_t buf_used,
+                        VkDescriptorSet *tex_sets, uint32_t tex_cap, uint32_t tex_used) {
+    if (!rc_on()) return;
+    RcSlotCfg sc = {buf_sets, tex_sets, buf_cap, tex_cap, buf_used, tex_used, 0, 0, 0, 0, 0, 0, {0, 0}};
+    memcpy(rc_put(RC_SLOT_SETS, VK_NULL_HANDLE, (uint32_t)sizeof sc), &sc, sizeof sc);
+}
+static void rc_Forget(void) {
+    if (g_rc_on <= 0) return;
+    rc_put(RC_FORGET, VK_NULL_HANDLE, 0);
+    g_rc_vi_ok = 0;
+    g_rc_need_dyn = 1;
+}
+static void rc_BindIndexBufferSh(VkCommandBuffer c, VkBuffer buf, VkDeviceSize off, VkIndexType t) {
+    if (!rc_on()) { vkCmdBindIndexBuffer(c, buf, off, t); return; }
+    uint8_t *p = rc_put(RC_IB_SH, c, 24);
+    uint32_t v = (uint32_t)t;
+    memcpy(p, &v, 4); memset(p + 4, 0, 4); memcpy(p + 8, &buf, 8); memcpy(p + 16, &off, 8);
+}
+static void rc_DrawPack(VkCommandBuffer c, const RcDrawPack *pk,
+                        const DynSh *dyn, const DynSh3 *dyn3,
+                        const VkVertexInputBindingDescription2EXT *vbd, const VkVertexInputAttributeDescription2EXT *vad,
+                        const VkBuffer *vb, const VkDeviceSize *vo,
+                        const BufRef *bufs, const DTex *dtex) {
+    uint32_t fl = pk->flags;
+    uint32_t dyn_sz = (fl & RCDP_DYN) ? (uint32_t)((sizeof(DynSh) + 7u) & ~7u) : 0u;
+    uint32_t dyn3_sz = (fl & RCDP_DYN3) ? (uint32_t)((sizeof(DynSh3) + 7u) & ~7u) : 0u;
+    uint32_t bsz = (fl & RCDP_VI) ? (uint32_t)pk->vnb * (uint32_t)sizeof(*vbd) : 0u;
+    uint32_t asz = (fl & RCDP_VI) ? (uint32_t)pk->vna * (uint32_t)sizeof(*vad) : 0u;
+    uint32_t vi_sz = (fl & RCDP_VI) ? ((bsz + asz + 7u) & ~7u) : 0u;
+    uint32_t vb_sz = (fl & RCDP_VB) ? 16u * pk->vnb : 0u;
+    uint32_t b0_sz = (fl & RCDP_SET0) ? (uint32_t)pk->nbuf * (uint32_t)sizeof(BufRef) : 0u;
+    uint32_t t1_sz = (fl & RCDP_SET1) ? (uint32_t)pk->ndtex * (uint32_t)sizeof(DTex) : 0u;
+    uint32_t total = (uint32_t)sizeof(RcDrawPack) + dyn_sz + dyn3_sz + vi_sz + vb_sz + b0_sz + t1_sz;
+    uint8_t *p = rc_put(RC_DRAW_PACK, c, total);
+    memcpy(p, pk, sizeof *pk);
+    uint8_t *q = p + sizeof *pk;
+    if (dyn_sz) { memcpy(q, dyn, sizeof *dyn); q += dyn_sz; }
+    if (dyn3_sz) { memcpy(q, dyn3, sizeof *dyn3); q += dyn3_sz; }
+    if (vi_sz) {
+        if (bsz) memcpy(q, vbd, bsz);
+        if (asz) memcpy(q + bsz, vad, asz);
+        q += vi_sz;
+    }
+    if (vb_sz) {
+        memcpy(q, vb, 8u * pk->vnb);
+        memcpy(q + 8u * pk->vnb, vo, 8u * pk->vnb);
+        q += vb_sz;
+    }
+    if (b0_sz) { memcpy(q, bufs, b0_sz); q += b0_sz; }
+    if (t1_sz) { memcpy(q, dtex, t1_sz); q += t1_sz; }
 }
 /* the hot calls go to the queue */
 #define vkCmdBindPipeline(...) rc_BindPipeline(__VA_ARGS__)
@@ -459,6 +984,18 @@ static void rc_ClearAttachments(VkCommandBuffer c, uint32_t na, const VkClearAtt
 #define vkCmdEndRendering(...) rc_EndRendering(__VA_ARGS__)
 #define vkCmdPipelineBarrier(...) rc_PipelineBarrier(__VA_ARGS__)
 #define vkCmdClearAttachments(...) rc_ClearAttachments(__VA_ARGS__)
+#define vkCmdDispatch(...) rc_Dispatch(__VA_ARGS__)
+#define vkCmdCopyBuffer(...) rc_CopyBuffer(__VA_ARGS__)
+#define vkCmdUpdateBuffer(...) rc_UpdateBuffer(__VA_ARGS__)
+#define vkCmdCopyBufferToImage(...) rc_CopyBufferToImage(__VA_ARGS__)
+#define vkCmdCopyImageToBuffer(...) rc_CopyImageToBuffer(__VA_ARGS__)
+#define vkCmdCopyImage(...) rc_CopyImage(__VA_ARGS__)
+#define vkCmdBlitImage(...) rc_BlitImage(__VA_ARGS__)
+#define vkCmdClearColorImage(...) rc_ClearColorImage(__VA_ARGS__)
+#define vkCmdClearDepthStencilImage(...) rc_ClearDepthStencilImage(__VA_ARGS__)
+#define vkCmdResolveImage(...) rc_ResolveImage(__VA_ARGS__)
+#define vkCmdWriteTimestamp(...) rc_WriteTimestamp(__VA_ARGS__)
+#define vkCmdResetQueryPool(...) rc_ResetQueryPool(__VA_ARGS__)
 #define vkCmdSetPrimitiveTopology(c, v) rc_g1((RcG1)vkCmdSetPrimitiveTopology, c, (uint32_t)(v))
 #define vkCmdSetPrimitiveRestartEnable(c, v) rc_g1((RcG1)vkCmdSetPrimitiveRestartEnable, c, (uint32_t)(v))
 #define vkCmdSetCullMode(c, v) rc_g1((RcG1)vkCmdSetCullMode, c, (uint32_t)(v))
@@ -477,21 +1014,9 @@ static void rc_ClearAttachments(VkCommandBuffer c, uint32_t na, const VkClearAtt
 #define vkCmdSetStencilReference(c, a, b) rc_g2((RcG2)vkCmdSetStencilReference, c, (uint32_t)(a), (uint32_t)(b))
 /* every other call that records into, begins, ends or resets a command buffer waits for the queue first */
 #define vkCmdBeginRenderPass(...) (rc_flush(), vkCmdBeginRenderPass(__VA_ARGS__))
-#define vkCmdBlitImage(...) (rc_flush(), vkCmdBlitImage(__VA_ARGS__))
-#define vkCmdClearColorImage(...) (rc_flush(), vkCmdClearColorImage(__VA_ARGS__))
-#define vkCmdClearDepthStencilImage(...) (rc_flush(), vkCmdClearDepthStencilImage(__VA_ARGS__))
-#define vkCmdCopyBuffer(...) (rc_flush(), vkCmdCopyBuffer(__VA_ARGS__))
-#define vkCmdCopyBufferToImage(...) (rc_flush(), vkCmdCopyBufferToImage(__VA_ARGS__))
-#define vkCmdCopyImage(...) (rc_flush(), vkCmdCopyImage(__VA_ARGS__))
-#define vkCmdCopyImageToBuffer(...) (rc_flush(), vkCmdCopyImageToBuffer(__VA_ARGS__))
-#define vkCmdDispatch(...) (rc_flush(), vkCmdDispatch(__VA_ARGS__))
 #define vkCmdEndRenderPass(...) (rc_flush(), vkCmdEndRenderPass(__VA_ARGS__))
-#define vkCmdResetQueryPool(...) (rc_flush(), vkCmdResetQueryPool(__VA_ARGS__))
-#define vkCmdResolveImage(...) (rc_flush(), vkCmdResolveImage(__VA_ARGS__))
 #define vkCmdSetCheckpointNV_(...) (rc_flush(), vkCmdSetCheckpointNV_(__VA_ARGS__))
-#define vkCmdUpdateBuffer(...) (rc_flush(), vkCmdUpdateBuffer(__VA_ARGS__))
 #define vkCmdWriteBufferMarkerAMD_(...) (rc_flush(), vkCmdWriteBufferMarkerAMD_(__VA_ARGS__))
-#define vkCmdWriteTimestamp(...) (rc_flush(), vkCmdWriteTimestamp(__VA_ARGS__))
 #define vkBeginCommandBuffer(...) (rc_flush(), vkBeginCommandBuffer(__VA_ARGS__))
 #define vkEndCommandBuffer(...) (rc_flush(), vkEndCommandBuffer(__VA_ARGS__))
 #define vkResetCommandBuffer(...) (rc_flush(), vkResetCommandBuffer(__VA_ARGS__))

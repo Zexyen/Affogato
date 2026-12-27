@@ -357,6 +357,10 @@ struct Ctx<'a> {
     im: &'a Image,
     starts: &'a [i64],
     eh: &'a EhInfo,
+    ro: Option<&'a super::regshadow::RoData>,
+    regshadow_mode: u8,
+    regshadow_allow: Option<&'a HashSet<i64>>,
+    const_tbl: bool,
 }
 
 /// The edits of one function's statements: the game's own (agbuild/mod.rs edit_function), then the frame counters. Returns
@@ -435,13 +439,17 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         && lines.last().is_some_and(|(_, last)| !TAILS.iter().any(|t| last.starts_with(t)));
     let census = if !is_cave && fps::census_on() { fps::sites(im, entry, end) } else { Vec::new() };
     let mut lines = lines;
-    let lifted = if f.has_br { lines.clone() } else { Vec::new() };
+    let lifted = if f.has_br || cx.const_tbl { lines.clone() } else { Vec::new() };
     let guards = if is_cave { 0 } else { port_edits(im, entry, end, &mut lines) };
     // a switched last word may fall through where the game's did not: the call to what follows, after it (dead otherwise)
     let switched_last = !is_cave && !im.switches.words.is_empty() && switch_lines(im, env, &mut f, &mut lines);
     let falls = falls || (switched_last && end < im.orig_text_end());
+    let edited: HashSet<i64> = if !lifted.is_empty() {
+        lines.iter().zip(&lifted).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect()
+    } else {
+        HashSet::new()
+    };
     let tables = if f.has_br && !is_cave {
-        let edited: HashSet<i64> = lines.iter().zip(&lifted).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect();
         super::jumptable::decode(im, entry, &lines, &edited, pads)
     } else {
         super::jumptable::Tables {
@@ -451,6 +459,20 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
             tailcalls: HashSet::new(),
         }
     };
+    if cx.const_tbl {
+        if let Some(ro) = cx.ro {
+            super::regshadow::fold_const_tbl(
+                im,
+                ro,
+                entry,
+                &mut lines,
+                pads,
+                tables.targets.as_ref(),
+                f.has_br && tables.targets.is_none(),
+                &edited,
+            );
+        }
+    }
     let use_fl = super::strip_unused_fl(f.fl, &mut lines);
     let spill = if use_fl { "fl_out(c, &fl); " } else { "" };
     for &i in &tables.tailcalls {
@@ -459,6 +481,18 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         }
     }
     let has_dispatch = f.has_br && lines.iter().any(|(_, s)| s.contains("goto L_dispatch;"));
+    let shadow = if cx.regshadow_mode != 0 && census.is_empty() {
+        // Apply whole_line scalar-write lowering before shadowing so vlow_* becomes vlow_*_l (no vput asm barrier)
+        for (_, stmt) in lines.iter_mut() {
+            if let std::borrow::Cow::Owned(w) = whole_line(stmt) {
+                *stmt = w;
+            }
+        }
+        super::regshadow::shadow_function(entry, &mut lines, cx.regshadow_mode, cx.regshadow_allow, false)
+    } else {
+        None
+    };
+    let shadow_flush = shadow.as_ref().map_or("", |s| s.flush_written.as_str());
     let mut out = String::with_capacity(lines.len() * 64);
     out += &format!(
         "void {}_{}(Ctx *c{}) {{\n  c->fn = 0x{}ULL;",
@@ -469,6 +503,9 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     );
     if use_fl {
         out += "\n  RcFlags fl = {c->N, c->Z, c->C, c->V};";
+    }
+    if let Some(sh) = &shadow {
+        out += &sh.decls;
     }
     if has_dispatch {
         out += "\n  uint64_t jt = 0;";
@@ -496,9 +533,9 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         }
     }
     if falls {
-        out += &format!("\n  {}f_{}(c); return;", spill, hx(end));
+        out += &format!("\n  {}{}f_{}(c); return;", shadow_flush, spill, hx(end));
     } else {
-        out += &format!("\n  {}return;", spill);
+        out += &format!("\n  {}{}return;", shadow_flush, spill);
     }
     if has_dispatch {
         out += "\nL_dispatch: switch (jt) {";
@@ -509,7 +546,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         for pc in cases {
             out += &format!("\n  case 0x{}ULL: goto L_{};", hx(pc), hx(pc));
         }
-        out += &format!("\n  default: {}call_indirect(c, jt); return; }}", spill);
+        out += &format!("\n  default: {}{}call_indirect(c, jt); return; }}", shadow_flush, spill);
     }
     out += "\n}";
     if two {
@@ -546,7 +583,7 @@ fn discover(im: &Image, log: &mut dyn FnMut(String)) -> Result<(EhInfo, Vec<i64>
     let in_text = |a: i64| im.base <= a && a < im.text_end() && (a & 3) == 0;
     while !pending.is_empty() {
         pending.sort_unstable();
-        let cx = Ctx { im, starts: &starts, eh: &info };
+        let cx = Ctx { im, starts: &starts, eh: &info, ro: None, regshadow_mode: 0, regshadow_allow: None, const_tbl: false };
         let results: Vec<(usize, usize, Vec<i64>)> = pending
             .par_chunks(400)
             .map(|part| {
@@ -653,10 +690,18 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     let el = || t0.elapsed().as_secs_f64();
     let (info, starts, all_funcs, total, bad) = discover(im, log)?;
     fs::create_dir_all(outdir).map_err(|e| format!("{}: {}", outdir.display(), e))?;
+    let ro = super::regshadow::RoData::from_image(im);
+    let regshadow_mode = super::regshadow::regshadow_mode();
+    let regshadow_allow = super::regshadow::regshadow_allowlist();
+    let const_tbl = super::regshadow::const_tbl_on();
     let cx = Ctx {
         im,
         starts: &starts,
         eh: &info,
+        ro: Some(&ro),
+        regshadow_mode,
+        regshadow_allow: regshadow_allow.as_ref(),
+        const_tbl,
     };
     const BUCKET: i64 = 0xC000; // one output file per 48 KB of guest code: file contents stay stable across runs
     let mut buckets: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
@@ -884,7 +929,7 @@ fn mod_switches_c(im: &Image) -> String {
 ///   p <pc> <kind> <old word> <other exit> <a> <b> <c> <d> <name>     (hex; name "-" for none)
 pub fn native_table(im: &Image, log: &mut dyn FnMut(String)) -> Result<String, String> {
     let (info, starts, all_funcs, _, _) = discover(im, &mut |_| {})?;
-    let cx = Ctx { im, starts: &starts, eh: &info };
+    let cx = Ctx { im, starts: &starts, eh: &info, ro: None, regshadow_mode: 0, regshadow_allow: None, const_tbl: false };
     let recs: Vec<Result<Vec<(i64, String)>, String>> = all_funcs
         .par_chunks(400)
         .map(|part| {

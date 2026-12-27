@@ -149,6 +149,7 @@ int nvn_front_tex_levels(const Tex *t);                                     /* l
  * caller uploads now (the texture's hash and stamps are then updated). gen: the back end's count of its own writes into
  * guest memory (finding 145: the texture's 4 MB regions are asked about again once it changes). */
 int nvn_front_tex_changed(Tex *t, uint32_t gen);
+int nvn_front_tex_clean(Tex *t, uint32_t gen);      /* non-consuming clean-only check: 1 = provably unchanged (marks checked), 0 = uncertain/changed (no commit) */
 int nvn_front_tex_cluster_hit(uint64_t addr, uint64_t size);
 /* Calls put() once per (level, layer) with tightly packed texels de-swizzled from the texture's memory; decode != 0 turns
  * every level into RGBA8 with tex_decode_rgba8 (rgba8 = 1 in the call); decode == 2 into BC3 blocks (tex_encode_bc3);
