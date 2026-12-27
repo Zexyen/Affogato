@@ -23,6 +23,7 @@ static uint64_t hk_call(Ctx *c, const NatPatch *p) { ((void (*)(Ctx *))p->sym)(c
 static uint64_t hk_callstore(Ctx *c, const NatPatch *p) { call_indirect(c, (uint64_t)p->a); wr64((uint64_t)p->b, c->x[p->c]); return 0; }
 static uint64_t hk_set32(Ctx *c, const NatPatch *p) { c->x[p->a] = (uint64_t)((uint32_t (*)(void))p->sym)(); return 0; }
 static uint64_t hk_pre(Ctx *c, const NatPatch *p) { ((void (*)(Ctx *, int, int))p->sym)(c, (int)p->a, (int)p->b); return 0; }
+static uint64_t hk_pre1(Ctx *c, const NatPatch *p) { ((void (*)(Ctx *, int))p->sym)(c, (int)p->a); return 0; }
 static uint64_t hk_guard2(Ctx *c, const NatPatch *p) { return !c->x[p->a] || !c->x[p->b]; }
 static uint64_t hk_cond(Ctx *c, const NatPatch *p) { return ((int (*)(Ctx *))p->sym)(c) != 0; }
 /* ADD / SUB / ADDS / SUBS of an immediate (32-bit), the immediate made the frames due */
@@ -57,7 +58,7 @@ static uint64_t hk_fpsfs(Ctx *c, const NatPatch *p) {
 static const struct { const char *kind; int nat, flags; uint64_t (*fn)(Ctx *, const NatPatch *); const char *sym; } g_kinds[] = {
     { "word", NAT_WORD, 0, NULL, NULL }, { "tpidr", NAT_TPIDR, 0, NULL, NULL },
     { "call", NAT_CALL, 0, hk_call, "" }, { "callstore", NAT_CALL, 0, hk_callstore, NULL },
-    { "set32", NAT_HOOK, 0, hk_set32, "" }, { "pre", NAT_HOOK, NAT_THEN, hk_pre, "" },
+    { "set32", NAT_HOOK, 0, hk_set32, "" }, { "pre", NAT_HOOK, NAT_THEN, hk_pre, "" }, { "pre1", NAT_HOOK, NAT_THEN, hk_pre1, "" },
     { "guard2", NAT_HOOK, NAT_THEN, hk_guard2, NULL }, { "cond", NAT_HOOK, NAT_THEN, hk_cond, "" },
     { "fpsci", NAT_HOOK, 0, hk_fpsci, "fps_ci" }, { "fpscf", NAT_HOOK, 0, hk_fpscf, "fps_cf" }, { "fpsfs", NAT_HOOK, 0, hk_fpsfs, "fps_fs" },
 };
