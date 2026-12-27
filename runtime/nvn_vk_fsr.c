@@ -1447,6 +1447,10 @@ static void fsr_dof_end(void) {
     }
 }
 static int fsr_is_col(const Tex *t, const VTex *vt) { return F.col && (t == F.col || (F.ran == F.frame && vt && vt == F.col_vt) || (F.post_frame == F.frame && vt && vt == F.post_vt)); }
+static int fsr_up_draw_possible(void) {
+    return g_rs_mode >= 1 && F.col && (F.luw != F.w || F.luh != F.h) && R.prog[1] &&
+           (GAME_SCENE_READER || stage_fx(&R.prog[1]->st[1]) == FX_GRAIN) && R.ncol && R.col[0].tex && fsr_want();
+}
 /* nvn_vk_draw.c resolve_sampler: a tonemap (FX_GRAIN) into a target at the picture's scale (rs_promote) reads FSR's output in place
  * of the scene colour (the 2:1 bloom reads the scene colour at its own size, see fsr_run). In a frame FSR did not run, a linear
  * enlargement of the scene colour (counted: the 1800-run line). NULL: the game's image. */
@@ -1485,7 +1489,7 @@ static VkImageView fsr_up_view(int s, Tex *t, VTex *vt, const View *view) {
 static int fsr_reads_vt(VStage *fs, Tex *want_t, VTex *want_vt) {      /* the fragment stage samples this texture (or an alias sharing its VTex) at some unit */
     for (int i = 0; fs && i < fs->nsmp; i++) {
         Tex *t = NULL; View view; SamplerParams sp;
-        if (fs->smp[i].unit < 32 && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) && t && !t->dead)
+        if (fs->smp[i].unit < 32 && (tex_lookup(1, fs->smp[i].unit, &t, &view, &sp) & 1) && t && !t->dead)
             if (t == want_t || (want_vt && t->vk == want_vt)) return 1;
     }
     return 0;
@@ -1544,7 +1548,7 @@ static void fsr_draw(VStage *fs) {
         if (F.ao_frame != F.frame && F.cam_frame == F.frame && F.depth && F.depth_frame == F.frame && !F.depth->dead && fs && R.prog[1] && stage_fx(&R.prog[1]->st[1]) == FX_RESOLVE)
             for (int i = 0; i < fs->nsmp; i++) {
                 Tex *t = NULL; View view; SamplerParams sp;
-                if (fs->smp[i].unit >= 32 || !(nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) || !t || t->dead || !t->vk || t == c) continue;
+                if (fs->smp[i].unit >= 32 || !(tex_lookup(1, fs->smp[i].unit, &t, &view, &sp) & 1) || !t || t->dead || !t->vk || t == c) continue;
                 if (t->b.width == F.depth->b.width && t->b.height == F.depth->b.height && fsr_scene_fmt(t->vk) && ((VTex *)t->vk)->samples == 1) { ao_run(t, F.depth, ao); break; }
             }
     } else if (ao && F.ao_frame != F.frame && fs && c && !c->dead && c != F.scene && F.scene && F.depth && F.depth_frame == F.frame && F.cam_frame == F.frame && !F.depth->dead && !F.scene->dead &&
@@ -1575,7 +1579,7 @@ static void fsr_draw(VStage *fs) {
         for (int i = 0; i < fs->nsmp; i++) {
             unsigned un = fs->smp[i].unit;
             Tex *t = NULL; View view; SamplerParams sp;
-            if (un >= 32 || (taa && un != (fx == FX_TAA_T1)) || !(nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][un], &t, &view, &sp) & 1) || !t || t->dead || !t->vk) continue;
+            if (un >= 32 || (taa && un != (fx == FX_TAA_T1)) || !(tex_lookup(1, un, &t, &view, &sp) & 1) || !t || t->dead || !t->vk) continue;
             if (t != c && t->b.width == F.depth->b.width && t->b.height == F.depth->b.height && fsr_scene_fmt(t->vk) && ((VTex *)t->vk)->samples == 1) {
                 fsr_run(t, F.depth, fx);
                 if (F.ran == F.frame) {            /* taa: its picture is in the second target (the first holds the history), or in the only one */
@@ -1865,6 +1869,7 @@ static int fsr_mv_pass(Tex *depth, VTex *vd, int w, int h) {
         vkCmdBeginRenderPass(R.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     } else vkCmdBeginRendering(R.cmd, &ri);
     VkPipeline bound = NULL;
+    const MvDraw *last = NULL;
     for (int i = 0; i < n; i++) {
         const MvDraw *e = &g_mvd.d[i];
         if (ring_lost(e->gen)) continue;           /* the ring overwrote its bytes since */
@@ -1875,17 +1880,25 @@ static int fsr_mv_pass(Tex *depth, VTex *vd, int w, int h) {
             wr[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, NULL, e->b[k].binding, 0, 1, e->b[k].binding < 18 ? CB_DT : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[k], NULL};
         }
         if (e->p != bound) { vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, e->p); bound = e->p; }
-        vkCmdSetViewport(R.cmd, 0, 1, &e->vp); vkCmdSetScissor(R.cmd, 0, 1, &e->sc);
-        vkCmdSetCullMode(R.cmd, e->cull); vkCmdSetFrontFace(R.cmd, (VkFrontFace)e->ff);
-        vkCmdSetPrimitiveTopology(R.cmd, (VkPrimitiveTopology)e->topo); vkCmdSetPrimitiveRestartEnable(R.cmd, e->rst);
-        vkCmdSetDepthBiasEnable(R.cmd, e->dbe); vkCmdSetDepthBias(R.cmd, e->bias[0], e->bias[1], e->bias[2]);
-        vkCmdSetVertexInputEXT(R.cmd, e->vnb, e->vbd, e->vna, e->vad);
+        if (!last) vkCmdPushConstants(R.cmd, g_mv_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 16, 24, pc);
+        if (!last || memcmp(&last->vp, &e->vp, sizeof e->vp)) vkCmdSetViewport(R.cmd, 0, 1, &e->vp);
+        if (!last || memcmp(&last->sc, &e->sc, sizeof e->sc)) vkCmdSetScissor(R.cmd, 0, 1, &e->sc);
+        if (!last || last->cull != e->cull) vkCmdSetCullMode(R.cmd, e->cull);
+        if (!last || last->ff != e->ff) vkCmdSetFrontFace(R.cmd, (VkFrontFace)e->ff);
+        if (!last || last->topo != e->topo) vkCmdSetPrimitiveTopology(R.cmd, (VkPrimitiveTopology)e->topo);
+        if (!last || last->rst != e->rst) vkCmdSetPrimitiveRestartEnable(R.cmd, e->rst);
+        if (!last || last->dbe != e->dbe) vkCmdSetDepthBiasEnable(R.cmd, e->dbe);
+        if (!last || memcmp(last->bias, e->bias, sizeof e->bias)) vkCmdSetDepthBias(R.cmd, e->bias[0], e->bias[1], e->bias[2]);
+        if (!last || last->vnb != e->vnb || last->vna != e->vna ||
+            (e->vnb && memcmp(last->vbd, e->vbd, e->vnb * sizeof e->vbd[0])) ||
+            (e->vna && memcmp(last->vad, e->vad, e->vna * sizeof e->vad[0])))
+            vkCmdSetVertexInputEXT(R.cmd, e->vnb, e->vbd, e->vna, e->vad);
         if (e->vnb) vkCmdBindVertexBuffers(R.cmd, 0, e->vnb, e->vb, e->vo);
         vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_mv_pl, 0, (uint32_t)e->nb, wr);
-        vkCmdPushConstants(R.cmd, g_mv_pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 12, e->pc);
-        vkCmdPushConstants(R.cmd, g_mv_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 16, 24, pc);
+        if (!last || memcmp(last->pc, e->pc, 12)) vkCmdPushConstants(R.cmd, g_mv_pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 12, e->pc);
         if (e->indexed) { vkCmdBindIndexBuffer(R.cmd, e->ib, e->iboff, e->it); vkCmdDrawIndexed(R.cmd, e->count, e->inst, e->first, e->base, e->first_inst); }
         else vkCmdDraw(R.cmd, e->count, e->inst, e->first, e->first_inst);
+        last = e;
         drawn++;
     }
     if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd);

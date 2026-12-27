@@ -10,14 +10,42 @@
 
 #define MV_MAX_BLOCK 0x10000u                      /* larger blocks are not kept (the game's largest seen: 0x2000) */
 typedef struct { uint64_t addr; uint32_t size; size_t off; } MvBlk;
-typedef struct { MvBlk *b; int n, cap; uint8_t *d; size_t len, dcap; } MvSet;
+typedef struct { MvBlk *b; int n, cap; uint8_t *d; size_t len, dcap; int *ht; uint32_t *hg; int hcap; uint32_t hgen; } MvSet;
 typedef struct { MvSet s[2]; int cur; } MvStore;
 
 /* a frame ends: this frame's set becomes the last one */
-static void mv_flip(MvStore *m) { m->cur ^= 1; m->s[m->cur].n = 0; m->s[m->cur].len = 0; }
-static int mv_find(const MvSet *s, uint64_t addr) {      /* shortcut: linear, a few hundred blocks a frame; upgrade to a hash if a scene has thousands */
-    for (int i = 0; i < s->n; i++) if (s->b[i].addr == addr) return i;
+static void mv_flip(MvStore *m) {
+    m->cur ^= 1;
+    MvSet *s = &m->s[m->cur];
+    s->n = 0; s->len = 0;
+    if (++s->hgen == 0) { s->hgen = 1; if (s->hg) memset(s->hg, 0, (size_t)s->hcap * sizeof *s->hg); }
+}
+static int mv_find(const MvSet *s, uint64_t addr) {
+    if (!s->n || !s->ht) return -1;
+    unsigned mask = (unsigned)(s->hcap - 1);
+    unsigned h = (unsigned)((addr * 0x9E3779B97F4A7C15ull) >> 32) & mask;
+    uint32_t g = s->hgen;
+    while (s->hg[h] == g) {
+        int idx = s->ht[h];
+        if (s->b[idx].addr == addr) return idx;
+        h = (h + 1) & mask;
+    }
     return -1;
+}
+static void mv_ht_grow(MvSet *s) {
+    int nc = s->hcap ? s->hcap * 2 : 512;
+    int *nt = (int *)malloc((size_t)nc * sizeof *nt);
+    uint32_t *ng = (uint32_t *)calloc((size_t)nc, sizeof *ng);
+    if (!s->hgen) s->hgen = 1;
+    unsigned mask = (unsigned)(nc - 1);
+    uint32_t g = s->hgen;
+    for (int i = 0; i < s->n; i++) {
+        unsigned h = (unsigned)((s->b[i].addr * 0x9E3779B97F4A7C15ull) >> 32) & mask;
+        while (ng[h] == g) h = (h + 1) & mask;
+        ng[h] = g; nt[h] = i;
+    }
+    free(s->ht); free(s->hg);
+    s->ht = nt; s->hg = ng; s->hcap = nc;
 }
 /* a draw's block: kept once per address and frame. Returns 1 when it was kept now, 0 when it was there (or is not kept). */
 static int mv_note(MvStore *m, uint64_t addr, uint32_t size, const void *bytes) {
@@ -25,9 +53,16 @@ static int mv_note(MvStore *m, uint64_t addr, uint32_t size, const void *bytes) 
     if (!addr || !size || size > MV_MAX_BLOCK || mv_find(s, addr) >= 0) return 0;
     if (s->n == s->cap) { s->cap = s->cap ? s->cap * 2 : 256; s->b = realloc(s->b, (size_t)s->cap * sizeof *s->b); }
     if (s->len + size > s->dcap) { s->dcap = (s->len + size) * 2; s->d = realloc(s->d, s->dcap); }
+    if ((s->n + 1) * 2 > s->hcap) mv_ht_grow(s);
     memcpy(s->d + s->len, bytes, size);
-    s->b[s->n++] = (MvBlk){addr, size, s->len};
+    int idx = s->n++;
+    s->b[idx] = (MvBlk){addr, size, s->len};
     s->len += size;
+    unsigned mask = (unsigned)(s->hcap - 1);
+    unsigned h = (unsigned)((addr * 0x9E3779B97F4A7C15ull) >> 32) & mask;
+    uint32_t g = s->hgen;
+    while (s->hg[h] == g) h = (h + 1) & mask;
+    s->hg[h] = g; s->ht[h] = idx;
     return 1;
 }
 /* last frame's bytes of the block that was at addr then, at least size of them; NULL when it was not drawn */
