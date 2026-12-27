@@ -10,7 +10,7 @@
  *    view positions made from the depth (D3D projection, 0 near, not reversed: L = B / (d + A), c3[26], c3[27]), normals
  *    from the depth (the nearer of each pair of neighbours); out: visibility, the view distance and its slope.
  *    With a temporal upscaler: 2 slices, their angle and steps from a 4 x 4 noise that turns every frame (the upscaler averages it).
- *    Without one: 6 slices x 8 steps at fixed angles, each of the 12 directions with its own fixed step distances, the same
+ *    Without one: 6 slices x 8 to 29 steps (more the larger the radius is on the screen) at fixed angles, each of the 12 directions with its own fixed step distances, the same
  *    for every texel and frame. A noise fixed on the screen boiled as the camera moved (the surfaces slid under its
  *    pattern: jagged, crawling contact shadows), and averaging it over frames left trails on moving characters
  *    (no motion vectors of their own); without noise a surface's AO depends on the depth around it only;
@@ -73,7 +73,7 @@ static const char k_ao_gen[] = AO_HEAD
     "  float fmul = -1.0 / pc.k.y, fadd = (pc.k.x - pc.k.y) / pc.k.y + 1.0;\n"
     "  bool det = pc.ab.w < 0.0;\n"      /* no noise (no upscaler) */
     "  const float RK[12] = float[12](0.0, 7.0, 3.0, 10.0, 5.0, 1.0, 8.0, 4.0, 11.0, 6.0, 2.0, 9.0);\n"      /* without noise the 12 directions (+o of slices 0..5, then -o) each step at their own distances, in a golden-ratio order round the circle: no ring at one radius, and neither neighbouring nor opposite directions reach alike */
-    "  int ns = det ? 6 : 2, nm = det ? 8 : 4, ix = (p.x + int(pc.ab.w)) & 3, iy = p.y & 3;\n"      /* without noise 8 steps: with 4 a thin occluder close up (a zip's teeth) left dotted copies of itself at the steps' distances */
+    "  int ns = det ? 6 : 2, nm = det ? max(8, int(ceil(rpx / (3.0 * float(dv))))) : 4, ix = (p.x + int(pc.ab.w)) & 3, iy = p.y & 3;\n"      /* without noise a step per 3 texels of the radius: an occluder thinner than the gap between two steps (a zip's teeth, a glasses rim close up) leaves copies of itself at the steps' distances */
     "  float n1 = det ? 0.5 : float(((ix * 2 + iy * 3) & 3) * 4 + ((ix + iy * 2) & 3)) / 16.0;\n"      /* 4 x 4 interleaved: the slice's angle */
     "  float n2 = fract(n1 * 7.0 + 0.5);\n"   /* and the steps' */
     "  float vis = 0.0;\n"
