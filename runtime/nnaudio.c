@@ -920,12 +920,15 @@ static void opus_deleting_destructor(Ctx *c) {        /* ~HardwareOpusDecoder() 
     call_guest(c, del);
 }
 static void opus_unknown(Ctx *c) {                    /* a virtual function the game was not seen to call */
-    const char *name = hostfn_current_name();
-    for (int i = 0; i < OPUS_SLOTS; i++)
-        if (name == g_opus_names[i] && !g_opus_seen[i]) {
-            g_opus_seen[i] = 1;
-            printf("nn::codec: %s called (x1=%llx x2=%llx x3=%llx) -> 0\n", name, (unsigned long long)A1, (unsigned long long)A2, (unsigned long long)A3);
-        }
+    const char *name = hostfn_name_ctx(c);
+    if (name) {
+        for (int i = 0; i < OPUS_SLOTS; i++)
+            if (strcmp(name, g_opus_names[i]) == 0) {
+                if (!__atomic_exchange_n(&g_opus_seen[i], 1, __ATOMIC_RELAXED))
+                    printf("nn::codec: %s called (x1=%llx x2=%llx x3=%llx) -> 0\n", name, (unsigned long long)A1, (unsigned long long)A2, (unsigned long long)A3);
+                break;
+            }
+    }
     RET(0);
 }
 

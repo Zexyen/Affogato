@@ -640,8 +640,12 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     fflush(stdout);
     return TRUE;
 }
+static int g_opt_ready;
 const GfxOptions *gfx_options(void) {
-    InitOnceExecuteOnce(&g_once, opt_load, NULL, NULL);
+    if (!__atomic_load_n(&g_opt_ready, __ATOMIC_ACQUIRE)) {
+        InitOnceExecuteOnce(&g_once, opt_load, NULL, NULL);
+        __atomic_store_n(&g_opt_ready, 1, __ATOMIC_RELEASE);
+    }
     return &g_opt;
 }
 /* [Recomps#1] long frames at 120 fps (2026-10-21): the rate display.c paces the game at. Above 60 fps the lifted limiter

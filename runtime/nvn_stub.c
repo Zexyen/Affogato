@@ -16,8 +16,8 @@
 #define RET(v) (c->x[0] = (uint64_t)(v))
 
 static void log_call(Ctx *c) {
-    if (hostfn_current_calls() <= 3)
-        trace_printf("     nvn %s  x0=%llx x1=%llx x2=%llx x3=%llx  from=%llx\n", hostfn_current_name(),
+    if (hostfn_calls_ctx(c) <= 3)
+        trace_printf("     nvn %s  x0=%llx x1=%llx x2=%llx x3=%llx  from=%llx\n", hostfn_name_ctx(c),
                      (unsigned long long)c->x[0], (unsigned long long)c->x[1], (unsigned long long)c->x[2],
                      (unsigned long long)c->x[3], (unsigned long long)c->x[30] - 4);
 }
@@ -29,11 +29,11 @@ static int missing_warn_only(void) {
 }
 static void nvn_generic(Ctx *c) {
     log_call(c);
-    printf("nvn: MISSING function %s was called (x0=%llx x1=%llx x2=%llx x3=%llx)%c", hostfn_current_name(), (unsigned long long)c->x[0], (unsigned long long)c->x[1],
+    printf("nvn: MISSING function %s was called (x0=%llx x1=%llx x2=%llx x3=%llx)%c", hostfn_name_ctx(c), (unsigned long long)c->x[0], (unsigned long long)c->x[1],
            (unsigned long long)c->x[2], (unsigned long long)c->x[3], 10);
     fflush(stdout);
     if (!missing_warn_only()) {
-        printf("nvn: stopping: %s has no implementation (AG_NVN_MISSING=warn to continue with a zero answer)%c", hostfn_current_name(), 10);
+        printf("nvn: stopping: %s has no implementation (AG_NVN_MISSING=warn to continue with a zero answer)%c", hostfn_name_ctx(c), 10);
         fflush(stdout);
         report_and_exit(6);
     }

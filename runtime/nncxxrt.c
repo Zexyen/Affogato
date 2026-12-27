@@ -803,7 +803,7 @@ static void logic_ctor_copy(Ctx *c) {
 static void logic_dtor(Ctx *c) { uint64_t self = A0; refstring_release(rd64(self + 8)); wr64(self + 8, 0); RET(self); }
 static void logic_dtor_delete(Ctx *c) { uint64_t self = A0; refstring_release(rd64(self + 8)); cxxrt_guest_delete(c, self); }
 static void logic_what(Ctx *c) { RET(rd64(A0 + 8)); }
-static void ti_virtual_trap(Ctx *c) { fatal(c, "a virtual function of a std::type_info object was called (%s)", hostfn_current_name()); }
+static void ti_virtual_trap(Ctx *c) { fatal(c, "a virtual function of a std::type_info object was called (%s)", hostfn_name_ctx(c)); }
 
 static void make_vtable(uint64_t *vt, uint64_t *ti, const char *cls, ImportFn d1, ImportFn d0, ImportFn what) {
     char name[72];

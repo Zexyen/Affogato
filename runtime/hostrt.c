@@ -106,42 +106,73 @@ uint64_t guest_function_of(uint64_t rip) {
  * Function pointers the guest obtains at run time (for example through nvnBootstrapLoader) are
  * placeholder addresses in their own range; calling one runs the registered host handler. */
 typedef struct { char name[72]; ImportFn fn; volatile LONG64 calls; LONG64 first; } HostFn;
+_Static_assert(__builtin_offsetof(HostFn, name) == 0, "HostFn.name must be at offset 0");
 #define MAX_HOSTFN 4096
 static HostFn g_hostfn[MAX_HOSTFN];
 static volatile LONG g_hostfn_count;
 static volatile LONG64 g_hostfn_seq;
 static SRWLOCK g_hostfn_lock = SRWLOCK_INIT;
-static _Thread_local int t_hostfn;
+static int g_hostfn_exact;
+/* Register context of the guest code running on this host thread, for crash reports. */
+static _Thread_local Ctx *t_cur_ctx;
 
+static int audit_mode(void);
 static void audit_hostfn(const char *name, ImportFn fn);
 static int audit_path_hostfn(const char *name);
 static void audit_path_hit(const char *list, const char *name, uint64_t from);
 static void audit_exit_counts(void);
 uint64_t hostfn_address(const char *name, ImportFn fn) {
     AcquireSRWLockExclusive(&g_hostfn_lock);
-    int i, fresh = 0;
-    for (i = 0; i < g_hostfn_count; i++) if (strcmp(g_hostfn[i].name, name) == 0) break;
-    if (i == g_hostfn_count && i < MAX_HOSTFN) {
+    int i, fresh = 0, cnt = (int)__atomic_load_n(&g_hostfn_count, __ATOMIC_RELAXED);
+    for (i = 0; i < cnt; i++) if (strcmp(g_hostfn[i].name, name) == 0) break;
+    if (i == cnt && i < MAX_HOSTFN) {
         strncpy(g_hostfn[i].name, name, sizeof g_hostfn[i].name - 1);
         g_hostfn[i].fn = fn;
-        g_hostfn_count = i + 1;
+        __atomic_store_n(&g_hostfn_count, i + 1, __ATOMIC_RELEASE);
         fresh = 1;
     }
     ReleaseSRWLockExclusive(&g_hostfn_lock);
     if (fresh) audit_hostfn(name, fn);
     return HOSTFN_BASE + (uint64_t)i * 16;
 }
-const char *hostfn_current_name(void) { return g_hostfn[t_hostfn].name; }
-unsigned long long hostfn_current_calls(void) { return (unsigned long long)g_hostfn[t_hostfn].calls; }
+static const HostFn *hostfn_from_ctx(const Ctx *c) {
+    const char *name = c ? c->in_import : NULL;
+    if (!name) return NULL;
+    uintptr_t p = (uintptr_t)name, base = (uintptr_t)&g_hostfn[0], delta = p - base;
+    int cnt = (int)__atomic_load_n(&g_hostfn_count, __ATOMIC_ACQUIRE);
+    if (delta >= (uintptr_t)cnt * sizeof(HostFn) || (delta % sizeof(HostFn)) != 0) return NULL;
+    size_t i = delta / sizeof(HostFn);
+    return name == g_hostfn[i].name ? &g_hostfn[i] : NULL;
+}
+unsigned long long hostfn_calls_ctx(const Ctx *c) {
+    const HostFn *h = hostfn_from_ctx(c);
+    return h ? (unsigned long long)__atomic_load_n(&h->calls, __ATOMIC_RELAXED) : 0ull;
+}
+const char *hostfn_current_name(void) { return hostfn_name_ctx(t_cur_ctx); }
+unsigned long long hostfn_current_calls(void) { return hostfn_calls_ctx(t_cur_ctx); }
 
 void print_hostfn_summary(FILE *out) {
-    int n = g_hostfn_count, used = 0;
+    int n = (int)__atomic_load_n(&g_hostfn_count, __ATOMIC_ACQUIRE), used = 0;
     int *order = malloc(sizeof(int) * (size_t)(n + 1));
-    for (int i = 0; i < n; i++) if (g_hostfn[i].calls) order[used++] = i;
+    LONG64 *first = malloc(sizeof(LONG64) * (size_t)(n + 1));
+    if (!order || !first) { free(first); free(order); return; }
+    for (int i = 0; i < n; i++) {
+        LONG64 f = __atomic_load_n(&g_hostfn[i].first, __ATOMIC_ACQUIRE);
+        if (f && __atomic_load_n(&g_hostfn[i].calls, __ATOMIC_RELAXED)) {
+            order[used] = i;
+            first[used] = f;
+            used++;
+        }
+    }
     for (int i = 1; i < used; i++)
-        for (int j = i; j > 0 && g_hostfn[order[j]].first < g_hostfn[order[j - 1]].first; j--) { int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; }
+        for (int j = i; j > 0 && first[j] < first[j - 1]; j--) {
+            int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t;
+            LONG64 ft = first[j]; first[j] = first[j - 1]; first[j - 1] = ft;
+        }
     fprintf(out, "\nrun-time host functions: %d handed out, %d called, in order of first call:\n", n, used);
-    for (int i = 0; i < used; i++) fprintf(out, "  %8lld  %s\n", (long long)g_hostfn[order[i]].calls, g_hostfn[order[i]].name);
+    if (!g_hostfn_exact) fprintf(out, "(call counts are off: each host function is counted up to its fourth call only; AG_HOSTFN_COUNTS=1 counts every call)\n");
+    for (int i = 0; i < used; i++) fprintf(out, "  %8lld  %s\n", (long long)__atomic_load_n(&g_hostfn[order[i]].calls, __ATOMIC_RELAXED), g_hostfn[order[i]].name);
+    free(first);
     free(order);
 }
 
@@ -241,21 +272,32 @@ void call_indirect(Ctx *c, uint64_t addr) {
         fn(c);
         return;
     }
-    if (addr >= HOSTFN_BASE && addr < HOSTFN_BASE + (uint64_t)g_hostfn_count * 16) {
-        int i = (int)((addr - HOSTFN_BASE) / 16);
-        if (InterlockedIncrement64(&g_hostfn[i].calls) == 1) {
-            g_hostfn[i].first = InterlockedIncrement64(&g_hostfn_seq);
-            if (audit_path_hostfn(g_hostfn[i].name)) audit_path_hit("run-time host function", g_hostfn[i].name, c->x[30] - 4);
+    {
+        uint64_t hc = (uint64_t)__atomic_load_n(&g_hostfn_count, __ATOMIC_ACQUIRE);
+        if (addr >= HOSTFN_BASE && addr < HOSTFN_BASE + hc * 16) {
+            int i = (int)((addr - HOSTFN_BASE) / 16);
+            LONG64 prev = __atomic_load_n(&g_hostfn[i].calls, __ATOMIC_RELAXED);
+            if (g_hostfn_exact) {
+                if (InterlockedIncrement64(&g_hostfn[i].calls) == 1) {
+                    __atomic_store_n(&g_hostfn[i].first, InterlockedIncrement64(&g_hostfn_seq), __ATOMIC_RELEASE);
+                    if (audit_path_hostfn(g_hostfn[i].name)) audit_path_hit("run-time host function", g_hostfn[i].name, c->x[30] - 4);
+                }
+            } else if (prev < 4) {
+                while (prev < 4 && !__atomic_compare_exchange_n(&g_hostfn[i].calls, &prev, prev + 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+                if (prev == 0) {
+                    __atomic_store_n(&g_hostfn[i].first, InterlockedIncrement64(&g_hostfn_seq), __ATOMIC_RELEASE);
+                    if (audit_path_hostfn(g_hostfn[i].name)) audit_path_hit("run-time host function", g_hostfn[i].name, c->x[30] - 4);
+                }
+            }
+            const char *saved_name = c->in_import;
+            uint64_t saved_from = c->import_from;
+            c->in_import = g_hostfn[i].name;             /* so thread dumps and hostfn_name_ctx can name the host function */
+            c->import_from = c->x[30] - 4;
+            g_hostfn[i].fn(c);
+            c->in_import = saved_name;
+            c->import_from = saved_from;
+            return;
         }
-        t_hostfn = i;
-        const char *saved_name = c->in_import;
-        uint64_t saved_from = c->import_from;
-        c->in_import = g_hostfn[i].name;             /* so thread dumps can name the host function */
-        c->import_from = c->x[30] - 4;
-        g_hostfn[i].fn(c);
-        c->in_import = saved_name;
-        c->import_from = saved_from;
-        return;
     }
     if (addr >= IMPORT_BASE && addr < IMPORT_BASE + (uint64_t)dyn_sym_count * IMPORT_SLOT) {
         host_import(c, (int)((addr - IMPORT_BASE) / IMPORT_SLOT));
@@ -267,8 +309,6 @@ void call_indirect(Ctx *c, uint64_t addr) {
     fn(c);
 }
 
-/* Register context of the guest code running on this host thread, for crash reports. */
-static _Thread_local Ctx *t_cur_ctx;
 Ctx *current_guest_ctx(void) { return t_cur_ctx; }            /* [Recomps#1] watch.c */
 void set_current_guest_ctx(Ctx *c) { t_cur_ctx = c; }         /* os_threads.c: a fiber resumed in the middle of its guest code */
 
@@ -746,8 +786,9 @@ void runtime_init(const char *elf, const char *trace_path) {
     memcpy(g_by_host, fn_table, (size_t)fn_table_count * sizeof *g_by_host);
     qsort(g_by_host, (size_t)fn_table_count, sizeof *g_by_host, cmp_host);
     fn_hash_build();
-    {   const char *e = getenv("AG_IMPORT_COUNTS"), *a = getenv("AG_AUDIT_COUNTS");
-        g_import_count_all = (e && e[0] && e[0] != '0') || (a && a[0]); }
+    {   const char *e = getenv("AG_IMPORT_COUNTS"), *a = getenv("AG_AUDIT_COUNTS"), *he = getenv("AG_HOSTFN_COUNTS");
+        g_import_count_all = (e && e[0] && e[0] != '0') || (a && a[0]);
+        g_hostfn_exact = audit_mode() >= 3 || (he && atoi(he) != 0) || (a && a[0]); }
     {   /* sanity: host code addresses must be strictly increasing after the sort */
         int bad = 0;
         for (int i = 1; i < fn_table_count; i++) if ((uintptr_t)g_by_host[i].fn <= (uintptr_t)g_by_host[i - 1].fn) bad++;
@@ -941,10 +982,12 @@ static void audit_write(const char *path, int with_counts) {
                 g_handlers[i] ? (unsigned long long)((uintptr_t)g_handlers[i] - base) : 0ull, kind, sets ? "" : "-", (unsigned long long)x0,
                 (int)(g_import_addr && g_import_addr[i]));
     }
-    for (int i = 0; i < g_hostfn_count; i++) {
+    int nhf = (int)__atomic_load_n(&g_hostfn_count, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < nhf; i++) {
         long long x0 = 0; int sets = 0;
         int kind = g_hostfn[i].fn ? audit_trivial(g_hostfn[i].fn, &x0, &sets) : -1;
-        fprintf(f, "hostfn\t%s\t%lld\t%llx\t%d\t%s%llx\t0\n", g_hostfn[i].name, with_counts ? (long long)g_hostfn[i].calls : 0ll,
+        fprintf(f, "hostfn\t%s\t%lld\t%llx\t%d\t%s%llx\t0\n", g_hostfn[i].name,
+                with_counts ? (long long)__atomic_load_n(&g_hostfn[i].calls, __ATOMIC_RELAXED) : 0ll,
                 g_hostfn[i].fn ? (unsigned long long)((uintptr_t)g_hostfn[i].fn - base) : 0ull, kind, sets ? "" : "-", (unsigned long long)x0);
     }
     fclose(f);
