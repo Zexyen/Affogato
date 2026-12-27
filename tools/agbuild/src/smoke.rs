@@ -138,6 +138,7 @@ fn run(root: &Path, tmp: &Path, t: Target, prebuilt: Option<&Path>, libs: &[Path
     fs::write(&addrs, h).map_err(|e| io(&addrs, e))?;
     // the Options-row patches fit only the real main
     lifter::eh::lift_main(&lifter::Image::main(main), &build.join("gen_eh"), log).map_err(|e| format!("lift: {}", e))?;
+    lifter::eh::whole_writes(&build.join("gen_eh"))?;
     let clang = compile::find_clang(root);
     compile::run_step(&repo.to_string_lossy(), &clang, t, util::default_jobs(), &setup::child_env, log)?;
     if t.windows() || t.macos() {

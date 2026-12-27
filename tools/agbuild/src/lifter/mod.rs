@@ -2001,7 +2001,7 @@ mod tests {
             let pc = 0x7100000000 + (r.next() % (1 << 22)) as i64 * 4;
             let (entry, end) = (pc - r.pick(&[0, 4, 64, 4096]), pc + r.pick(&[4, 8, 256, 1 << 16]));
             let (s, br) = lift_word(w, pc, entry, end);
-            each(format!("{:x} {:x} {:x} {:x}\n", w, pc, entry, end), format!("{}{}\n", if br { "BR " } else { "" }, s));
+            each(format!("{:x} {:x} {:x} {:x}\n", w, pc, entry, end), format!("{}{}\n", if br { "BR " } else { "" }, eh::whole_line(&s)));
         }
     }
 

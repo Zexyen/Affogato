@@ -38,7 +38,7 @@ static inline void v_long3(V128 *d, const V128 *n, const V128 *m, int op, int es
         uint64_t a = vget(n, es, i + q * cnt), b = vget(m, es, i + q * cnt);
         uint64_t p = u ? a * b : (uint64_t)(vsext(a, es) * vsext(b, es));
         uint64_t acc = op ? vget(d, es + 1, i) : 0;
-        vset(&r, es + 1, i, op == 0 ? p : op == 1 ? acc + p : acc - p);
+        vlane(&r, es + 1, i, op == 0 ? p : op == 1 ? acc + p : acc - p);
     }
     *d = r;
 }
@@ -52,7 +52,7 @@ static inline void v_qxtn(V128 *d, const V128 *n, int es, int q, int u) {
     for (int i = 0; i < cnt; i++) {
         uint64_t x = vget(n, es + 1, i);
         int64_t sx = vsext(x, es + 1);
-        vset(&r, es, i + q * cnt, u == 2 ? (sx < 0 ? 0 : sat_u((uint64_t)sx, es)) : u ? sat_u(x, es) : sat_s(sx, es));
+        vlane(&r, es, i + q * cnt, u == 2 ? (sx < 0 ? 0 : sat_u((uint64_t)sx, es)) : u ? sat_u(x, es) : sat_s(sx, es));
     }
     *d = r;
 }
@@ -65,7 +65,7 @@ static inline void v_maxminp(V128 *d, const V128 *n, const V128 *m, int es, int 
         const V128 *s = i < half ? n : m;
         uint64_t x = vget(s, es, 2 * (i % half)), y = vget(s, es, 2 * (i % half) + 1);
         int lt = u ? x < y : vsext(x, es) < vsext(y, es);
-        vset(&r, es, i, lt == mn ? x : y);
+        vlane(&r, es, i, lt == mn ? x : y);
     }
     *d = r;
 }
@@ -76,7 +76,7 @@ static inline void v_mull_elem(V128 *d, const V128 *n, uint64_t y, int es, int u
     int cnt = 8 >> es;
     for (int i = 0; i < cnt; i++) {
         uint64_t x = vget(n, es, i + q * cnt);
-        vset(&r, es + 1, i, u ? x * y : (uint64_t)(vsext(x, es) * vsext(y, es)));
+        vlane(&r, es + 1, i, u ? x * y : (uint64_t)(vsext(x, es) * vsext(y, es)));
     }
     *d = r;
 }
@@ -88,7 +88,7 @@ static inline void v_rshr(V128 *d, const V128 *n, int sh, int es, int u, int cou
         uint64_t x = vget(n, es, i), y;
         if (u) y = (uint64_t)(((unsigned __int128)x + ((unsigned __int128)1 << (sh - 1))) >> sh);
         else y = (uint64_t)(int64_t)(((__int128)vsext(x, es) + ((__int128)1 << (sh - 1))) >> sh);
-        vset(&r, es, i, y);
+        vlane(&r, es, i, y);
     }
     *d = r;
 }
@@ -103,7 +103,7 @@ static inline void v_sqshrn(V128 *d, const V128 *n, int sh, int es, int q, int r
         __int128 v = vsext(vget(n, es + 1, i), es + 1);       /* 128-bit: rounding a 64-bit source cannot overflow */
         if (round & 1) v += (__int128)1 << (sh - 1);
         v >>= sh;                                            /* now fits in es + 1 bits, so in int64 */
-        vset(&r, es, i + q * cnt, round & 2 ? (v < 0 ? 0 : sat_u((uint64_t)v, es)) : sat_s((int64_t)v, es));
+        vlane(&r, es, i + q * cnt, round & 2 ? (v < 0 ? 0 : sat_u((uint64_t)v, es)) : sat_s((int64_t)v, es));
     }
     *d = r;
 }
@@ -123,7 +123,7 @@ static inline void v_fcvtz_fix(V128 *d, const V128 *n, int fbits, int dbl, int u
             if (u) y = x <= 0.0 ? 0 : x >= 4294967296.0 ? 0xffffffffull : (uint64_t)x;
             else y = (uint32_t)(x >= 2147483648.0 ? INT32_MAX : x <= -2147483649.0 ? INT32_MIN : (int32_t)x);
         }
-        vset(&r, dbl ? 3 : 2, i, y);
+        vlane(&r, dbl ? 3 : 2, i, y);
     }
     *d = r;
 }
@@ -179,7 +179,7 @@ static inline void v_i3x(V128 *d, const V128 *n, const V128 *m, int op, int es, 
         case X_UABD: z = x > y ? x - y : y - x; break;
         case X_SQDMULH: z = sat128(((__int128)sx * sy * 2) >> (8 << es), es); break;
         }
-        vset(&r, es, i, z);
+        vlane(&r, es, i, z);
     }
     *d = r;
 }
@@ -189,8 +189,8 @@ static inline void v_addp(V128 *d, const V128 *n, const V128 *m, int es, int q) 
     V128 r; vzero(&r);
     int half = (q ? 16 : 8) >> es >> 1;
     for (int i = 0; i < half; i++) {
-        vset(&r, es, i, vget(n, es, 2 * i) + vget(n, es, 2 * i + 1));
-        vset(&r, es, i + half, vget(m, es, 2 * i) + vget(m, es, 2 * i + 1));
+        vlane(&r, es, i, vget(n, es, 2 * i) + vget(n, es, 2 * i + 1));
+        vlane(&r, es, i + half, vget(m, es, 2 * i) + vget(m, es, 2 * i + 1));
     }
     *d = r;
 }
@@ -204,7 +204,7 @@ static inline void v_addsubl(V128 *d, const V128 *n, const V128 *m, int op, int 
         b = u ? b : (uint64_t)vsext(b, es);
         if (op & 1) a = vget(n, es + 1, i);
         else { a = vget(n, es, i + q * cnt); a = u ? a : (uint64_t)vsext(a, es); }
-        vset(&r, es + 1, i, op & 2 ? a - b : a + b);
+        vlane(&r, es + 1, i, op & 2 ? a - b : a + b);
     }
     *d = r;
 }
@@ -250,7 +250,7 @@ static inline void v_fcvta(V128 *d, const V128 *n, int dbl, int u, int count) {
             if (u) y = x <= 0.0 ? 0 : x >= 4294967296.0 ? 0xffffffffull : (uint64_t)x;
             else y = (uint32_t)(x >= 2147483648.0 ? INT32_MAX : x <= -2147483649.0 ? INT32_MIN : (int32_t)x);
         }
-        vset(&r, dbl ? 3 : 2, i, y);
+        vlane(&r, dbl ? 3 : 2, i, y);
     }
     *d = r;
 }
@@ -262,7 +262,7 @@ static inline void v_addlp(V128 *d, const V128 *n, int es, int u, int q, int acc
     for (int i = 0; i < cnt; i++) {
         uint64_t a = vget(n, es, 2 * i), b = vget(n, es, 2 * i + 1);
         uint64_t s = u ? a + b : (uint64_t)(vsext(a, es) + vsext(b, es));
-        vset(&r, es + 1, i, s + (acc ? vget(d, es + 1, i) : 0));
+        vlane(&r, es + 1, i, s + (acc ? vget(d, es + 1, i) : 0));
     }
     *d = r;
 }
@@ -273,7 +273,7 @@ static inline void v_sra(V128 *d, const V128 *n, int sh, int es, int u, int coun
     for (int i = 0; i < count; i++) {
         uint64_t x = vget(n, es, i);
         uint64_t y = u ? (sh >= 64 ? 0 : x >> sh) : (uint64_t)(vsext(x, es) >> (sh >= 64 ? 63 : sh));
-        vset(&r, es, i, vget(d, es, i) + y);
+        vlane(&r, es, i, vget(d, es, i) + y);
     }
     *d = r;
 }
@@ -282,7 +282,7 @@ static inline void v_sra(V128 *d, const V128 *n, int sh, int es, int u, int coun
 static inline void v_rsra(V128 *d, const V128 *n, int sh, int es, int u, int count) {
     V128 t;
     v_rshr(&t, n, sh, es, u, count);
-    for (int i = 0; i < count; i++) vset(&t, es, i, vget(d, es, i) + vget(&t, es, i));
+    for (int i = 0; i < count; i++) vlane(&t, es, i, vget(d, es, i) + vget(&t, es, i));
     *d = t;
 }
 
@@ -294,7 +294,7 @@ static inline void v_shrn(V128 *d, const V128 *n, int sh, int es, int q, int rou
     for (int i = 0; i < cnt; i++) {
         unsigned __int128 v = vget(n, es + 1, i);
         if (round) v += (unsigned __int128)1 << (sh - 1);
-        vset(&r, es, i + q * cnt, (uint64_t)(v >> sh));
+        vlane(&r, es, i + q * cnt, (uint64_t)(v >> sh));
     }
     *d = r;
 }
@@ -313,7 +313,7 @@ static inline void v_ielem(V128 *d, const V128 *n, uint64_t y, int op, int es, i
             __int128 p = (__int128)2 * vsext(x, es) * sy + (op == 4 ? (int64_t)1 << (bits - 1) : 0);   /* 2^63 when both are INT32_MIN: past int64 */
             z = sat_s((int64_t)(p >> bits), es);
         }
-        vset(&r, es, i, z);
+        vlane(&r, es, i, z);
     }
     *d = r;
 }

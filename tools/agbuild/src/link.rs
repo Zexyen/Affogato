@@ -390,6 +390,13 @@ pub fn build_runtime(
         flags.push("-gcodeview".into()); // debug information in a PDB beside the program (crash addresses -> source)
     }
     let game_rt = crate::layout::game(repo).join("runtime");
+    // where this game's runtime spends its time (llvm-profgen, from perf samples of real play,
+    // without the .__uniq suffixes, which depend on the checkout's folder); no other instructions are used for it, and clang
+    // leaves out the functions whose source no longer matches
+    let prof = game_rt.join("runtime.prof");
+    if prof.is_file() {
+        flags.extend(["-fdebug-info-for-profiling".into(), format!("-fprofile-sample-use={}", s(&prof))]);
+    }
     for d in [rt.join("split"), rt.clone(), game_rt.clone(), rt.join("gen_static"), install_inc.to_path_buf()] {
         flags.extend(["-I".into(), s(&d)]);
     }

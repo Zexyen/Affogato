@@ -602,6 +602,51 @@ fn discover(im: &Image, log: &mut dyn FnMut(String)) -> Result<(EhInfo, Vec<i64>
     Ok((info, starts, all_funcs, total, bad))
 }
 
+/// Scalar results and inserts into the upper half, written as one store of the whole register (runtime.h vput). It works on
+/// the finished files: a game's edit_function and post_lift look for the text the lifter writes, which stays as it is.
+pub fn whole_writes(dir: &Path) -> Result<(), String> {
+    let files: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| format!("{}: {}", dir.display(), e))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("c_") && n.ends_with(".c")))
+        .collect();
+    files.par_iter().try_for_each(|p| {
+        let s = fs::read_to_string(p).map_err(|e| format!("{}: {}", p.display(), e))?;
+        let t: String = s.split_inclusive('\n').map(whole_line).collect();
+        crate::util::write_if_changed(p, t.as_bytes()).map(|_| ()).map_err(|e| format!("{}: {}", p.display(), e))
+    })
+}
+
+pub fn whole_line(line: &str) -> std::borrow::Cow<'_, str> {
+    const ZERO: &str = "vzero(&c->v[";
+    if let Some(at) = line.find(ZERO) {
+        let Some((n, rest)) = line[at + ZERO.len()..].split_once("]); ") else { return line.into() };
+        // the lane set to the statement's own `t`, and nothing after it: "c->v[N].f[0] = t; }"
+        let lane = rest.strip_prefix(&format!("c->v[{}].", n)).and_then(|r| r.split_once("[0] = t; }"));
+        if let Some((ty @ ("f" | "df" | "h" | "w" | "d"), tail)) = lane {
+            return format!("{}vlow_{}(&c->v[{}], t); }}{}", &line[..at], ty, n, tail).into();
+        }
+        // a lane moved to a scalar of the same size: vget has cleared what is above it
+        let lane = rest.strip_prefix(&format!("vset(&c->v[{}], ", n)).and_then(|r| r.split_once(", 0, t); }"));
+        let from = line[..at].rsplit_once("{ uint64_t t = vget(&c->v[").and_then(|(_, a)| a.strip_suffix("); "));
+        if let (Some((size, tail)), Some(from)) = (lane, from) {
+            let f: Vec<&str> = from.split(", ").collect(); // "N]", the size, the lane: the vget alone, nothing done to it
+            let number = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+            if f.len() == 3 && f[0].strip_suffix(']').is_some_and(number) && f[1] == size && number(f[1]) && number(f[2]) {
+                return format!("{}vlow_d(&c->v[{}], t); }}{}", &line[..at], n, tail).into();
+            }
+        }
+    } else if let Some((head, rest)) = line.split_once("c->v[") {
+        // the statement alone on its line: "L_7100000000: c->v[N].d[1] = x;"
+        if let (true, Some((n, x))) = (head.trim_end().ends_with(':') || head.trim().is_empty(), rest.split_once("].d[1] = ")) {
+            if let Some((x, tail)) = x.split_once(';').filter(|_| n.bytes().all(|b| b.is_ascii_digit())) {
+                return format!("{}vset(&c->v[{}], 3, 1, {});{}", head, n, x, tail).into();
+            }
+        }
+    }
+    line.into()
+}
+
 /// lift every function of main into outdir.
 pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
     let t0 = std::time::Instant::now();
@@ -1002,6 +1047,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let mut log = Vec::new();
         lift_main(&Image::main(c.elf), &dir, &mut |l| log.push(l)).unwrap();
+        whole_writes(&dir).unwrap();
         let mut names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         for n in names {
@@ -1054,6 +1100,33 @@ mod tests {
         assert_eq!(t.matches(" tpidr ").count(), reads);
         assert_eq!(t.lines().filter(|l| l.starts_with("sym ")).count() as i64, (im.strtab - im.symtab) / 24);
         assert!(t.starts_with(&format!("text {:x}\n", im.text_size)));
+    }
+
+    #[test]
+    fn whole_writes_of_scalar_results() {
+        for (from, to) in [
+            (
+                "L_7100000000: { float t = fnan32(c->v[0].f[0] + c->v[1].f[0]); vzero(&c->v[2]); c->v[2].f[0] = t; }   /* a */\n",
+                "L_7100000000: { float t = fnan32(c->v[0].f[0] + c->v[1].f[0]); vlow_f(&c->v[2], t); }   /* a */\n",
+            ),
+            ("{ double t = (double)0.5; vzero(&c->v[31]); c->v[31].df[0] = t; }", "{ double t = (double)0.5; vlow_df(&c->v[31], t); }"),
+            ("{ uint64_t t = vget(&c->v[1], 2, 3); vzero(&c->v[4]); vset(&c->v[4], 2, 0, t); }", "{ uint64_t t = vget(&c->v[1], 2, 3); vlow_d(&c->v[4], t); }"),
+            ("L_7100000004: c->v[3].d[1] = c->x[8];\n", "L_7100000004: vset(&c->v[3], 3, 1, c->x[8]);\n"),
+        ] {
+            assert_eq!(whole_line(from), to);
+        }
+        for same in [
+            "{ float t = 0; vzero(&c->v[1]); c->v[2].f[0] = t; }",         // another register
+            "{ float t = 0; vzero(&c->v[1]); c->v[1].f[0] = g() ? 1 : t; }", // a game's own value
+            "{ uint64_t t = f(); vzero(&c->v[1]); vset(&c->v[1], 2, 0, t); }", // t may be wider than the lane
+            "{ uint64_t t = vget(&c->v[1], 2, 0); vzero(&c->v[4]); vset(&c->v[4], 0, 0, t); }",
+            "{ uint64_t t = vget(&c->v[1], 2, 0) | (1ULL << 32); vzero(&c->v[4]); vset(&c->v[4], 2, 0, t); }",
+            "{ uint64_t t = vget(&c->v[1], 2, 0); t += 1; vzero(&c->v[4]); vset(&c->v[4], 2, 0, t); }",
+            "if (c->v[1].d[1] = 2) c->v[3].d[1] = 4;",
+            "vzero(&c->v[1]);",
+        ] {
+            assert_eq!(whole_line(same), same);
+        }
     }
 
     /// a switched word is lifted as if / else, the later switch first; a call a switch makes is lifted as a function;

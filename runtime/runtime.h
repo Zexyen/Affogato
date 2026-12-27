@@ -81,6 +81,26 @@ DEF_STX(8) DEF_STX(16) DEF_STX(32) DEF_STX(64)
 static inline V128 rdv(uint64_t a, int n) { V128 v; v.d[0] = 0; v.d[1] = 0; memcpy(&v, (void *)(uintptr_t)a, (size_t)n); return v; }
 static inline void wrv(uint64_t a, const V128 *v, int n) { memcpy((void *)(uintptr_t)a, v, (size_t)n); }
 static inline void vzero(V128 *v) { v->d[0] = 0; v->d[1] = 0; }
+/* A guest vector register is written as a whole, never a lane alone: a 16-byte (or, for its upper half, 8-byte) load cannot
+ * be forwarded from two smaller stores, and waits until both have left the store buffer (Bayonetta 3's plane test
+ * f_7100ccf320: 83 % of its time in one such load). clang narrows "load, insert a lane, store" back to the lane's own
+ * store, so the value goes through an empty asm it cannot see into. */
+typedef uint64_t v_whole __attribute__((vector_size(16)));
+static inline void vput(V128 *v, V128 r) {
+#if defined(__x86_64__) && defined(__clang__)
+    v_whole w; memcpy(&w, &r, 16);
+    __asm__("" : "+x"(w));
+    memcpy(v, &w, 16);
+#else
+    *v = r;
+#endif
+}
+/* a scalar result: the lane, zeroes above it */
+static inline void vlow_f(V128 *v, float t) { V128 r; r.d[0] = 0; r.d[1] = 0; r.f[0] = t; vput(v, r); }
+static inline void vlow_h(V128 *v, uint16_t t) { V128 r; r.d[0] = t; r.d[1] = 0; vput(v, r); }
+static inline void vlow_w(V128 *v, uint32_t t) { V128 r; r.d[0] = t; r.d[1] = 0; vput(v, r); }
+static inline void vlow_df(V128 *v, double t) { V128 r; r.d[1] = 0; r.df[0] = t; vput(v, r); }
+static inline void vlow_d(V128 *v, uint64_t t) { V128 r; r.d[0] = t; r.d[1] = 0; vput(v, r); }
 
 /* [Recomps#1] The NZCV helpers are instantiated twice: on Ctx (host code, uncached lifts) and on RcFlags, the local copy
  * of the flags a lifted function keeps when lifter/regcache.py caches its registers in C locals (names with suffix _f). */
