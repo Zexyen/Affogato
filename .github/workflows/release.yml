@@ -779,7 +779,8 @@ jobs:
           files: dist/*.zip
 
   # macOS (experimental, Apple silicon): the launcher, its bundle and the build tool, attached to the release as
-  # <name>-<tag>-macos-arm64.tar.gz (the name the launcher on a Mac looks for). No prebuilt/ and no deps/llvm: the player's Mac builds the runtime
+  # <name>-<tag>-macos-arm64.dmg (RecompLauncher on a Mac installs no .tar.gz) and .tar.gz (what the launcher on a Mac
+  # updates itself from: without it, those already installed find no newer release). No prebuilt/ and no deps/llvm: the player's Mac builds the runtime
   # too, with Apple's Command Line Tools against its own Homebrew libraries (README, "Build (macOS)"; Homebrew's FFmpeg is a
   # GPL build with versioned names, so it is neither shipped nor linked against here for the player).
   macos:
@@ -834,25 +835,36 @@ jobs:
           cp build/launcher/_deps/rmlui-src/LICENSE.txt "dist/$name/licenses/RmlUi.txt"
           cp "$AG/runtime/third_party/LICENSE-RenHDrum-MIT.txt" "dist/$name/licenses/RenHDrum-MIT.txt"
           ln -s build/$LAUNCHER "dist/$name/$LAUNCHER"
+          # made outside dist, which holds only the folder yet: the volume then has it at its top, as the .tar.gz does
+          hdiutil create -fs HFS+ -format UDZO -volname "$FILES $VERSION" -srcfolder dist "$RUNNER_TEMP/$name.dmg"
+          mv "$RUNNER_TEMP/$name.dmg" dist/
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -la dist
 
-      # the archive as a player unpacks it: the runtime and game.dylib from stand-in modules, built there with Apple's
+      # the disk image as a player unpacks it: the runtime and game.dylib from stand-in modules, built there with Apple's
       # clang against Homebrew's libraries, run until the image is mapped
       - name: Smoke test of the link step
         run: |
-          p="$PWD/dist/$FILES-$VERSION-macos-arm64"
+          name="$FILES-$VERSION-macos-arm64"
+          p="$RUNNER_TEMP/$name"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "dist/$name.dmg"
+          ditto "$RUNNER_TEMP/dmg/$name" "$p"
+          hdiutil detach "$RUNNER_TEMP/dmg" -force
           mkdir -p "$p/$AG/tools/agbuild" && cp -r $AG/tools/agbuild/testdata "$p/$AG/tools/agbuild/"  # the stand-in modules, not shipped (the archive is already made)
           "$p/build/agbuild" smoke --repo "$p"
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.FILES }}-${{ env.VERSION }}-macos-arm64
-          path: dist/*.tar.gz
+          path: |
+            dist/*.dmg
+            dist/*.tar.gz
 
       - name: Release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.event.repository.name }} ${{ env.VERSION }}
-          files: dist/*.tar.gz
+          files: |
+            dist/*.dmg
+            dist/*.tar.gz

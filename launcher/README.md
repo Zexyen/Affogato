@@ -57,8 +57,8 @@ workflow by hand only builds the archive and keeps it as a workflow artifact.
 The same tag also publishes `<name>-<tag>-windows-x86_64.zip`, cross-built on Ubuntu with llvm-mingw and then tested
 on a Windows runner (`agbuild smoke` against the runtime it ships): `<slug>-launcher.exe`, `build\<slug>-launcher.exe`, `SDL3.dll`,
 `build\agbuild.exe`, the runtime (`prebuilt\`, with FFmpeg) and LLVM's Windows clang + lld (`deps\llvm`). It needs only a Vulkan
-driver. `<name>-<tag>-macos-arm64.tar.gz` has the launcher, its bundle and the build tool only: the Mac builds the
-runtime itself.
+driver. `<name>-<tag>-macos-arm64.dmg` (and the same folder as a `.tar.gz`, which the launcher updates itself from) has the
+launcher, its bundle and the build tool only: the Mac builds the runtime itself. Copy the folder out of the disk image first.
 
 ## How it works
 
