@@ -367,6 +367,7 @@ pub fn build_runtime(
     out: &Path,
     objdir: &Path,
     install_inc: &Path,
+    portable: bool,
     log: &mut dyn FnMut(String),
 ) -> Result<(), String> {
     let cl = Clang { path: clang, t, env };
@@ -376,6 +377,20 @@ pub fn build_runtime(
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
 
     // 1. the host runtime, with runtime/split in place of the player's tables
+    // Default stays -O1 for identical baseline behavior across platforms; local builds can opt in via AGBUILD_RT_OPT.
+    let rt_opt = if portable {
+        "O1".to_string()
+    } else {
+        std::env::var("AGBUILD_RT_OPT").unwrap_or_else(|_| "O1".into())
+    };
+    let (base_opt, hot_opt, use_native) = match rt_opt.as_str() {
+        "O1" => ("-O1", "-O1", false),
+        "O2" => ("-O2", "-O2", false),
+        "O2-native" => ("-O2", "-O2", !portable && t == Target::host() && !t.android()),
+        "O3" => ("-O2", "-O3", false),
+        "O3-native" => ("-O2", "-O3", !portable && t == Target::host() && !t.android()),
+        other => return Err(format!("unknown AGBUILD_RT_OPT={other} (expected O1, O2, O2-native, O3, O3-native)")),
+    };
     let mut flags = Vec::new();
     if !t.windows() {
         flags.extend(["-I".to_string(), s(&rt.join("posix"))]);
@@ -383,8 +398,14 @@ pub fn build_runtime(
     if t.macos() {
         flags.extend(["-I".to_string(), s(&rt.join("macos"))]); // what glibc and Mesa have and macOS lacks (malloc.h, GL/gl.h)
     }
-    flags.extend(strs(&["-O1", "-g", "-Wno-everything", "-fno-strict-aliasing"]));
+    flags.extend(strs(&["-g", "-Wno-everything", "-fno-strict-aliasing"]));
+    if rt_opt != "O1" {
+        flags.push("-ffp-contract=off".into());
+    }
     flags.extend(t.cpu());
+    if use_native {
+        flags.push("-march=native".into());
+    }
     flags.extend(t.lib_dirs());
     if t.windows() {
         flags.push("-gcodeview".into()); // debug information in a PDB beside the program (crash addresses -> source)
@@ -393,9 +414,31 @@ pub fn build_runtime(
     // where this game's runtime spends its time (llvm-profgen, from perf samples of real play,
     // without the .__uniq suffixes, which depend on the checkout's folder); no other instructions are used for it. It goes
     // by line numbers, without checksums: after an edit clang uses the old counts on the wrong lines, which can only cost
-    // speed, so record it again after larger changes to hot functions
-    let prof = game_rt.join("runtime.prof");
-    if prof.is_file() {
+    // speed, so record it again after larger changes to hot functions. Portable release prebuilts ignore external overrides.
+    let prof_path = if portable {
+        let p = game_rt.join("runtime.prof");
+        p.is_file().then_some(p)
+    } else {
+        match std::env::var("AGBUILD_RT_PROF").ok().as_deref() {
+            Some("0") => {
+                log("runtime: sample PGO disabled (AGBUILD_RT_PROF=0)".into());
+                None
+            }
+            Some(p) if !p.is_empty() => {
+                let pb = PathBuf::from(p);
+                if !pb.is_file() {
+                    return Err(format!("runtime: AGBUILD_RT_PROF={} not found", p));
+                }
+                log(format!("runtime: sample PGO profile {} (AGBUILD_RT_PROF)", pb.display()));
+                Some(pb)
+            }
+            _ => {
+                let p = game_rt.join("runtime.prof");
+                p.is_file().then_some(p)
+            }
+        }
+    };
+    if let Some(prof) = prof_path {
         flags.extend(["-fdebug-info-for-profiling".into(), format!("-fprofile-sample-use={}", s(&prof))]);
     }
     for d in [rt.join("split"), rt.clone(), game_rt.clone(), rt.join("gen_static"), install_inc.to_path_buf()] {
@@ -440,10 +483,27 @@ pub fn build_runtime(
         .chain(crate::game::RUNTIME_SOURCES.iter().map(|n| (&game_rt, n)))
         .map(|(d, n)| (d.join(n), objdir.join(format!("{}.obj", Path::new(n).file_stem().unwrap().to_string_lossy()))))
         .collect();
-    let failed = cl.compile_all(&jobs, &flags);
+    const HOT_RT: &[&str] = &["nvn_vk.c", "nvn_gl.c", "hostrt.c", "nvn_stub.c", "mx_translate.c", "tex_decode.c"];
+    let failed = if hot_opt == base_opt {
+        let mut f = vec![base_opt.to_string()];
+        f.extend(flags.iter().cloned());
+        cl.compile_all(&jobs, &f)
+    } else {
+        let (hot, rest): (Vec<_>, Vec<_>) = jobs.iter().cloned().partition(|(src, _)| {
+            src.file_name().and_then(|n| n.to_str()).is_some_and(|n| HOT_RT.contains(&n))
+        });
+        let mut f_hot = vec![hot_opt.to_string()];
+        f_hot.extend(flags.iter().cloned());
+        let mut f_rest = vec![base_opt.to_string()];
+        f_rest.extend(flags.iter().cloned());
+        let mut fail = cl.compile_all(&hot, &f_hot);
+        fail.extend(cl.compile_all(&rest, &f_rest));
+        fail
+    };
     log(format!(
-        "host: {} files compiled in {:.0}s, {} failed",
+        "host: {} files compiled ({}) in {:.0}s, {} failed",
         jobs.len(),
+        rt_opt,
         t0.elapsed().as_secs_f64(),
         failed.len()
     ));
@@ -456,8 +516,14 @@ pub fn build_runtime(
 
     // 2. game.so's own part of the runtime: the calls back into the host, the landing-pad resume, host versions of
     // game functions (on Windows also game.dll's entry point: it is linked without the C runtime)
-    let mut a = strs(&["-c", "-O1", "-w"]);
+    let mut a = strs(&["-c", base_opt, "-w"]);
+    if rt_opt != "O1" {
+        a.push("-ffp-contract=off".into());
+    }
     a.extend(t.cpu());
+    if use_native {
+        a.push("-march=native".into());
+    }
     a.extend(if t.windows() {
         strs(&["-DAG_GAME_NOSTDLIB"])
     } else {
@@ -801,6 +867,17 @@ fn link_game(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command) + 
     if t == Target::Linux {
         // a guest bl binds to the lifted function directly instead of through the PLT (nothing interposes f_ / u_)
         a.extend(strs(&["-Xlinker", "-Bsymbolic-functions"]));
+        if crate::compile::lift_lto_thin(t) {
+            let cache = build.join("thinlto_cache");
+            let _ = fs::create_dir_all(&cache);
+            a.push("-flto=thin".into());
+            a.extend(strs(&["-Xlinker", "--thinlto-jobs=all"]));
+            a.extend(["-Xlinker".into(), format!("--thinlto-cache-dir={}", s(&cache))]);
+            a.extend(strs(&["-Xlinker", "-mllvm", "-Xlinker", "-import-instr-limit=100"]));
+            if crate::compile::lift_native_cpu(t) {
+                a.push("-march=native".into());
+            }
+        }
     }
     a.push(s(&shim));
     a.extend(jobs.iter().map(|j| s(&j.1)));
@@ -868,7 +945,7 @@ pub fn make_prebuilt(repo: &Path, clang: &str, t: Target, out: &Path, log: &mut 
     let inc = objdir.join("inc");
     fs::create_dir_all(&inc).map_err(|e| e.to_string())?;
     fs::write(inc.join("sdklift_install.h"), crate::tables::install_header(repo)?).map_err(|e| e.to_string())?;
-    build_runtime(repo, clang, t, &|_| {}, out, &objdir, &inc, log)?;
+    build_runtime(repo, clang, t, &|_| {}, out, &objdir, &inc, true, log)?;
     if t.windows() {
         fs::rename(out.join(GAME_EXE), out.join(GAME_EXE_PREBUILT)).map_err(|e| format!("{}: {}", GAME_EXE, e))?;
     }
@@ -939,7 +1016,15 @@ pub fn run_step(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command)
     for e in fs::read_dir(build.join("old")).into_iter().flatten().flatten() {
         let _ = fs::remove_file(e.path()); // what make_way moved, once nothing holds it
     }
-    let dir = match prebuilt(repo, t, log) {
+    let custom_rt = std::env::var("AGBUILD_RT_PROF").ok().is_some_and(|v| !v.is_empty())
+        || std::env::var("AGBUILD_RT_OPT").ok().is_some_and(|v| !v.is_empty() && v != "O1");
+    let pre = if custom_rt {
+        log("runtime: custom AGBUILD_RT_* override set, building runtime locally instead of using prebuilt/".into());
+        None
+    } else {
+        prebuilt(repo, t, log)
+    };
+    let dir = match pre {
         Some((dir, files)) => {
             for f in files.iter().filter(|f| !link_input(f)) {
                 if install(&dir.join(f), &build.join(installed_name(f))).map_err(|e| format!("{}: {}", f, e))? {
@@ -951,7 +1036,7 @@ pub fn run_step(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command)
         }
         None => {
             let gen = crate::layout::gen(repo);
-            build_runtime(repo, clang, t, env, &build, &build.join("obj_host"), &gen, log)?;
+            build_runtime(repo, clang, t, env, &build, &build.join("obj_host"), &gen, false, log)?;
             build
         }
     };

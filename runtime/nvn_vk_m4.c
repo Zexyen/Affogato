@@ -589,8 +589,11 @@ static int skip_active(void) { return skip_on() && fight_recent(); }
 static LONG64 g_skip_n, g_skip_frames, g_skip_fr_n, g_skip_stage, g_skip_pipe;
 static int g_skip_flag;                            /* set by vstage_get when it returned NULL because the stage is being made */
 static void skip_queue_stage(const SSrc *src, const uint32_t *key, uint32_t fo);
+static volatile LONG64 g_scan_rearm_gen;
+static inline void scan_rearm(void) { InterlockedIncrement64(&g_scan_rearm_gen); }
 static void skip_note(int what, uint64_t vh, uint64_t fh) {
     g_skip_n++; g_skip_fr_n++; if (what) g_skip_pipe++; else g_skip_stage++;
+    scan_rearm();
     { static int nl; if (nl++ < 600) printf("nvn_vk_skip: frame %lld: a draw left out, its %s was not ready: vertex code %016llx, fragment code %016llx\n", (long long)nvn_front_frame_next(), what ? "pipeline (stage library or link)" : "stage", (unsigned long long)vh, (unsigned long long)fh); }
 }
 static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
@@ -618,7 +621,7 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
     }
     LONG64 t0 = tk();
     v = stage_ensure(&src, ssrc_hb(&src), key, fo, &how);
-    if (how) { LONG64 dt = tk() - t0; hold_note(how == 1 ? H_STAGE_DRAW : H_STAGE_WAIT, dt); g_tm[6] += dt;
+    if (how) { LONG64 dt = tk() - t0; hold_note(how == 1 ? H_STAGE_DRAW : H_STAGE_WAIT, dt); g_tm[6] += dt; scan_rearm();
         if (holdlog_on()) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
             printf("nvn_vk_hold: frame %lld (%s): %s STAGE %s, %.2f ms: program #%d, code %016llx, key asked %x %x %x %x (kept %x %x %x %x), forced outputs %x; %s\n", (long long)nvn_front_frame_next(), g_in_fight ? "fight" : "no fight",
                    s == 5 ? "compute" : s ? "fragment" : "vertex", how == 1 ? "made at the draw" : "waited for (a worker was making it)", (double)dt * 1000.0 / (double)fq.QuadPart, p->serial, (unsigned long long)v->hb,
@@ -1054,8 +1057,11 @@ static VkPipeline gpl_olib(const PKey *k0) {
 static VkDescriptorSetLayout g_udl[2];
 static unsigned g_ubuf_storage, g_ubuf_uniform;    /* descriptors required per universal buffer set */
 static VkPipelineLayout g_ulayout;
+static int g_gpl_univ_ready;                       /* CP6.0: release-published once g_udl, g_ubuf_storage/uniform, g_ulayout are initialized */
+static int gpl_univ_is_ready(void) { return __atomic_load_n(&g_gpl_univ_ready, __ATOMIC_ACQUIRE); }
 static int gpl_sep(void) { static int m = -1; if (m < 0) m = D.has_gpl && vk_gpl_mode() >= 2; return m; }
 static void gpl_universal(void) {
+    if (__atomic_load_n(&g_gpl_univ_ready, __ATOMIC_ACQUIRE)) return;
     EnterCriticalSection(&g_gpl_lock);
     if (!g_ulayout) {
         static VkDescriptorSetLayoutBinding b0[66], b1[144];
@@ -1078,6 +1084,7 @@ static void gpl_universal(void) {
         VkPipelineLayoutCreateInfo pl = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount = 2; pl.pSetLayouts = g_udl; pl.pushConstantRangeCount = 1; pl.pPushConstantRanges = &pc;
         VKC(vkCreatePipelineLayout(V.device, &pl, NULL, &g_ulayout));
+        __atomic_store_n(&g_gpl_univ_ready, 1, __ATOMIC_RELEASE);
     }
     LeaveCriticalSection(&g_gpl_lock);
 }
@@ -1152,7 +1159,8 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int dclamp, int *how) {
 }
 static void gpl_destroy(void) {
     for (int i = 0; i < 4096; i++) for (VStage *v = g_vstage[i]; v; v = v->next) for (int c = 0; c < 2; c++) { if (v->lib[c]) { vkDestroyPipeline(V.device, v->lib[c], NULL); v->lib[c] = NULL; } if (v->lib2[c]) { vkDestroyPipeline(V.device, v->lib2[c], NULL); v->lib2[c] = NULL; } }
-    if (g_ulayout) { vkDestroyPipelineLayout(V.device, g_ulayout, NULL); vkDestroyDescriptorSetLayout(V.device, g_udl[0], NULL); vkDestroyDescriptorSetLayout(V.device, g_udl[1], NULL); g_ulayout = NULL; }
+    if (g_ulayout) { vkDestroyPipelineLayout(V.device, g_ulayout, NULL); vkDestroyDescriptorSetLayout(V.device, g_udl[0], NULL); vkDestroyDescriptorSetLayout(V.device, g_udl[1], NULL); g_ulayout = VK_NULL_HANDLE; }
+    g_gpl_univ_ready = 0; g_udl[0] = VK_NULL_HANDLE; g_udl[1] = VK_NULL_HANDLE;
     for (int i = 0; i < 1024; i++) for (PairLib *l = g_plib[i], *n; l; l = n) { n = l->next; if (l->lib) vkDestroyPipeline(V.device, l->lib, NULL); if (l->layout) vkDestroyPipelineLayout(V.device, l->layout, NULL); for (int k = 0; k < 2; k++) if (l->dl[k]) vkDestroyDescriptorSetLayout(V.device, l->dl[k], NULL); free(l); g_plib[i] = NULL; }
     for (int i = 0; i < 256; i++) for (OLib *o = g_olib[i], *n; o; o = n) { n = o->next; vkDestroyPipeline(V.device, o->lib, NULL); free(o); g_olib[i] = NULL; }
     g_nolib = 0;
@@ -1229,7 +1237,7 @@ static double pipe_build(Pipe *p) {
         pc_dirty_note(pipe_cpf_key(p, 1), NULL, t1);      /* [issue 368] a link by its time: a fast link is never a cache hit on some drivers (RADV), so its feedback would rewrite the file every run */
         p->layout = g_ulayout; p->dl[0] = g_udl[0]; p->dl[1] = g_udl[1]; p->nb[0] = 66; p->nb[1] = 128; p->push0 = 0; p->libbed = 1; p->lib_how = (uint8_t)how;
         InterlockedIncrement64(&R.pipelines);
-        if (GetCurrentThreadId() == g_render_tid) { g_gpl_dlink++; g_gpl_dlink_tk += dt; if (dt > g_gpl_dlink_max) g_gpl_dlink_max = dt; if (g_in_fight) g_gpl_dlink_fight++; }
+        if (GetCurrentThreadId() == g_render_tid) { g_gpl_dlink++; g_gpl_dlink_tk += dt; if (dt > g_gpl_dlink_max) g_gpl_dlink_max = dt; if (g_in_fight) g_gpl_dlink_fight++; scan_rearm(); }
         else { InterlockedIncrement64(&g_gpl_link); InterlockedAdd64(&g_gpl_link_tk, dt); }
         EnterCriticalSection(&g_sh_lock);
         p->state = 2;
@@ -1255,7 +1263,7 @@ static double pipe_build(Pipe *p) {
         pc_dirty_note(pipe_cpf_key(p, 2), NULL, t1);      /* [issue 368] a link by its time, as above */
         p->layout = l->layout; p->dl[0] = l->dl[0]; p->dl[1] = l->dl[1]; p->nb[0] = l->nb[0]; p->nb[1] = l->nb[1]; p->push0 = l->push0; p->libbed = 1; p->lib_how = (uint8_t)how;
         InterlockedIncrement64(&R.pipelines);
-        if (GetCurrentThreadId() == g_render_tid) { g_gpl_dlink++; g_gpl_dlink_tk += dt; if (dt > g_gpl_dlink_max) g_gpl_dlink_max = dt; if (g_in_fight) g_gpl_dlink_fight++; }
+        if (GetCurrentThreadId() == g_render_tid) { g_gpl_dlink++; g_gpl_dlink_tk += dt; if (dt > g_gpl_dlink_max) g_gpl_dlink_max = dt; if (g_in_fight) g_gpl_dlink_fight++; scan_rearm(); }
         else { InterlockedIncrement64(&g_gpl_link); InterlockedAdd64(&g_gpl_link_tk, dt); }
         EnterCriticalSection(&g_sh_lock);
         p->state = 2;
@@ -1500,6 +1508,7 @@ static void gpl_opt_push(Pipe *p) { Job *j = calloc(1, sizeof *j); j->kind = 6; 
 static int g_m4_on, g_m4_quit, g_scan_on, g_m4_force_gfx;
 static LONG64 g_m4_gfx_skipped;
 static LONG64 g_scan_jobs, g_scan_pipes, g_cs_pairs;
+static inline LONG64 scan_sig_now(void) { return __atomic_load_n(&g_scan_rearm_gen, __ATOMIC_RELAXED) + g_scan_jobs + g_scan_pipes; }
 static volatile LONG g_in_fight;
 static struct { int w, h, ncol, cf, df, lv; long long n, fight, first; } g_rtlog[256];      /* AG_VK_RTLOG=1: render-target sizes (nvn_vk_draw.c, where a pass begins) */
 static int g_rtlog_n;
@@ -1748,7 +1757,7 @@ static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
         double ms = pipe_build(p);
         LONG64 dt = tk() - t0;
         g_tm[5] += dt;
-        if (!(D.has_gpl && p->lib_how == 0)) { hold_note(H_PIPE_DRAW, dt); g_pipe_miss++; }      /* session 9: a link of ready libraries is not a hold (counted on its own: "linked at a draw") */
+        if (!(D.has_gpl && p->lib_how == 0)) { hold_note(H_PIPE_DRAW, dt); g_pipe_miss++; scan_rearm(); }      /* session 9: a link of ready libraries is not a hold (counted on its own: "linked at a draw") */
         if (holdlog_on() && !(D.has_gpl && p->lib_how == 0)) printf("nvn_vk_hold: frame %lld (%s): PIPELINE made at the draw, %.2f ms: vertex code %016llx (variant key %x %x %x %x, forced outputs %x), fragment code %016llx, topology class %d, %d colour (format %d), depth %d, samples %d; it was %s\n",
                                  (long long)nvn_front_frame_next(), g_in_fight ? "fight" : "no fight", ms, (unsigned long long)vs->hb, vs->key[0], vs->key[1], vs->key[2], vs->key[3], vs->fo, (unsigned long long)(fs ? fs->hb : 0),
                                  k->topo_class, k->ncolor, k->cfmt[0], k->dfmt, k->samples, was_queued ? "queued for a worker that had not begun" : "not known to anyone (no record, no prediction)");
@@ -2527,6 +2536,7 @@ void nvn_vk_program_set(void *prog) {
         if (on) { EnterCriticalSection(&g_sh_lock); stage_copy(&p->st[0], 0); stage_copy(&p->st[1], 1); stage_copy(&p->st[5], 5); LeaveCriticalSection(&g_sh_lock); }
     }
     int has[3] = {ssrc_of(&s[0], p, 0), ssrc_of(&s[1], p, 1), ssrc_of(&s[2], p, 5)};
+    if (has[0] || has[1] || has[2]) scan_rearm();
     /* [Witch Time #425] On a prepared install without pipeline libraries, eager handover of graphics programs compiles no
      * pipelines and only loads ~10,000 stages (~1.1 GB across ~30,000 files) from disk, holding boot on a cold disk.
      * Compute programs still hand over (their pipelines compile ahead); graphics stages load via pipes.bin / look-ahead / draws. */
@@ -2668,7 +2678,10 @@ static void prewarm_start(void) {
      * 8,418 pipelines of which draws used 324, and kept the workers from the programs being handed over. The look-ahead
      * (scan_list below) names exactly what a batch needs instead. */
     g_predict = D.has_eds3 && getenv("AG_VK_PREDICT") && atoi(getenv("AG_VK_PREDICT"));
-    g_scan_on = D.has_eds3 && !(getenv("AG_VK_LOOKAHEAD") && !atoi(getenv("AG_VK_LOOKAHEAD")));
+    {
+        const char *e = getenv("AG_VK_LOOKAHEAD");
+        g_scan_on = D.has_eds3 ? (e && e[0] ? atoi(e) : 1) : 0;      /* 2 = adaptive: skipped in steady warm play, so the first batch with something new builds its pipelines on the render thread */
+    }
     g_cscan = !(getenv("AG_VK_CSCAN") && !atoi(getenv("AG_VK_CSCAN")));                              /* session 6: the container scan */
     g_cpredict = D.has_eds3 && !(getenv("AG_VK_CPREDICT") && !atoi(getenv("AG_VK_CPREDICT")));      /* and the pipelines of a container's pass signatures for all its pairs */
     g_cscan_log = getenv("AG_VK_CSCAN_LOG") && atoi(getenv("AG_VK_CSCAN_LOG"));
@@ -2930,20 +2943,25 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
     if (!data) return;
     LONG64 gen1 = nvn_front_pool_gen() + 1;
     for (size_t off = 0; off + sizeof(Cmd) <= len;) {
-        const Cmd *m = (const Cmd *)(data + off);
+        const Cmd *m;
+        const uint8_t *blob;
+        size_t blob_len;
+        if (!nvn_cmd_unpack(data, len, off, &m, &blob, &blob_len)) break;
         const uint64_t *a = m->a;
-        if (m->size < sizeof(Cmd)) break;
         switch (m->op) {
-        case OP_PROGRAM: for (int st = 0; st < 5; st++) if (a[1] & (1u << st)) { Prog *p = P(a[0]); s->prog[st] = p && !p->dead && p->st[st].state ? p : NULL; } break;
-        case OP_PATCHSIZE: s->patch = (uint32_t)a[0]; break;
-        case OP_TEXPOOL: s->tpool = P(a[0]); break;
+        case OP_PROGRAM: if (m->nargs < 2) break; for (int st = 0; st < 5; st++) if (a[1] & (1u << st)) { Prog *p = P(a[0]); s->prog[st] = p && !p->dead && p->st[st].state ? p : NULL; } break;
+        case OP_PATCHSIZE: if (m->nargs < 1) break; s->patch = (uint32_t)a[0]; break;
+        case OP_TEXPOOL: if (m->nargs < 1) break; s->tpool = P(a[0]); break;
         case OP_TEXTURES: {
-            int stage = (int)a[0] % 6, first = (int)a[1], count = (int)a[2];
-            if (stage < 2) {
+            if (m->nargs < 3) break;
+            unsigned stage = (unsigned)a[0] % 6u;
+            int first = (int)a[1], count = (int)a[2];
+            if ((size_t)(count > 0 ? count : 0) * 8 > blob_len) count = (int)(blob_len / 8);
+            if (stage < 2u && first >= 0 && first < 32 && count > 0) {
                 for (int i = 0; i < count && first + i < 32; i++) {
                     uint64_t h;
                     unsigned u = (unsigned)(first + i);
-                    memcpy(&h, BLOB(m) + i * 8, 8);
+                    memcpy(&h, blob + i * 8, 8);
                     int isint = 0;
                     if (h) {
                         uint32_t tid = (uint32_t)h & 0xfffffu;
@@ -2968,8 +2986,11 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
             break;
         }
         case OP_TARGETS: {
-            const TargetRef *col = (const TargetRef *)BLOB(m), *dep = col + 8;
-            int n = (int)a[0] < 8 ? (int)a[0] : 8;
+            if (m->nargs < 1 || blob_len < 9 * sizeof(TargetRef)) break;
+            const TargetRef *col = (const TargetRef *)blob, *dep = col + 8;
+            int n = (int)a[0];
+            if (n < 0) n = 0;
+            if (n > 8) n = 8;
             memset(s->col, 0, sizeof s->col); memset(&s->depth, 0, sizeof s->depth); s->ncol = 0;
             for (int i = 0; i < n; i++) if (col[i].tex && !col[i].tex->dead) { s->col[i] = col[i]; s->ncol = i + 1; }
             if (dep->tex && !dep->tex->dead) s->depth = *dep;
@@ -2977,15 +2998,26 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
             break;
         }
         case OP_VATTR: {
-            int n = (int)a[0] < 32 ? (int)a[0] : 32;
-            if (n != s->nattr || (n && memcmp(s->vattr, BLOB(m), (size_t)n * 4))) { s->nattr = n; if (n) memcpy(s->vattr, BLOB(m), (size_t)n * 4); s->attr_new = 1; }
+            if (m->nargs < 1) break;
+            int n = (int)a[0];
+            if (n < 0) n = 0;
+            if (n > 32) n = 32;
+            if ((size_t)n * 4 > blob_len) n = (int)(blob_len / 4);
+            if (n != s->nattr || (n && memcmp(s->vattr, blob, (size_t)n * 4))) { s->nattr = n; if (n) memcpy(s->vattr, blob, (size_t)n * 4); s->attr_new = 1; }
             break;
         }
-        case OP_VBUF: if (!D.has_vids) for (int i = 0; i < (int)a[1] && (int)a[0] + i < 32; i++) { uint64_t r2[2]; memcpy(r2, BLOB(m) + i * 16, 16); if (r2[0] && r2[1]) s->vbuf_on |= 1u << (a[0] + i); else s->vbuf_on &= ~(1u << (a[0] + i)); } break;
-        case OP_VSTREAM: if (!D.has_vids) for (int i = 0; i < (int)a[0] && i < 32; i++) memcpy(&s->vstream[i * 2], BLOB(m) + i * 8, 8); break;
-        case OP_COLOR: s->logic = ((const uint8_t *)&a[0])[1]; break;
-        case OP_DRAW_ARRAYS: case OP_DRAW_ELEMENTS: scan_draw(s, (unsigned)a[0]); break;
-        case OP_CALL: for (int i = 0; i < (int)a[0]; i++) { uint64_t h; memcpy(&h, BLOB(m) + i * 8, 8); if (depth < 8) scan_list(h, depth + 1, s); } break;
+        case OP_VBUF: if (!D.has_vids && m->nargs >= 2) { int first = (int)a[0], count = (int)a[1]; if (first >= 0 && first < 32 && count > 0) { if ((size_t)count * 16 > blob_len) count = (int)(blob_len / 16); for (int i = 0; i < count && first + i < 32; i++) { uint64_t r2[2]; memcpy(r2, blob + i * 16, 16); if (r2[0] && r2[1]) s->vbuf_on |= 1u << (first + i); else s->vbuf_on &= ~(1u << (first + i)); } } } break;
+        case OP_VSTREAM: if (!D.has_vids && m->nargs >= 1) { int n = (int)a[0]; if (n < 0) n = 0; if (n > 32) n = 32; if ((size_t)n * 8 > blob_len) n = (int)(blob_len / 8); for (int i = 0; i < n; i++) memcpy(&s->vstream[i * 2], blob + i * 8, 8); } break;
+        case OP_COLOR: if (m->nargs < 1) break; s->logic = ((const uint8_t *)&a[0])[1]; break;
+        case OP_DRAW_ARRAYS: case OP_DRAW_ELEMENTS: if (m->nargs < 1) break; scan_draw(s, (unsigned)a[0]); break;
+        case OP_CALL: {
+            if (m->nargs < 1) break;
+            int count = (int)a[0];
+            if (count <= 0) break;
+            if ((size_t)count * 8 > blob_len) count = (int)(blob_len / 8);
+            for (int i = 0; i < count; i++) { uint64_t h; memcpy(&h, blob + i * 8, 8); if (depth < 8) scan_list(h, depth + 1, s); }
+            break;
+        }
         default: break;
         }
         off += m->next_scan ? (size_t)m->next_scan * 8 : m->size;    /* zero at the tail or across a long gap: walk normally */

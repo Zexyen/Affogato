@@ -81,6 +81,8 @@ t scene_step
 t step_whole
 t fps_counters -lm
 t fps_counters_pf -DFPS_COUNTERS_PER_FIELD=1 tests/fps_counters_test.c -lm -lpthread
+t pool_hist "${POSIX[@]}" runtime/plat_posix.c "${LIBS[@]}"
+t cmd_unpack "${POSIX[@]}" runtime/plat_posix.c "${LIBS[@]}"
 
 failed=0
 for i in ${names[@]+"${!names[@]}"}; do

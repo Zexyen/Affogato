@@ -4,6 +4,7 @@
 //! Every guest function becomes `void f_<addr>(Ctx *c)` working on a register context; guest memory is mapped at its
 //! real address, so guest pointers are host pointers.
 
+pub mod const_tbl;
 pub mod eh;
 pub mod fps;
 pub mod jumptable;

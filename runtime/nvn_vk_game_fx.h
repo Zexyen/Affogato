@@ -210,4 +210,9 @@ static int game_fs_in_order(int code_len, uint64_t hash) { (void)code_len; (void
 #ifndef GAME_MV_PAIR
 #define GAME_MV_PAIR 0
 #endif
+/* Smallest vertex/index stream (bytes) promoted from the stream ring to its own kept GPU buffer (nvn_vk_draw.c vrc_init).
+ * AG_VK_VRC_MIN overrides this at runtime. */
+#ifndef GAME_VRC_MIN
+#define GAME_VRC_MIN 4096
+#endif
 #endif

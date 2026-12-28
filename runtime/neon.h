@@ -614,6 +614,40 @@ static inline void v_tbl(Ctx *c, int rd, int rn, int len, int rm, int q, int tbx
 }
 #endif
 
+/* CP4B/4C: constant-mask TBL1/TBL2 (lifter/const_tbl.rs; no Ctx pointer, safe under aliasing). */
+#ifdef __SSSE3__
+static inline void v_tbl1_c(V128 *rd, const V128 *t0, uint64_t m_lo, uint64_t m_hi) {
+    v_u64x2 mv = {m_lo, m_hi};
+    v_b16 r = __builtin_ia32_pshufb128(*(const v_b16 *)t0, (v_b16)mv);
+    V128 o; memcpy(&o, &r, 16);
+    *rd = o;
+}
+static inline void v_tbl2_c(V128 *rd, const V128 *t0, const V128 *t1, uint64_t m0_lo, uint64_t m0_hi, uint64_t m1_lo, uint64_t m1_hi) {
+    v_u64x2 mv0 = {m0_lo, m0_hi}, mv1 = {m1_lo, m1_hi};
+    v_b16 r = __builtin_ia32_pshufb128(*(const v_b16 *)t0, (v_b16)mv0) |
+              __builtin_ia32_pshufb128(*(const v_b16 *)t1, (v_b16)mv1);
+    V128 o; memcpy(&o, &r, 16);
+    *rd = o;
+}
+#else
+static inline void v_tbl1_c(V128 *rd, const V128 *t0, uint64_t m_lo, uint64_t m_hi) {
+    V128 s0 = *t0, m, o;
+    m.d[0] = m_lo; m.d[1] = m_hi;
+    for (int i = 0; i < 16; i++) o.b[i] = (m.b[i] & 0x80u) ? 0 : s0.b[m.b[i] & 15u];
+    *rd = o;
+}
+static inline void v_tbl2_c(V128 *rd, const V128 *t0, const V128 *t1, uint64_t m0_lo, uint64_t m0_hi, uint64_t m1_lo, uint64_t m1_hi) {
+    V128 s0 = *t0, s1 = *t1, m0, m1, o;
+    m0.d[0] = m0_lo; m0.d[1] = m0_hi; m1.d[0] = m1_lo; m1.d[1] = m1_hi;
+    for (int i = 0; i < 16; i++) {
+        uint8_t b0 = (m0.b[i] & 0x80u) ? 0 : s0.b[m0.b[i] & 15u];
+        uint8_t b1 = (m1.b[i] & 0x80u) ? 0 : s1.b[m1.b[i] & 15u];
+        o.b[i] = (uint8_t)(b0 | b1);
+    }
+    *rd = o;
+}
+#endif
+
 /* LDn / STn multiple structures (n = 2..4): elements are interleaved in memory,
  * element i of register k lives at memory element (i * n + k). */
 static inline void v_ldn(Ctx *c, uint64_t a, int rt, int n, int sz, int q) {

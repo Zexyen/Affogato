@@ -56,10 +56,12 @@ int rpt_printf(const char *fmt, ...) {
 /* ---------------------------------------------------------------- lookup */
 /* P3: guest address -> lifted function through a hash table built in runtime_init (open addressing, load below 1/2);
  * before that, and as the reference, the binary search over fn_table (sorted by address). Same answer either way. */
+static uint64_t g_image_size;
 static struct { uint64_t addr; void (*fn)(Ctx *); } *g_fn_hash;
 static unsigned g_fn_mask;
 static inline unsigned fn_hash(uint64_t addr) { return (unsigned)(((addr >> 2) * 0x9E3779B97F4A7C15ULL) >> 40); }
 static void fn_hash_build(void) {
+    g_image_size = IMAGE_SIZE;
     unsigned size = 1024;
     while (size < (unsigned)fn_table_count * 2u) size <<= 1;
     g_fn_hash = calloc(size, sizeof *g_fn_hash);
@@ -70,13 +72,7 @@ static void fn_hash_build(void) {
     }
     g_fn_mask = size - 1;
 }
-static void (*lookup_guest(uint64_t addr))(Ctx *) {
-    if (g_fn_mask) {
-        for (unsigned h = fn_hash(addr) & g_fn_mask;; h = (h + 1) & g_fn_mask) {
-            if (g_fn_hash[h].addr == addr) return g_fn_hash[h].fn;
-            if (!g_fn_hash[h].addr) return NULL;
-        }
-    }
+static __attribute__((noinline, cold)) void (*lookup_guest_bsearch(uint64_t addr))(Ctx *) {
     int lo = 0, hi = fn_table_count - 1;
     while (lo <= hi) {
         int mid = (lo + hi) / 2;
@@ -84,6 +80,27 @@ static void (*lookup_guest(uint64_t addr))(Ctx *) {
         if (fn_table[mid].addr < addr) lo = mid + 1; else hi = mid - 1;
     }
     return NULL;
+}
+/* R2-CP1: 256-entry L1d-resident per-thread guest indirect-call cache (4 KB) ahead of 2 MB g_fn_hash. */
+typedef struct { uint64_t addr; void (*fn)(Ctx *); } GuestICEntry;
+static _Thread_local GuestICEntry t_icall_l1[256];
+static inline unsigned icall_l1_idx(uint64_t addr) {
+    return (unsigned)(((addr >> 2) * 0x9E3779B97F4A7C15ULL) >> 56);
+}
+static inline void (*lookup_guest(uint64_t addr))(Ctx *) {
+    if (__builtin_expect(g_fn_mask != 0, 1)) {
+        GuestICEntry *e = &t_icall_l1[icall_l1_idx(addr)];
+        if (__builtin_expect(e->addr == addr, 1)) return e->fn;
+        for (unsigned h = fn_hash(addr) & g_fn_mask;; h = (h + 1) & g_fn_mask) {
+            if (g_fn_hash[h].addr == addr) {
+                void (*fn)(Ctx *) = g_fn_hash[h].fn;
+                e->addr = addr; e->fn = fn;
+                return fn;
+            }
+            if (!g_fn_hash[h].addr) return NULL;
+        }
+    }
+    return lookup_guest_bsearch(addr);
 }
 
 static int cmp_host(const void *a, const void *b) {
@@ -107,8 +124,11 @@ uint64_t guest_function_of(uint64_t rip) {
  * placeholder addresses in their own range; calling one runs the registered host handler. */
 typedef struct { char name[72]; ImportFn fn; volatile LONG64 calls; LONG64 first; } HostFn;
 _Static_assert(__builtin_offsetof(HostFn, name) == 0, "HostFn.name must be at offset 0");
+typedef struct { ImportFn fn; const char *name; } HostFnFast;
 #define MAX_HOSTFN 4096
 static HostFn g_hostfn[MAX_HOSTFN];
+static HostFnFast g_hostfn_fast[MAX_HOSTFN];
+static uint8_t g_hostfn_warm[MAX_HOSTFN];
 static volatile LONG g_hostfn_count;
 static volatile LONG64 g_hostfn_seq;
 static SRWLOCK g_hostfn_lock = SRWLOCK_INIT;
@@ -128,6 +148,9 @@ uint64_t hostfn_address(const char *name, ImportFn fn) {
     if (i == cnt && i < MAX_HOSTFN) {
         strncpy(g_hostfn[i].name, name, sizeof g_hostfn[i].name - 1);
         g_hostfn[i].fn = fn;
+        g_hostfn_fast[i].fn = fn;
+        g_hostfn_fast[i].name = g_hostfn[i].name;   /* preserve exact pointer identity for hostfn_from_ctx() */
+        __atomic_store_n(&g_hostfn_warm[i], 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_hostfn_count, i + 1, __ATOMIC_RELEASE);
         fresh = 1;
     }
@@ -197,7 +220,7 @@ static int g_icall_mode = -1;
 static ULONGLONG g_icall_start, g_icall_end;
 static unsigned long long g_poke_fn, g_poke_off;
 static unsigned g_poke_val;
-static void icall_record(Ctx *c, uint64_t addr) {
+static __attribute__((noinline, cold)) void icall_record(Ctx *c, uint64_t addr) {
     if (g_icall_mode < 0) {
         int s = 0, d = 0;
         const char *e = getenv("AG_ICALLS");
@@ -247,7 +270,7 @@ void icall_dump(FILE *out, uint64_t main_ctx) {
 
 /* [Recomps#1] A call through a pointer to something that is not a function: show every register that points at readable
  * memory, its first words, and what ITS first word points to (an object and its method table). */
-static void bad_icall(Ctx *c, uint64_t addr) {
+static __attribute__((noinline, cold)) void bad_icall(Ctx *c, uint64_t addr) {
     printf("\nbad indirect call to 0x%llx from f_%llx (lr %llx)\n", (unsigned long long)addr, (unsigned long long)c->fn, (unsigned long long)c->x[30]);
     for (int r = 0; r < 31; r++) {
         uint64_t v = c->x[r];
@@ -263,42 +286,33 @@ static void bad_icall(Ctx *c, uint64_t addr) {
     guest_trap("indirect call to an address that is not a known function", addr);
 }
 
-void call_indirect(Ctx *c, uint64_t addr) {
-    if (g_icall_mode) icall_record(c, addr);
-    if (addr - GUEST_BASE < IMAGE_SIZE) {            /* P3: the common case first (a function of main); the ranges tested below do not overlap it */
-        if (ag_native_enter(c, addr)) return;        /* [witchtime] main's own code in place (native.c) */
-        void (*fn)(Ctx *) = lookup_guest(addr);
-        if (!fn) bad_icall(c, addr);                      /* [Recomps#1] reports the objects behind the call, then traps */
-        fn(c);
-        return;
-    }
-    {
-        uint64_t hc = (uint64_t)__atomic_load_n(&g_hostfn_count, __ATOMIC_ACQUIRE);
-        if (addr >= HOSTFN_BASE && addr < HOSTFN_BASE + hc * 16) {
-            int i = (int)((addr - HOSTFN_BASE) / 16);
-            LONG64 prev = __atomic_load_n(&g_hostfn[i].calls, __ATOMIC_RELAXED);
-            if (g_hostfn_exact) {
-                if (InterlockedIncrement64(&g_hostfn[i].calls) == 1) {
-                    __atomic_store_n(&g_hostfn[i].first, InterlockedIncrement64(&g_hostfn_seq), __ATOMIC_RELEASE);
-                    if (audit_path_hostfn(g_hostfn[i].name)) audit_path_hit("run-time host function", g_hostfn[i].name, c->x[30] - 4);
-                }
-            } else if (prev < 4) {
-                while (prev < 4 && !__atomic_compare_exchange_n(&g_hostfn[i].calls, &prev, prev + 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
-                if (prev == 0) {
-                    __atomic_store_n(&g_hostfn[i].first, InterlockedIncrement64(&g_hostfn_seq), __ATOMIC_RELEASE);
-                    if (audit_path_hostfn(g_hostfn[i].name)) audit_path_hit("run-time host function", g_hostfn[i].name, c->x[30] - 4);
-                }
-            }
-            const char *saved_name = c->in_import;
-            uint64_t saved_from = c->import_from;
-            c->in_import = g_hostfn[i].name;             /* so thread dumps and hostfn_name_ctx can name the host function */
-            c->import_from = c->x[30] - 4;
-            g_hostfn[i].fn(c);
-            c->in_import = saved_name;
-            c->import_from = saved_from;
-            return;
+static __attribute__((noinline, cold)) void hostfn_call_cold(Ctx *c, int i) {
+    LONG64 prev = __atomic_load_n(&g_hostfn[i].calls, __ATOMIC_RELAXED);
+    if (g_hostfn_exact) {
+        if (InterlockedIncrement64(&g_hostfn[i].calls) == 1) {
+            __atomic_store_n(&g_hostfn[i].first, InterlockedIncrement64(&g_hostfn_seq), __ATOMIC_RELEASE);
+            if (audit_path_hostfn(g_hostfn[i].name)) audit_path_hit("run-time host function", g_hostfn[i].name, c->x[30] - 4);
         }
+    } else if (prev < 4) {
+        while (prev < 4 && !__atomic_compare_exchange_n(&g_hostfn[i].calls, &prev, prev + 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+        if (prev == 0) {
+            __atomic_store_n(&g_hostfn[i].first, InterlockedIncrement64(&g_hostfn_seq), __ATOMIC_RELEASE);
+            if (audit_path_hostfn(g_hostfn[i].name)) audit_path_hit("run-time host function", g_hostfn[i].name, c->x[30] - 4);
+        }
+        if (prev >= 3) __atomic_store_n(&g_hostfn_warm[i], 1, __ATOMIC_RELAXED);
+    } else {
+        __atomic_store_n(&g_hostfn_warm[i], 1, __ATOMIC_RELAXED);
     }
+    const char *saved_name = c->in_import;
+    uint64_t saved_from = c->import_from;
+    c->in_import = g_hostfn[i].name;             /* so thread dumps and hostfn_name_ctx can name the host function */
+    c->import_from = c->x[30] - 4;
+    g_hostfn[i].fn(c);
+    c->in_import = saved_name;
+    c->import_from = saved_from;
+}
+
+static __attribute__((noinline, cold)) void call_indirect_slow(Ctx *c, uint64_t addr) {
     if (addr >= IMPORT_BASE && addr < IMPORT_BASE + (uint64_t)dyn_sym_count * IMPORT_SLOT) {
         host_import(c, (int)((addr - IMPORT_BASE) / IMPORT_SLOT));
         return;
@@ -307,6 +321,60 @@ void call_indirect(Ctx *c, uint64_t addr) {
     void (*fn)(Ctx *) = lookup_guest(addr);
     if (!fn) bad_icall(c, addr);                      /* [Recomps#1] reports the objects behind the call, then traps */
     fn(c);
+}
+
+static __attribute__((noinline)) void call_hostfn_warm(Ctx *c, int i) {
+    HostFnFast hf = g_hostfn_fast[i];
+    const char *saved_name = c->in_import;
+    uint64_t saved_from = c->import_from;
+    c->in_import = hf.name;
+    c->import_from = c->x[30] - 4;
+    hf.fn(c);
+    c->in_import = saved_name;
+    c->import_from = saved_from;
+}
+
+static __attribute__((noinline, cold)) void call_indirect_with_icall(Ctx *c, uint64_t addr) {
+    icall_record(c, addr);
+    uint64_t img_sz = g_image_size ? g_image_size : IMAGE_SIZE;
+    if (addr - GUEST_BASE < img_sz) {
+        if (ag_native_enter(c, addr)) return;
+        void (*fn)(Ctx *) = lookup_guest(addr);
+        if (!fn) bad_icall(c, addr);
+        fn(c);
+        return;
+    }
+    uint64_t hc = (uint64_t)__atomic_load_n(&g_hostfn_count, __ATOMIC_ACQUIRE);
+    if (addr >= HOSTFN_BASE && addr < HOSTFN_BASE + hc * 16) {
+        int i = (int)((addr - HOSTFN_BASE) / 16);
+        if (!g_hostfn_exact && __atomic_load_n(&g_hostfn_warm[i], __ATOMIC_RELAXED)) call_hostfn_warm(c, i);
+        else hostfn_call_cold(c, i);
+        return;
+    }
+    call_indirect_slow(c, addr);
+}
+
+void call_indirect(Ctx *c, uint64_t addr) {
+    if (__builtin_expect(g_icall_mode != 0, 0)) { call_indirect_with_icall(c, addr); return; }
+    uint64_t img_sz = g_image_size ? g_image_size : IMAGE_SIZE;
+    if (__builtin_expect(addr - GUEST_BASE < img_sz, 1)) {            /* P3: the common case first (a function of main); the ranges tested below do not overlap it */
+        if (ag_native_enter(c, addr)) return;        /* [witchtime] main's own code in place (native.c) */
+        void (*fn)(Ctx *) = lookup_guest(addr);
+        if (__builtin_expect(fn != NULL, 1)) { fn(c); return; }
+        bad_icall(c, addr);                          /* [Recomps#1] reports the objects behind the call, then traps */
+        return;
+    }
+    uint64_t hc = (uint64_t)__atomic_load_n(&g_hostfn_count, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(addr >= HOSTFN_BASE && addr < HOSTFN_BASE + hc * 16, 1)) {
+        int i = (int)((addr - HOSTFN_BASE) / 16);
+        if (__builtin_expect(!g_hostfn_exact && __atomic_load_n(&g_hostfn_warm[i], __ATOMIC_RELAXED), 1)) {
+            call_hostfn_warm(c, i);
+            return;
+        }
+        hostfn_call_cold(c, i);
+        return;
+    }
+    call_indirect_slow(c, addr);
 }
 
 Ctx *current_guest_ctx(void) { return t_cur_ctx; }            /* [Recomps#1] watch.c */

@@ -93,6 +93,38 @@ _Static_assert(OP_COUNT <= 256, "command opcode width");
 #define BLOB(m) ((uint8_t *)((m)->a + (m)->nargs))
 typedef struct { uint64_t addr, size; } Range;
 typedef struct { Tex *tex; View view; } TargetRef;
+/* Validate a serialized Cmd header + argument array + payload blob inside [data, data + len).
+ * Returns 1 and populates out_m / out_blob / out_blob_len on success, 0 if truncated or misaligned. */
+static inline int nvn_cmd_unpack(const uint8_t *data, size_t len, size_t off,
+                                 const Cmd **out_m, const uint8_t **out_blob, size_t *out_blob_len) {
+    if (off > len || len - off < sizeof(Cmd)) return 0;
+    const Cmd *m = (const Cmd *)(data + off);
+    size_t header = sizeof(Cmd) + (size_t)m->nargs * sizeof(uint64_t);
+    if (m->size < header || m->size > len - off || (m->size & 7u)) return 0;
+    *out_m = m;
+    *out_blob = (const uint8_t *)m + header;
+    *out_blob_len = (size_t)m->size - header;
+    return 1;
+}
+/* Validate minimum argument count and fixed/variable payload bounds for slow-path commands
+ * (matches the recorder ABI in nvn_gl.c rec()). */
+static inline int nvn_cmd_slow_ok(const Cmd *m, size_t blob_len) {
+    unsigned req = m->op == OP_CALL ? 1u : m->op == OP_IMAGES ? 3u : 7u;
+    if (m->nargs < req) return 0;
+    switch (m->op) {
+    case OP_TARGETS:      return blob_len >= 9 * sizeof(TargetRef);
+    case OP_BLENDCOLOR:   return blob_len >= 16;
+    case OP_TESSLEVELS:   return blob_len >= (m->a[0] ? 16u : 8u);
+    case OP_UPDATE_UBO:   return m->a[3] <= blob_len;
+    case OP_CLEARCOLOR:   return blob_len >= 16;
+    case OP_DRAW_INDIRECT: return !(m->a[6] & 2) || blob_len >= 8;
+    case OP_COPY_BUF_TEX: return blob_len >= 48;
+    case OP_COPY_TEX_BUF: return blob_len >= 48;
+    case OP_COPY_TEX_TEX: return blob_len >= 96;
+    case OP_CLEARTEX:     return blob_len >= 64;
+    default:              return 1;
+    }
+}
 
 /* ---------------------------------------------------------------- render-thread jobs (arguments of RBackend members) */
 typedef struct { int count; const uint64_t *handles; uint64_t cam_seq; } SubmitJob;
@@ -149,6 +181,7 @@ int nvn_front_tex_levels(const Tex *t);                                     /* l
  * caller uploads now (the texture's hash and stamps are then updated). gen: the back end's count of its own writes into
  * guest memory (finding 145: the texture's 4 MB regions are asked about again once it changes). */
 int nvn_front_tex_changed(Tex *t, uint32_t gen);
+int nvn_front_tex_clean(Tex *t, uint32_t gen);      /* non-consuming clean-only check: 1 = provably unchanged (marks checked), 0 = uncertain/changed (no commit) */
 int nvn_front_tex_cluster_hit(uint64_t addr, uint64_t size);
 /* Calls put() once per (level, layer) with tightly packed texels de-swizzled from the texture's memory; decode != 0 turns
  * every level into RGBA8 with tex_decode_rgba8 (rgba8 = 1 in the call); decode == 2 into BC3 blocks (tex_encode_bc3);
@@ -166,6 +199,7 @@ void nvn_front_tex_prep_report(void);
 /* Texture pool / sampler pool lookup of an NVN texture handle: returns bit 0 = live texture (*t, *v), bit 1 = sampler (*p). */
 int nvn_front_handle(TexPool *tp, SamplerPool *sp, uint64_t nh, Tex **t, View *v, SamplerParams *p);
 LONG64 nvn_front_pool_gen(void);
+int nvn_front_pool_unchanged(TexPool *tp, SamplerPool *sp, uint64_t nh, LONG64 old_gen, LONG64 cur_gen);
 /* Present bookkeeping shared by the back ends: counts the frame, prints the frame-rate line, feeds the scripted input,
  * collects old command lists. Returns the number of the frame just presented. */
 long long nvn_front_frame_end(long long draws, long long skipped, long long clears);

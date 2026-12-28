@@ -532,8 +532,7 @@ static void *hnew(uint64_t g, uint32_t kind, size_t size) {
 /* SamplerParams, View, TexBuilder, TexObj, EView, VNode, Tex, TexPoolEnt, TexPool, SamplerPool, Stage, Prog, Cmd, CmdBuf, Window:
  * nvn_front.h (seam step S1) */
 
-static SRWLOCK g_pool_lock = SRWLOCK_INIT;
-static volatile LONG64 g_pool_gen;                     /* #257: counts every change of a texture or sampler pool (nvn_front_pool_gen) */
+#include "pool_hist.h"
 static Tex *volatile g_all_tex;            /* every texture, newest first (never unlinked: host records of textures are not freed) */
 static volatile LONG g_tex_dead_gen;       /* textures finalized so far (nvn_gl_memory_written's index) */
 void nvn_label_set(uint64_t obj, const char *text);
@@ -707,6 +706,40 @@ static inline void ww_stamp_block(uint64_t bk, uint64_t stamp) {
 }
 static int g_ww_tmon = -1;
 static ULONG_PTR g_ww_found;                       /* the pages the last question found written */
+/* Dense hierarchical 64-bit stamps for the primary Linux kernel-watched heap (4 KiB / 64 KiB / 4 MiB):
+ * O(1) direct indexing using absolute page/block/region buckets without wrap or hash collisions;
+ * falls back to g_ww_tab outside the primary heap and takes max(dense, sparse) on boundary straddles. */
+static uint64_t g_wwd_p0, g_wwd_p1;                /* page indices [g_wwd_p0, g_wwd_p1) */
+static uint64_t g_wwd_b0, g_wwd_b1;                /* absolute 64 KiB block indices [g_wwd_b0, g_wwd_b1) */
+static uint64_t g_wwd_r0, g_wwd_r1;                /* absolute 4 MiB region indices [g_wwd_r0, g_wwd_r1) */
+static uint64_t *g_wwd_pg, *g_wwd_blk, *g_wwd_reg;
+static uint64_t g_wwd_floor;
+static int g_wwd_tried;
+static void ww_dense_try(void) {
+#ifndef _WIN32
+    if (g_wwd_pg || g_ww_off) return;
+    uintptr_t b = 0; size_t sz = 0;
+    if (!plat_ww_primary(&b, &sz) || sz < (16u << 20)) return;
+    uint64_t p0 = (uint64_t)b >> 12, np = (uint64_t)sz >> 12, p1 = p0 + np;
+    uint64_t b0 = p0 >> 4, b1 = ((p1 - 1) >> 4) + 1;
+    uint64_t r0 = p0 >> 10, r1 = ((p1 - 1) >> 10) + 1;
+    uint64_t *pg = calloc((size_t)np, sizeof(uint64_t));
+    uint64_t *blk = calloc((size_t)(b1 - b0), sizeof(uint64_t));
+    uint64_t *reg = calloc((size_t)(r1 - r0), sizeof(uint64_t));
+    if (!pg || !blk || !reg) { free(pg); free(blk); free(reg); g_wwd_tried = 1; return; }
+    g_wwd_p0 = p0; g_wwd_p1 = p1;
+    g_wwd_b0 = b0; g_wwd_b1 = b1;
+    g_wwd_r0 = r0; g_wwd_r1 = r1;
+    g_wwd_pg = pg; g_wwd_blk = blk; g_wwd_reg = reg;
+    g_wwd_floor = g_ww_stamp ? g_ww_stamp : 1;
+    g_wwd_tried = 1;
+#endif
+}
+static void ww_dense_stamp_run(uint64_t first, uint64_t last, uint64_t stamp) {
+    for (uint64_t p = first; p <= last; p++) g_wwd_pg[p - g_wwd_p0] = stamp;
+    for (uint64_t bk = first >> 4, be = last >> 4; bk <= be; bk++) g_wwd_blk[bk - g_wwd_b0] = stamp;
+    for (uint64_t rg = first >> 10, re = last >> 10; rg <= re; rg++) g_wwd_reg[rg - g_wwd_r0] = stamp;
+}
 static void ww_init(void) {
     if (g_ww_off < 0) {
         g_ww_off = getenv("AG_NO_WRITEWATCH") != NULL;
@@ -719,6 +752,42 @@ static void ww_init(void) {
 /* Asks Windows which pages of [p, p+n) were written since the last question; they (and their blocks and regions) get a new
  * stamp. 0 = the memory is not write-watched. */
 static void ww_apply(const uint8_t *p, size_t n, void *const *pages, ULONG_PTR count, int full);
+#ifndef _WIN32
+static void ww_apply_ranges(const uint8_t *p, size_t n, const PlatWwRange *ranges, size_t nrange, int full) {
+    uint64_t first = (uint64_t)(uintptr_t)p >> 12, last = ((uint64_t)(uintptr_t)p + n - 1) >> 12;
+    int in_dense = g_wwd_pg && first >= g_wwd_p0 && last < g_wwd_p1;
+    if (!in_dense && g_ww_used > WW_SLOTS / 2) { memset(g_ww_tab, 0, WW_SLOTS * sizeof *g_ww_tab); memset(g_ww_blk_bloom, 0, sizeof g_ww_blk_bloom); g_ww_used = 0; g_ww_floor = ++g_ww_stamp; }
+    ULONG_PTR npages = 0;
+    if (full || nrange) {
+        uint64_t stamp = ++g_ww_stamp;
+        if (full) {
+            npages = (ULONG_PTR)(last - first + 1);
+            if (in_dense) ww_dense_stamp_run(first, last, stamp);
+            else {
+                for (uint64_t pg = first; pg <= last; pg++) *ww_slot(pg, 1) = stamp;
+                for (uint64_t bk = first >> 4; bk <= last >> 4; bk++) ww_stamp_block(bk, stamp);
+                for (uint64_t rg = first >> 10; rg <= last >> 10; rg++) *ww_slot(rg | 1ull << 62, 1) = stamp;
+            }
+        } else {
+            for (size_t i = 0; i < nrange; i++) {
+                uint64_t r0 = (uint64_t)ranges[i].start >> 12;
+                uint64_t r1 = ((uint64_t)ranges[i].end - 1) >> 12;
+                if (r0 < first) r0 = first;
+                if (r1 > last) r1 = last;
+                if (r0 > r1) continue;
+                npages += (ULONG_PTR)(r1 - r0 + 1);
+                if (in_dense) ww_dense_stamp_run(r0, r1, stamp);
+                else {
+                    for (uint64_t pg = r0; pg <= r1; pg++) *ww_slot(pg, 1) = stamp;
+                    for (uint64_t bk = r0 >> 4; bk <= r1 >> 4; bk++) ww_stamp_block(bk, stamp);
+                    for (uint64_t rg = r0 >> 10; rg <= r1 >> 10; rg++) *ww_slot(rg | 1ull << 62, 1) = stamp;
+                }
+            }
+        }
+    }
+    g_ww_found = npages;
+}
+#endif
 static void wwh_settle(uint64_t lo, uint64_t hi);
 static int ww_ask(const uint8_t *p, size_t n) {
     static void *pages[16384];
@@ -726,6 +795,18 @@ static int ww_ask(const uint8_t *p, size_t n) {
     ULONG_PTR count, cap;
     DWORD gran = 0;
     LONG64 t0 = g_ww_tmon ? pf_now() : 0;
+#ifndef _WIN32
+    {
+        PlatWwRange ranges[256];
+        size_t nr = 0; int full = 0;
+        if (plat_ww_scan_ranges(p, n, 1, ranges, 256, &nr, &full)) {
+            if (g_ww_tmon) { LONG64 t1 = pf_now(); g_ww_tm[0] += t1 - t0; t0 = t1; g_ww_tm[2]++; g_ww_tm[3] += (LONG64)(((uintptr_t)p + n - 1) >> 12) - (LONG64)((uintptr_t)p >> 12) + 1; }
+            ww_apply_ranges(p, n, ranges, nr, full);
+            if (g_ww_tmon) g_ww_tm[1] += pf_now() - t0;
+            return 1;
+        }
+    }
+#endif
     /* [Recomps#1] finding 93: the list offered is as long as the range has pages, not 16384 entries: the time of a question
      * follows the length of the list (scratchpad test: 54 pages asked with room for 16384 = 4.9 us, for 64 = 1.2 us); the
      * render thread asked 84 (tutorial) to 282 (first fight) times per frame, 0.43 / 1.6 ms */
@@ -742,20 +823,28 @@ static int ww_ask(const uint8_t *p, size_t n) {
 /* Gives the pages a question found (full: the list overflowed, so every page of the range) a new stamp, and their blocks and regions. */
 static void ww_apply(const uint8_t *p, size_t n, void *const *pages, ULONG_PTR count, int full) {
     uint64_t first = (uint64_t)(uintptr_t)p >> 12, last = ((uint64_t)(uintptr_t)p + n - 1) >> 12;
-    if (g_ww_used > WW_SLOTS / 2) { memset(g_ww_tab, 0, WW_SLOTS * sizeof *g_ww_tab); memset(g_ww_blk_bloom, 0, sizeof g_ww_blk_bloom); g_ww_used = 0; g_ww_floor = ++g_ww_stamp; }      /* forget: everything counts as written once */
+    int in_dense = g_wwd_pg && first >= g_wwd_p0 && last < g_wwd_p1;
+    if (!in_dense && g_ww_used > WW_SLOTS / 2) { memset(g_ww_tab, 0, WW_SLOTS * sizeof *g_ww_tab); memset(g_ww_blk_bloom, 0, sizeof g_ww_blk_bloom); g_ww_used = 0; g_ww_floor = ++g_ww_stamp; }      /* forget: everything counts as written once */
     if (count) {
         uint64_t stamp = ++g_ww_stamp;
         if (full) {                                /* stamp the whole range */
-            for (uint64_t pg = first; pg <= last; pg++) *ww_slot(pg, 1) = stamp;
-            for (uint64_t bk = first >> 4; bk <= last >> 4; bk++) ww_stamp_block(bk, stamp);
-            for (uint64_t rg = first >> 10; rg <= last >> 10; rg++) *ww_slot(rg | 1ull << 62, 1) = stamp;
+            if (in_dense) ww_dense_stamp_run(first, last, stamp);
+            else {
+                for (uint64_t pg = first; pg <= last; pg++) *ww_slot(pg, 1) = stamp;
+                for (uint64_t bk = first >> 4; bk <= last >> 4; bk++) ww_stamp_block(bk, stamp);
+                for (uint64_t rg = first >> 10; rg <= last >> 10; rg++) *ww_slot(rg | 1ull << 62, 1) = stamp;
+            }
         } else {
             uint64_t rl = ~0ull, bl = ~0ull;       /* the list is in address order: a block / region once per run of its pages */
             for (ULONG_PTR i = 0; i < count; i++) {
                 uint64_t pg = (uint64_t)(uintptr_t)pages[i] >> 12;
-                *ww_slot(pg, 1) = stamp;
-                if (pg >> 4 != bl) { bl = pg >> 4; ww_stamp_block(bl, stamp); }
-                if (pg >> 10 != rl) { rl = pg >> 10; *ww_slot(WW_REGION(pg), 1) = stamp; }
+                if (in_dense && pg >= g_wwd_p0 && pg < g_wwd_p1) {
+                    ww_dense_stamp_run(pg, pg, stamp);
+                } else {
+                    *ww_slot(pg, 1) = stamp;
+                    if (pg >> 4 != bl) { bl = pg >> 4; ww_stamp_block(bl, stamp); }
+                    if (pg >> 10 != rl) { rl = pg >> 10; *ww_slot(WW_REGION(pg), 1) = stamp; }
+                }
             }
         }
     }
@@ -764,6 +853,21 @@ static void ww_apply(const uint8_t *p, size_t n, void *const *pages, ULONG_PTR c
 /* The newest stamp of the keys first..last (| tag) in the table: the floor for a key not in it */
 static uint64_t ww_stamps(uint64_t first, uint64_t last, uint64_t tag) {
     uint64_t newest = g_ww_floor ? g_ww_floor : 1;
+    if (g_wwd_pg) {
+        uint64_t d0 = tag == (1ull << 62) ? g_wwd_r0 : tag == (1ull << 61) ? g_wwd_b0 : g_wwd_p0;
+        uint64_t d1 = tag == (1ull << 62) ? g_wwd_r1 : tag == (1ull << 61) ? g_wwd_b1 : g_wwd_p1;
+        const uint64_t *arr = tag == (1ull << 62) ? g_wwd_reg : tag == (1ull << 61) ? g_wwd_blk : g_wwd_pg;
+        if (first >= d0 && last < d1) {
+            if (g_wwd_floor > newest) newest = g_wwd_floor;
+            for (uint64_t k = first; k <= last; k++) { uint64_t s = arr[k - d0]; if (s > newest) newest = s; }
+            /* Boundary buckets of an unaligned primary heap may also receive sparse writes outside [p0, p1) */
+            if (tag == 0 || (first > d0 && last + 1 < d1)) return newest;
+        } else if (last >= d0 && first < d1) {
+            uint64_t lo = first > d0 ? first : d0, hi = last < d1 - 1 ? last : d1 - 1;
+            if (g_wwd_floor > newest) newest = g_wwd_floor;
+            for (uint64_t k = lo; k <= hi; k++) { uint64_t s = arr[k - d0]; if (s > newest) newest = s; }
+        }
+    }
     if (tag == (1ull << 61)) {
         for (uint64_t k = first; k <= last; k++) {
             unsigned bit = ww_blk_bit(k);
@@ -797,10 +901,36 @@ uint64_t nvn_front_mem_newest(const void *p, size_t n) { return ww_newest(p, n);
  * (ask = 0: the stamp only, from the table);
  * nvn_front_mem_stamp = the newest stamp of a range's pages from the table, without asking (after the question for its
  * region); nvn_front_mem_now = the newest stamp given so far: a page written after it gets a newer one. Render thread only. */
+static int g_wwh_vrc_ok;
+#ifndef _WIN32
+static struct { uint64_t lo, hi; uint32_t frame; } g_vrc_pref[512];      /* read and trimmed by nvn_front_tex_prefetch, only with g_wwd_pg */
+static int g_vrc_pref_n;
+#endif
+static int wwh_vrc_covered(uint64_t lo, uint64_t hi);
+void nvn_front_mem_inval(void) { g_wwh_vrc_ok = 0; }
 uint64_t nvn_front_mem_region(const void *p, size_t n, int ask) {      /* ask = 0: only the table (the region was asked about) */
     ww_init();
-    if (g_ww_off || !n || (ask && !ww_ask(p, n))) return 0;
-    if (!ask) wwh_settle((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + n);
+    if (g_ww_off || !n) return 0;
+    uint64_t lo = (uint64_t)(uintptr_t)p, hi = lo + n;
+    if (ask) {
+#ifndef _WIN32
+        if (g_wwd_pg) {
+            uint32_t now = (uint32_t)g_st.frames;
+            int found = 0;
+            for (int i = 0; i < g_vrc_pref_n; i++) {
+                if (g_vrc_pref[i].lo == lo && g_vrc_pref[i].hi == hi) { g_vrc_pref[i].frame = now; found = 1; break; }
+            }
+            if (!found && g_vrc_pref_n < 512) {
+                g_vrc_pref[g_vrc_pref_n].lo = lo; g_vrc_pref[g_vrc_pref_n].hi = hi; g_vrc_pref[g_vrc_pref_n++].frame = now;
+            }
+        }
+#endif
+        if (!(g_wwh_vrc_ok && wwh_vrc_covered(lo, hi))) {
+            if (!ww_ask(p, n)) return 0;
+        }
+    } else {
+        wwh_settle(lo, hi);
+    }
     return ww_stamps((uint64_t)(uintptr_t)p >> 22, ((uint64_t)(uintptr_t)p + n - 1) >> 22, 1ull << 62);
 }
 uint64_t nvn_front_mem_stamp(const void *p, size_t n) {
@@ -861,9 +991,10 @@ static void tcl_build(void) {                      /* a new batch: the clusters 
     }
     g_tcl_nseen = g_tcl_sorted = n;
     g_tcl_n = 0;
+    uint64_t gap = g_wwd_pg ? (2u << 20) : TCL_GAP;      /* Linux PAGEMAP_SCAN: merge clusters within 2 MiB to cut syscall count */
     for (int i = 0; i < g_tcl_nseen; i++) {
         uint8_t used = (uint8_t)(g_tcl_seen[i].frame == now ? g_tcl_seen[i].cur | g_tcl_seen[i].prev : now - g_tcl_seen[i].frame == 1 ? g_tcl_seen[i].cur : 0);
-        if (g_tcl_n && g_tcl_seen[i].lo <= g_tcl[g_tcl_n - 1].hi + TCL_GAP) { if (g_tcl_seen[i].hi > g_tcl[g_tcl_n - 1].hi) g_tcl[g_tcl_n - 1].hi = g_tcl_seen[i].hi; g_tcl[g_tcl_n - 1].used |= used; }
+        if (g_tcl_n && g_tcl_seen[i].lo <= g_tcl[g_tcl_n - 1].hi + gap) { if (g_tcl_seen[i].hi > g_tcl[g_tcl_n - 1].hi) g_tcl[g_tcl_n - 1].hi = g_tcl_seen[i].hi; g_tcl[g_tcl_n - 1].used |= used; }
         else { g_tcl[g_tcl_n].lo = g_tcl_seen[i].lo; g_tcl[g_tcl_n].used = used; g_tcl[g_tcl_n++].hi = g_tcl_seen[i].hi; }
     }
     memset(g_tcl_q, 0, sizeof g_tcl_q[0] * (size_t)g_tcl_n);      /* serial 0: never asked (g_serial starts at 1) */
@@ -904,13 +1035,28 @@ static uint32_t tcl_key(void) {
  * region's stamp) first finishes and takes the clusters' answers over its pages (wwh_settle), and the next batch's queue
  * waits for all answers of the last. Our own writes into a cluster after the queue (gen) ask again, as before. */
 #define WWH_CAP 256
-typedef struct { volatile LONG state; int ok, full; uint64_t lo, hi; ULONG_PTR count; void *pages[WWH_CAP]; } WwhSlot;      /* state: 1 queued, 2 being asked, 3 answered, 4 stamped */
+typedef struct {
+    volatile LONG state; int ok, full, use_ranges; uint64_t lo, hi; ULONG_PTR count;
+#ifndef _WIN32
+    PlatWwRange ranges[WWH_CAP];
+    size_t nrange;
+#endif
+    void *pages[WWH_CAP];
+} WwhSlot;      /* state: 1 queued, 2 being asked, 3 answered, 4 stamped */
 static WwhSlot g_wwh[TCL_N];
-static volatile LONG g_wwh_next;
+static volatile LONG g_wwh_next, g_wwh_busy;
 static int g_wwh_n, g_wwh_on = -1;
 static uint32_t g_wwh_key, g_wwh_gen;
 static HANDLE g_wwh_ev;
 static void wwh_question(WwhSlot *w) {             /* either thread, the slot taken (state 2) */
+#ifndef _WIN32
+    w->use_ranges = 0; w->nrange = 0; w->full = 0; w->count = 0;
+    if (plat_ww_scan_ranges((const void *)(uintptr_t)w->lo, (size_t)(w->hi - w->lo), 1, w->ranges, WWH_CAP, &w->nrange, &w->full)) {
+        w->ok = 1; w->use_ranges = 1;
+        __atomic_store_n(&w->state, 3, __ATOMIC_RELEASE);
+        return;
+    }
+#endif
     DWORD gran = 0;
     ULONG_PTR cap = (ULONG_PTR)(((w->hi - 1) >> 12) - (w->lo >> 12) + 1);
     if (cap > WWH_CAP) cap = WWH_CAP;
@@ -918,41 +1064,73 @@ static void wwh_question(WwhSlot *w) {             /* either thread, the slot ta
     w->ok = !GetWriteWatch(WRITE_WATCH_FLAG_RESET, (void *)(uintptr_t)w->lo, (SIZE_T)(w->hi - w->lo), w->pages, &w->count, &gran);
     w->full = w->ok && w->count == cap;
     if (w->full) ResetWriteWatch((void *)(uintptr_t)w->lo, (SIZE_T)(w->hi - w->lo));
-    InterlockedExchange(&w->state, 3);
+    __atomic_store_n(&w->state, 3, __ATOMIC_RELEASE);
 }
 static DWORD WINAPI wwh_main(LPVOID arg) {
     (void)arg;
     for (;;) {
         WaitForSingleObject(g_wwh_ev, INFINITE);
+        int n = __atomic_load_n(&g_wwh_n, __ATOMIC_ACQUIRE);
         for (;;) {
             LONG i = InterlockedIncrement(&g_wwh_next) - 1;
-            if (i >= g_wwh_n) break;
+            if (i >= n) break;
             if (InterlockedCompareExchange(&g_wwh[i].state, 2, 1) == 1) wwh_question(&g_wwh[i]);
         }
+        __atomic_store_n(&g_wwh_busy, 0, __ATOMIC_RELEASE);
     }
     return 0;
 }
+static inline LONG wwh_state_load(const volatile LONG *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 static void wwh_take(WwhSlot *w) {                 /* render thread: the slot answered and its pages stamped */
-    if (w->state == 1 && InterlockedCompareExchange(&w->state, 2, 1) == 1) wwh_question(w);
-    for (int spin = 0; w->state == 2; spin++) { if (spin < 256) YieldProcessor(); else SwitchToThread(); }      /* (the helper in the middle of it) */
-    MemoryBarrier();
-    if (w->state == 3) {
-        if (w->ok) { ww_apply((const uint8_t *)(uintptr_t)w->lo, (size_t)(w->hi - w->lo), w->pages, w->count, w->full); g_ww_tm[4]++; g_ww_tm[8] += (LONG64)w->count; }
-        w->state = 4;
+    LONG st = wwh_state_load(&w->state);
+    if (st == 1 && InterlockedCompareExchange(&w->state, 2, 1) == 1) { wwh_question(w); st = 3; }
+    else {
+        for (int spin = 0; (st = wwh_state_load(&w->state)) == 2; spin++) { if (spin < 256) YieldProcessor(); else SwitchToThread(); }
+    }
+    if (st == 3) {
+        if (w->ok) {
+#ifndef _WIN32
+            if (w->use_ranges) ww_apply_ranges((const uint8_t *)(uintptr_t)w->lo, (size_t)(w->hi - w->lo), w->ranges, w->nrange, w->full);
+            else
+#endif
+            ww_apply((const uint8_t *)(uintptr_t)w->lo, (size_t)(w->hi - w->lo), w->pages, w->count, w->full);
+            g_ww_tm[4]++; g_ww_tm[8] += (LONG64)g_ww_found;
+        }
+        __atomic_store_n(&w->state, 4, __ATOMIC_RELEASE);
     }
 }
-static void wwh_settle(uint64_t lo, uint64_t hi) {  /* the queued clusters over [lo, hi): answered and stamped (they are sorted and apart) */
-    if (!g_wwh_n || hi <= g_wwh[0].lo || lo >= g_wwh[g_wwh_n - 1].hi) return;
+static void wwh_settle(uint64_t lo, uint64_t hi) {  /* page-normalized: any queued cluster sharing a page with [lo, hi) is settled first */
+    if (!g_wwh_n) return;
+    uint64_t plo = lo & ~4095ull, phi = (hi + 4095ull) & ~4095ull;
+    if (phi <= g_wwh[0].lo || plo >= g_wwh[g_wwh_n - 1].hi) return;
     int a = 0, b = g_wwh_n;
-    while (a < b) { int m = (a + b) / 2; if (g_wwh[m].hi <= lo) a = m + 1; else b = m; }
-    for (int i = a; i < g_wwh_n && g_wwh[i].lo < hi; i++) if (g_wwh[i].state != 4 && g_wwh[i].state) wwh_take(&g_wwh[i]);
+    while (a < b) { int m = (a + b) / 2; if (g_wwh[m].hi <= plo) a = m + 1; else b = m; }
+    for (int i = a; i < g_wwh_n && g_wwh[i].lo < phi; i++) { LONG st = wwh_state_load(&g_wwh[i].state); if (st && st != 4) wwh_take(&g_wwh[i]); }
 }
-void nvn_front_tex_prefetch(uint32_t gen) {        /* nvn_vk_draw.c, at a batch's start: its clusters to the helper */
+static int wwh_find_cover(uint64_t lo, uint64_t hi) {
+    if (!g_wwh_n) return -1;
+    uint64_t plo = lo & ~4095ull, phi = (hi + 4095ull) & ~4095ull;
+    if (plo < g_wwh[0].lo || phi > g_wwh[g_wwh_n - 1].hi) return -1;
+    int a = 0, b = g_wwh_n - 1, r = -1;
+    while (a <= b) { int m = (a + b) / 2; if (g_wwh[m].lo <= plo) { r = m; a = m + 1; } else b = m - 1; }
+    return (r >= 0 && phi <= g_wwh[r].hi && wwh_state_load(&g_wwh[r].state)) ? r : -1;
+}
+static int wwh_vrc_covered(uint64_t lo, uint64_t hi) {
+    int idx = wwh_find_cover(lo, hi);
+    if (idx < 0) return 0;
+    if (wwh_state_load(&g_wwh[idx].state) != 4) wwh_take(&g_wwh[idx]);
+    return g_wwh[idx].ok != 0;
+}
+typedef struct { uint64_t lo, hi; } WwhSpan;
+static int wwh_span_cmp(const void *a, const void *b) { uint64_t x = ((const WwhSpan *)a)->lo, y = ((const WwhSpan *)b)->lo; return x < y ? -1 : x > y; }
+void nvn_front_tex_prefetch(uint32_t gen) {        /* nvn_vk_draw.c, at a batch's start: its clusters (+ active VRC regions on Linux) to the helper */
     ww_init();
+    if (!g_wwd_tried) ww_dense_try();              /* once a batch: where no heap is kernel-watched it never succeeds, and it takes a lock */
     if (g_wwh_on < 0) {
         g_wwh_on = !(getenv("AG_WW_HELPER") && !atoi(getenv("AG_WW_HELPER")));
 #ifndef _WIN32
-        g_wwh_on = 0;                              /* plat_posix.c's write watch is not asked from two threads */
+        /* Enable helper on Linux when kernel UFFD/PAGEMAP_SCAN (ww == 1) is active (thread-safe ioctl). */
+        if (g_wwh_on && !plat_ww_primary(NULL, NULL)) g_wwh_on = 0;
 #endif
         if (g_tcl_on < 0) g_tcl_on = getenv("AG_VK_TEXCLUSTER") ? atoi(getenv("AG_VK_TEXCLUSTER")) : 1;
         if (g_wwh_on && (g_ww_off || g_tcl_on != 1)) g_wwh_on = 0;
@@ -960,18 +1138,70 @@ void nvn_front_tex_prefetch(uint32_t gen) {        /* nvn_vk_draw.c, at a batch'
         if (g_wwh_on) { HANDLE h = CreateThread(NULL, 0, wwh_main, NULL, 0, NULL); if (h) CloseHandle(h); else g_wwh_on = 0; }
         printf("nvn_gl: write-watch questions about the texture clusters %s (AG_WW_HELPER=0: on the render thread)\n", g_wwh_on ? "on a helper thread, queued at each batch's start" : "on the render thread");
     }
-    for (int i = 0; i < g_wwh_n; i++) if (g_wwh[i].state != 4 && g_wwh[i].state) wwh_take(&g_wwh[i]);      /* the last batch's answers: stamped before anything else asks */
-    g_wwh_n = 0;
+    /* Drain all slots AND wait for helper thread to exit its traversal before mutating g_wwh[]. */
+    for (int i = 0; i < g_wwh_n; i++) { LONG st = wwh_state_load(&g_wwh[i].state); if (st && st != 4) wwh_take(&g_wwh[i]); }
+    for (int spin = 0; __atomic_load_n(&g_wwh_busy, __ATOMIC_ACQUIRE); spin++) { if (spin < 256) YieldProcessor(); else SwitchToThread(); }
+    g_wwh_n = 0; g_wwh_vrc_ok = 0;
     if ((uint32_t)g_st.frames != g_wwh_frame) { g_wwh_frame = (uint32_t)g_st.frames; g_wwh_bidx = 0; } else g_wwh_bidx++;
     if (!g_wwh_on || !nvn_vk_cutc_live()) return;
     uint32_t key = tcl_key();
     if (g_tcl_serial != key) { tcl_build(); g_tcl_serial = key; }
-    for (int i = 0; i < g_tcl_n; i++) { g_wwh[i].lo = g_tcl[i].lo; g_wwh[i].hi = g_tcl[i].hi; g_wwh[i].ok = 0; InterlockedExchange(&g_wwh[i].state, g_tcl_q[i].bad ? 4 : (g_tcl[i].used & tcl_bit()) ? 1 : 0); }      /* 0: no texture of it was checked by this batch's place last frame: asked at first use, if any */
+#ifndef _WIN32
+    if (g_wwd_pg) {
+        /* Build page-normalized merged spans privately before publishing any claimable slots to the helper. */
+        WwhSpan spans[TCL_N + 512], merged[TCL_N];
+        int ns = 0;
+        uint32_t now = (uint32_t)g_st.frames;
+        for (int i = 0; i < g_tcl_n; i++) {
+            if (!g_tcl_q[i].bad && (g_tcl[i].used & tcl_bit())) {
+                spans[ns].lo = g_tcl[i].lo & ~4095ull;
+                spans[ns++].hi = (g_tcl[i].hi + 4095ull) & ~4095ull;
+            }
+        }
+        int nv = 0;
+        for (int i = 0; i < g_vrc_pref_n; i++) {
+            if (now - g_vrc_pref[i].frame <= 2) {
+                g_vrc_pref[nv++] = g_vrc_pref[i];
+                if (ns < TCL_N + 512) {
+                    spans[ns].lo = g_vrc_pref[i].lo & ~4095ull;
+                    spans[ns++].hi = (g_vrc_pref[i].hi + 4095ull) & ~4095ull;
+                }
+            }
+        }
+        g_vrc_pref_n = nv;
+        if (ns > 1) qsort(spans, (size_t)ns, sizeof spans[0], wwh_span_cmp);
+        int out = 0;
+        uint64_t p0 = g_wwd_p0 << 12, p1 = g_wwd_p1 << 12;
+        for (int i = 0; i < ns; i++) {
+            int in_p = spans[i].lo >= p0 && spans[i].hi <= p1;
+            if (out && in_p && merged[out - 1].lo >= p0 && merged[out - 1].hi <= p1 && spans[i].lo <= merged[out - 1].hi + (2u << 20)) {
+                if (spans[i].hi > merged[out - 1].hi) merged[out - 1].hi = spans[i].hi;
+            } else if (out && spans[i].lo <= merged[out - 1].hi) {
+                if (spans[i].hi > merged[out - 1].hi) merged[out - 1].hi = spans[i].hi;
+            } else if (out < TCL_N) {
+                merged[out++] = spans[i];
+            }
+        }
+        for (int i = 0; i < out; i++) {
+            g_wwh[i].lo = merged[i].lo; g_wwh[i].hi = merged[i].hi; g_wwh[i].ok = 0;
+            g_wwh[i].state = 1;
+        }
+        g_wwh_key = key; g_wwh_gen = gen;
+        __atomic_store_n(&g_wwh_next, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_wwh_n, out, __ATOMIC_RELEASE);
+        g_wwh_vrc_ok = out > 0;
+        if (out) { __atomic_store_n(&g_wwh_busy, 1, __ATOMIC_RELEASE); SetEvent(g_wwh_ev); }
+        return;
+    }
+#endif
+    for (int i = 0; i < g_tcl_n; i++) {
+        g_wwh[i].lo = g_tcl[i].lo & ~4095ull; g_wwh[i].hi = (g_tcl[i].hi + 4095ull) & ~4095ull;
+        g_wwh[i].ok = 0; g_wwh[i].state = g_tcl_q[i].bad ? 4 : (g_tcl[i].used & tcl_bit()) ? 1 : 0;
+    }
     g_wwh_key = key; g_wwh_gen = gen;
-    g_wwh_next = 0;
-    MemoryBarrier();
-    g_wwh_n = g_tcl_n;
-    if (g_wwh_n) SetEvent(g_wwh_ev);
+    __atomic_store_n(&g_wwh_next, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_wwh_n, g_tcl_n, __ATOMIC_RELEASE);
+    if (g_tcl_n) { __atomic_store_n(&g_wwh_busy, 1, __ATOMIC_RELEASE); SetEvent(g_wwh_ev); }
 }
 static uint64_t ww_tex_newest(Tex *t, const uint8_t *p, size_t n, uint64_t seen, uint64_t *at, uint32_t gen) {
     ww_init();
@@ -999,10 +1229,13 @@ static uint64_t ww_tex_newest(Tex *t, const uint8_t *p, size_t n, uint64_t seen,
         else { c = tcl_find(lo, hi); if (c >= 0) t->ww_tcl_i = (int16_t)c; }
     }
     if (c >= 0 && !g_tcl_q[c].bad) {
-        if ((g_tcl_q[c].serial != key || g_tcl_q[c].gen != gen) && c < g_wwh_n && g_wwh_key == key && g_wwh[c].state) {      /* the helper's answer (stamped already when a question nearby settled it) */
-            if (g_wwh[c].state != 4) wwh_take(&g_wwh[c]);
-            if (!g_wwh[c].ok) g_tcl_q[c].bad = 1;
-            else if (g_wwh_gen == gen) { g_tcl_q[c].serial = key; g_tcl_q[c].gen = gen; }
+        if ((g_tcl_q[c].serial != key || g_tcl_q[c].gen != gen) && g_wwh_n && g_wwh_key == key && g_wwh_gen == gen) {
+            int wi = g_wwd_pg ? wwh_find_cover(g_tcl[c].lo, g_tcl[c].hi) : (c < g_wwh_n && wwh_state_load(&g_wwh[c].state) ? c : -1);
+            if (wi >= 0) {
+                if (wwh_state_load(&g_wwh[wi].state) != 4) wwh_take(&g_wwh[wi]);
+                if (!g_wwh[wi].ok) g_tcl_q[c].bad = 1;
+                else { g_tcl_q[c].serial = key; g_tcl_q[c].gen = gen; }
+            }
         }
         if (!g_tcl_q[c].bad && (g_tcl_q[c].serial != key || g_tcl_q[c].gen != gen)) {
             g_tcl_q[c].serial = key; g_tcl_q[c].gen = gen;
@@ -4708,10 +4941,14 @@ static void spool_register(Ctx *c) {                   /* (pool, id, sampler) or
     gl_barrier();
     SamplerPool *sp = hobj(A0, K_SPOOL);
     if (!sp || (uint32_t)A1 >= (uint32_t)sp->count || !A2) return;
+    SamplerParams np;
+    memcpy(&np, P(A2), sizeof(SamplerParams));
     AcquireSRWLockExclusive(&g_pool_lock);
-    memcpy(&sp->e[(uint32_t)A1], P(A2), sizeof(SamplerParams));
-    sp->used[(uint32_t)A1] = 1;
-    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
+    if (!sp->used[(uint32_t)A1] || memcmp(&sp->e[(uint32_t)A1], &np, sizeof(SamplerParams)) != 0) {
+        sp->e[(uint32_t)A1] = np;
+        sp->used[(uint32_t)A1] = 1;
+        pool_gen_bump_slot(NULL, sp, (uint32_t)A1);
+    }
     ReleaseSRWLockExclusive(&g_pool_lock);
 }
 
@@ -4991,8 +5228,10 @@ static void tpool_register(Ctx *c) {                   /* (pool, id, texture, vi
     e.tex = hobj(A2, K_TEX);
     if (A3) memcpy(&e.view, P(A3), sizeof e.view);
     AcquireSRWLockExclusive(&g_pool_lock);
-    tp->e[(uint32_t)A1] = e;
-    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
+    if (memcmp(&tp->e[(uint32_t)A1], &e, sizeof e) != 0) {
+        tp->e[(uint32_t)A1] = e;
+        pool_gen_bump_slot(tp, NULL, (uint32_t)A1);
+    }
     ReleaseSRWLockExclusive(&g_pool_lock);
 }
 
@@ -5065,17 +5304,20 @@ static void cmd_end(Ctx *c) {
     cb->last_len = cb->len; cb->data = NULL; cb->len = cb->cap = 0; cb->recording = 0;
     RET(h);
 }
-static void cmd_call(Ctx *c) { uint64_t src = A2; int n = (int)A1; Cmd *m = rec(c, OP_CALL, (size_t)n * 8); memcpy(BLOB(m), P(src), (size_t)n * 8); }
+static void cmd_call(Ctx *c) { uint64_t src = A2; int n = (int)A1; if (n < 0) n = 0; Cmd *m = rec(c, OP_CALL, (size_t)n * 8); m->a[0] = (uint64_t)n; if (n) memcpy(BLOB(m), P(src), (size_t)n * 8); }
 static void cmd_texpool(Ctx *c) { rec(c, OP_TEXPOOL, 0)->a[0] = (uint64_t)(uintptr_t)hobj(A1, K_TPOOL); }
 static void cmd_smppool(Ctx *c) { rec(c, OP_SMPPOOL, 0)->a[0] = (uint64_t)(uintptr_t)hobj(A1, K_SPOOL); }
 static void cmd_program(Ctx *c) { rec(c, OP_PROGRAM, 0)->a[0] = (uint64_t)(uintptr_t)hobj(A1, K_PROG); }
 static void rec_ranges(Ctx *c, uint32_t op, int single) {      /* (cmdbuf, stage, index, address, size) or (cmdbuf, stage, first, count, ranges) */
     int n = single ? 1 : (int)A3;
+    if (n < 0) n = 0;
     uint64_t src = A4, addr = A3, size = A4;
     Cmd *m = rec(c, op, (size_t)n * 16);
     if (single) { m->a[2] = 1; memcpy(BLOB(m), &addr, 8); memcpy(BLOB(m) + 8, &size, 8); }
-    else if (src) memcpy(BLOB(m), P(src), (size_t)n * 16);
-    else memset(BLOB(m), 0, (size_t)n * 16);
+    else {
+        m->a[2] = (uint64_t)n;
+        if (n) { if (src) memcpy(BLOB(m), P(src), (size_t)n * 16); else memset(BLOB(m), 0, (size_t)n * 16); }
+    }
 }
 static void cmd_ubo(Ctx *c) { rec_ranges(c, OP_UBO, 1); }
 static void cmd_ubos(Ctx *c) { rec_ranges(c, OP_UBO, 0); }
@@ -5084,19 +5326,23 @@ static void cmd_ssbos(Ctx *c) { rec_ranges(c, OP_SSBO, 0); }
 static void cmd_texture(Ctx *c) { uint64_t h = A3; Cmd *m = rec(c, OP_TEXTURES, 8); m->a[2] = 1; memcpy(BLOB(m), &h, 8); }   /* (cmdbuf, stage, index, handle) */
 static void cmd_textures(Ctx *c) {                      /* (cmdbuf, stage, first, count, handles) */
     int n = (int)A3;
+    if (n < 0) n = 0;
     uint64_t src = A4;
     Cmd *m = rec(c, OP_TEXTURES, (size_t)n * 8);
-    if (src) memcpy(BLOB(m), P(src), (size_t)n * 8); else memset(BLOB(m), 0, (size_t)n * 8);
+    m->a[2] = (uint64_t)n;
+    if (n) { if (src) memcpy(BLOB(m), P(src), (size_t)n * 8); else memset(BLOB(m), 0, (size_t)n * 8); }
 }
 static void cmd_vbuf(Ctx *c) { uint64_t addr = A2, size = A3; Cmd *m = rec(c, OP_VBUF, 16); m->a[1] = 1; memcpy(BLOB(m), &addr, 8); memcpy(BLOB(m) + 8, &size, 8); }   /* (cmdbuf, index, address, size) */
 static void cmd_vbufs(Ctx *c) {                         /* (cmdbuf, first, count, ranges) */
     int n = (int)A2;
+    if (n < 0) n = 0;
     uint64_t src = A3;
     Cmd *m = rec(c, OP_VBUF, (size_t)n * 16);
-    if (src) memcpy(BLOB(m), P(src), (size_t)n * 16); else memset(BLOB(m), 0, (size_t)n * 16);
+    m->a[1] = (uint64_t)n;
+    if (n) { if (src) memcpy(BLOB(m), P(src), (size_t)n * 16); else memset(BLOB(m), 0, (size_t)n * 16); }
 }
-static void cmd_vattr(Ctx *c) { int n = (int)A1; uint64_t src = A2; Cmd *m = rec(c, OP_VATTR, (size_t)n * 4); if (n) memcpy(BLOB(m), P(src), (size_t)n * 4); }       /* (cmdbuf, count, states) */
-static void cmd_vstream(Ctx *c) { int n = (int)A1; uint64_t src = A2; Cmd *m = rec(c, OP_VSTREAM, (size_t)n * 8); if (n) memcpy(BLOB(m), P(src), (size_t)n * 8); }   /* (cmdbuf, count, states) */
+static void cmd_vattr(Ctx *c) { int n = (int)A1; if (n < 0) n = 0; if (n > 32) n = 32; uint64_t src = A2; Cmd *m = rec(c, OP_VATTR, (size_t)n * 4); m->a[0] = (uint64_t)n; if (n) memcpy(BLOB(m), P(src), (size_t)n * 4); }       /* (cmdbuf, count, states) */
+static void cmd_vstream(Ctx *c) { int n = (int)A1; if (n < 0) n = 0; if (n > 32) n = 32; uint64_t src = A2; Cmd *m = rec(c, OP_VSTREAM, (size_t)n * 8); m->a[0] = (uint64_t)n; if (n) memcpy(BLOB(m), P(src), (size_t)n * 8); }   /* (cmdbuf, count, states) */
 static void rec_state(Ctx *c, uint32_t op, size_t size) { uint64_t src = A1; Cmd *m = rec(c, op, 0); m->a[0] = m->a[1] = m->a[2] = 0; if (src) memcpy(m->a, P(src), size); }
 static void cmd_blend(Ctx *c) { rec_state(c, OP_BLEND, 8); }
 static void cmd_color(Ctx *c) { rec_state(c, OP_COLOR, 4); }
@@ -5202,9 +5448,11 @@ static void cmd_dispatch(Ctx *c) { cb_get(A0)->dispatches++; rec(c, OP_DISPATCH,
 static void cmd_image(Ctx *c) { uint64_t h = A3; Cmd *m = rec(c, OP_IMAGES, 8); m->a[2] = 1; memcpy(BLOB(m), &h, 8); }   /* (cmdbuf, stage, index, imageHandle) */
 static void cmd_images(Ctx *c) {                        /* (cmdbuf, stage, first, count, handles) */
     int n = (int)A3;
+    if (n < 0) n = 0;
     uint64_t src = A4;
     Cmd *m = rec(c, OP_IMAGES, (size_t)n * 8);
-    if (src) memcpy(BLOB(m), P(src), (size_t)n * 8); else memset(BLOB(m), 0, (size_t)n * 8);
+    m->a[2] = (uint64_t)n;
+    if (n) { if (src) memcpy(BLOB(m), P(src), (size_t)n * 8); else memset(BLOB(m), 0, (size_t)n * 8); }
 }
 
 /* Round 18, TEST ONLY (AG_RACECHK=1): does guest memory that submitted commands NAME (uniform / storage / vertex
@@ -5607,6 +5855,7 @@ static int sync_fast_done(const SyncObj *o) { return !o->dead && !o->unsafe && o
 static SRWLOCK g_dw_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE g_dw_cv = CONDITION_VARIABLE_INIT;
 static volatile LONG g_dw_waiters;
+int nvn_front_sync_waiters(void) { return (int)__atomic_load_n(&g_dw_waiters, __ATOMIC_RELAXED); }
 void nvn_front_done_moved(void) {                       /* render thread: R.done or a sync's ran moved, or it is idle */
     MemoryBarrier();                                    /* that store before g_dw_waiters (a waiter counts itself, then looks) */
     if (!g_dw_waiters) return;
@@ -5878,7 +6127,7 @@ static void spool_finalize(Ctx *c) {
     if (!sp) return;
     AcquireSRWLockExclusive(&g_pool_lock);
     sp->count = 0;                                      /* the record itself stays: recorded SetSamplerPool commands may still name it */
-    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
+    pool_gen_bump_full();
     ReleaseSRWLockExclusive(&g_pool_lock);
     wr32(A0 + 8, 0);
     nvn_label_drop(A0);
@@ -6002,7 +6251,7 @@ static void tpool_finalize(Ctx *c) {
     if (!tp) return;
     AcquireSRWLockExclusive(&g_pool_lock);
     tp->count = 0;                                      /* the record itself stays: recorded SetTexturePool commands may still name it */
-    __atomic_add_fetch(&g_pool_gen, 1, __ATOMIC_RELEASE);
+    pool_gen_bump_full();
     ReleaseSRWLockExclusive(&g_pool_lock);
     wr32(A0 + 8, 0);
     nvn_label_drop(A0);
@@ -6217,6 +6466,28 @@ static void texlog(const uint8_t *src, size_t n, uint32_t gen, int res) {
 }
 /* The decision of tex_sync without its OpenGL calls (the same rule, the same fields of Tex). gen: the back end's count of
  * its own writes into guest memory (finding 145: a texture's region is asked again after each). */
+int nvn_front_tex_clean(Tex *t, uint32_t gen) {
+    Fmt f;
+    if (t->checked == g_serial) return 1;
+    const uint8_t *src = t->b.packaged ? P(t->b.packaged) : t->mem;
+    if (t->gpu_written || !src || t->b.samples > 1 || !fmt_get(t->b.format, &f) || (f.kind >= 1 && f.kind <= 3)) { t->checked = g_serial; return 1; }
+    if (!t->b.packaged && t->limit && src + t->data_size > t->limit) { t->checked = g_serial; return 1; }
+    if (t->b.packaged) {
+        if (t->uploaded && (t->prompt_atlas <= 0 || prompts_state_key(t->prompt_atlas) == t->prompt_key)) { t->checked = g_serial; return 1; }
+        return 0;
+    }
+    if (!t->uploaded || t->dirty || !t->ww_hashed) return 0;
+    if (t->prompt_atlas > 0 && prompts_state_key(t->prompt_atlas) != t->prompt_key) return 0;
+    uint64_t at = t->ww_at;
+    uint64_t newest = ww_tex_newest(t, src, t->data_size, t->ww_seen, &at, gen);
+    if (newest && newest <= t->ww_seen) {
+        t->ww_at = at;
+        t->checked = g_serial;
+        g_ww_clean++;
+        return 1;
+    }
+    return 0;
+}
 int nvn_front_tex_changed(Tex *t, uint32_t gen) {
     Fmt f;
     if (t->checked == g_serial) return 0;
@@ -6604,7 +6875,8 @@ encode:
 }
 /* #257: what nvn_front_handle answers for a pool pair and a handle stays the same while this number does (the texture's
  * `dead` apart): the Vulkan renderer asks once per binding, not once per draw (resolve_sampler). */
-LONG64 nvn_front_pool_gen(void) { return __atomic_load_n(&g_pool_gen, __ATOMIC_ACQUIRE); }
+LONG64 nvn_front_pool_gen(void) { return pool_gen_now(); }
+int nvn_front_pool_unchanged(TexPool *tp, SamplerPool *sp, uint64_t nh, LONG64 old_gen, LONG64 cur_gen) { return pool_unchanged(tp, sp, nh, old_gen, cur_gen); }
 int nvn_front_handle(TexPool *tp, SamplerPool *sp, uint64_t nh, Tex **t, View *v, SamplerParams *p) {
     uint32_t tid = (uint32_t)nh & 0xfffff, sid = (uint32_t)(nh >> 20) & 0xfff;
     int r = 0;

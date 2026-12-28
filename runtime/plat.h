@@ -111,6 +111,9 @@ SIZE_T VirtualQuery(LPCVOID addr, MEMORY_BASIC_INFORMATION *mi, SIZE_T len);
 BOOL IsBadReadPtr(const void *p, UINT_PTR n);
 UINT GetWriteWatch(DWORD flags, PVOID base, SIZE_T size, PVOID *addrs, ULONG_PTR *count, ULONG *gran);
 UINT ResetWriteWatch(LPVOID base, SIZE_T size);
+typedef struct { uintptr_t start, end; } PlatWwRange;
+int plat_ww_primary(uintptr_t *base, size_t *size);
+int plat_ww_scan_ranges(const void *base, size_t size, int reset, PlatWwRange *out, size_t cap, size_t *n_out, int *full_out);
 void GetSystemInfo(SYSTEM_INFO *si);
 
 /* handles: threads, events, semaphores and timers are one waitable object (plat_posix.c) */
