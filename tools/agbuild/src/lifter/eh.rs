@@ -357,9 +357,7 @@ struct Ctx<'a> {
     im: &'a Image,
     starts: &'a [i64],
     eh: &'a EhInfo,
-    ro: Option<&'a super::regshadow::RoData>,
-    regshadow_mode: u8,
-    regshadow_allow: Option<&'a HashSet<i64>>,
+    ro: Option<&'a super::const_tbl::RoData>,
     const_tbl: bool,
 }
 
@@ -461,7 +459,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     };
     if cx.const_tbl {
         if let Some(ro) = cx.ro {
-            super::regshadow::fold_const_tbl(
+            super::const_tbl::fold_const_tbl(
                 im,
                 ro,
                 entry,
@@ -481,19 +479,6 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         }
     }
     let has_dispatch = f.has_br && lines.iter().any(|(_, s)| s.contains("goto L_dispatch;"));
-    let shadow = if cx.regshadow_mode != 0 && census.is_empty() {
-        // Apply whole_line scalar-write lowering before shadowing so vlow_* becomes vlow_*_l (no vput asm barrier)
-        for (_, stmt) in lines.iter_mut() {
-            if let std::borrow::Cow::Owned(w) = whole_line(stmt) {
-                *stmt = w;
-            }
-        }
-        super::regshadow::shadow_function(entry, &mut lines, cx.regshadow_mode, cx.regshadow_allow, false)
-    } else {
-        None
-    };
-    let shadow_flush = shadow.as_ref().map_or("", |s| s.flush_written.as_str());
-    let shadow_exit_flush = shadow.as_ref().map_or("", |s| s.exit_flush.as_str());
     let mut out = String::with_capacity(lines.len() * 64);
     out += &format!(
         "void {}_{}(Ctx *c{}) {{\n  c->fn = 0x{}ULL;",
@@ -504,9 +489,6 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     );
     if use_fl {
         out += "\n  RcFlags fl = {c->N, c->Z, c->C, c->V};";
-    }
-    if let Some(sh) = &shadow {
-        out += &sh.decls;
     }
     if has_dispatch {
         out += "\n  uint64_t jt = 0;";
@@ -534,9 +516,9 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         }
     }
     if falls {
-        out += &format!("\n  {}{}f_{}(c); return;", shadow_exit_flush, spill, hx(end));
+        out += &format!("\n  {}f_{}(c); return;", spill, hx(end));
     } else {
-        out += &format!("\n  {}{}return;", shadow_exit_flush, spill);
+        out += &format!("\n  {}return;", spill);
     }
     if has_dispatch {
         out += "\nL_dispatch: switch (jt) {";
@@ -547,7 +529,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         for pc in cases {
             out += &format!("\n  case 0x{}ULL: goto L_{};", hx(pc), hx(pc));
         }
-        out += &format!("\n  default: {}{}call_indirect(c, jt); return; }}", shadow_flush, spill);
+        out += &format!("\n  default: {}call_indirect(c, jt); return; }}", spill);
     }
     out += "\n}";
     if two {
@@ -584,7 +566,7 @@ fn discover(im: &Image, log: &mut dyn FnMut(String)) -> Result<(EhInfo, Vec<i64>
     let in_text = |a: i64| im.base <= a && a < im.text_end() && (a & 3) == 0;
     while !pending.is_empty() {
         pending.sort_unstable();
-        let cx = Ctx { im, starts: &starts, eh: &info, ro: None, regshadow_mode: 0, regshadow_allow: None, const_tbl: false };
+        let cx = Ctx { im, starts: &starts, eh: &info, ro: None, const_tbl: false };
         let results: Vec<(usize, usize, Vec<i64>)> = pending
             .par_chunks(400)
             .map(|part| {
@@ -691,17 +673,13 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     let el = || t0.elapsed().as_secs_f64();
     let (info, starts, all_funcs, total, bad) = discover(im, log)?;
     fs::create_dir_all(outdir).map_err(|e| format!("{}: {}", outdir.display(), e))?;
-    let ro = super::regshadow::RoData::from_image(im);
-    let regshadow_mode = super::regshadow::regshadow_mode();
-    let regshadow_allow = super::regshadow::regshadow_allowlist();
-    let const_tbl = super::regshadow::const_tbl_on();
+    let ro = super::const_tbl::RoData::from_image(im);
+    let const_tbl = super::const_tbl::const_tbl_on();
     let cx = Ctx {
         im,
         starts: &starts,
         eh: &info,
         ro: Some(&ro),
-        regshadow_mode,
-        regshadow_allow: regshadow_allow.as_ref(),
         const_tbl,
     };
     const BUCKET: i64 = 0xC000; // one output file per 48 KB of guest code: file contents stay stable across runs
@@ -930,7 +908,7 @@ fn mod_switches_c(im: &Image) -> String {
 ///   p <pc> <kind> <old word> <other exit> <a> <b> <c> <d> <name>     (hex; name "-" for none)
 pub fn native_table(im: &Image, log: &mut dyn FnMut(String)) -> Result<String, String> {
     let (info, starts, all_funcs, _, _) = discover(im, &mut |_| {})?;
-    let cx = Ctx { im, starts: &starts, eh: &info, ro: None, regshadow_mode: 0, regshadow_allow: None, const_tbl: false };
+    let cx = Ctx { im, starts: &starts, eh: &info, ro: None, const_tbl: false };
     let recs: Vec<Result<Vec<(i64, String)>, String>> = all_funcs
         .par_chunks(400)
         .map(|part| {

@@ -532,23 +532,7 @@ static void *hnew(uint64_t g, uint32_t kind, size_t size) {
 /* SamplerParams, View, TexBuilder, TexObj, EView, VNode, Tex, TexPoolEnt, TexPool, SamplerPool, Stage, Prog, Cmd, CmdBuf, Window:
  * nvn_front.h (seam step S1) */
 
-static SRWLOCK g_pool_lock = SRWLOCK_INIT;
-static volatile LONG64 g_pool_gen;                     /* #257: counts every change of a texture or sampler pool (nvn_front_pool_gen) */
-static volatile LONG64 g_pool_full_gen;                /* R2: bumped on pool finalize; selective history below avoids global cache flushes */
-typedef struct { TexPool *tp; SamplerPool *sp; uint32_t id; LONG64 gen; } PoolHistEnt;
-#define POOL_HIST_N 64
-static PoolHistEnt g_pool_hist[POOL_HIST_N];
-static inline void pool_gen_bump_slot(TexPool *tp, SamplerPool *sp, uint32_t id) {
-    LONG64 ng = g_pool_gen + 1;
-    PoolHistEnt *h = &g_pool_hist[ng & (POOL_HIST_N - 1)];
-    h->tp = tp; h->sp = sp; h->id = id; h->gen = ng;
-    __atomic_store_n(&g_pool_gen, ng, __ATOMIC_RELEASE);
-}
-static inline void pool_gen_bump_full(void) {
-    LONG64 ng = g_pool_gen + 1;
-    g_pool_full_gen = ng;
-    __atomic_store_n(&g_pool_gen, ng, __ATOMIC_RELEASE);
-}
+#include "pool_hist.h"
 static Tex *volatile g_all_tex;            /* every texture, newest first (never unlinked: host records of textures are not freed) */
 static volatile LONG g_tex_dead_gen;       /* textures finalized so far (nvn_gl_memory_written's index) */
 void nvn_label_set(uint64_t obj, const char *text);
@@ -763,7 +747,6 @@ static void ww_init(void) {
         memset(g_ww_blk_bloom, 0, sizeof g_ww_blk_bloom);
         g_ww_stamp = 1;
     }
-    if (!g_wwd_tried && !g_ww_off) ww_dense_try();
     if (g_ww_tmon < 0) g_ww_tmon = getenv("AG_VK_PREPTIME") && atoi(getenv("AG_VK_PREPTIME"));
 }
 /* Asks Windows which pages of [p, p+n) were written since the last question; they (and their blocks and regions) get a new
@@ -808,7 +791,6 @@ static void ww_apply_ranges(const uint8_t *p, size_t n, const PlatWwRange *range
 static void wwh_settle(uint64_t lo, uint64_t hi);
 static int ww_ask(const uint8_t *p, size_t n) {
     static void *pages[16384];
-    if (!g_wwd_tried && !g_ww_off) ww_dense_try();
     wwh_settle((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + n);      /* the helper's questions about these pages first (below) */
     ULONG_PTR count, cap;
     DWORD gran = 0;
@@ -920,8 +902,10 @@ uint64_t nvn_front_mem_newest(const void *p, size_t n) { return ww_newest(p, n);
  * nvn_front_mem_stamp = the newest stamp of a range's pages from the table, without asking (after the question for its
  * region); nvn_front_mem_now = the newest stamp given so far: a page written after it gets a newer one. Render thread only. */
 static int g_wwh_vrc_ok;
-static struct { uint64_t lo, hi; uint32_t frame; } g_vrc_pref[512];
+#ifndef _WIN32
+static struct { uint64_t lo, hi; uint32_t frame; } g_vrc_pref[512];      /* read and trimmed by nvn_front_tex_prefetch, only with g_wwd_pg */
 static int g_vrc_pref_n;
+#endif
 static int wwh_vrc_covered(uint64_t lo, uint64_t hi);
 void nvn_front_mem_inval(void) { g_wwh_vrc_ok = 0; }
 uint64_t nvn_front_mem_region(const void *p, size_t n, int ask) {      /* ask = 0: only the table (the region was asked about) */
@@ -929,14 +913,18 @@ uint64_t nvn_front_mem_region(const void *p, size_t n, int ask) {      /* ask = 
     if (g_ww_off || !n) return 0;
     uint64_t lo = (uint64_t)(uintptr_t)p, hi = lo + n;
     if (ask) {
-        uint32_t now = (uint32_t)g_st.frames;
-        int found = 0;
-        for (int i = 0; i < g_vrc_pref_n; i++) {
-            if (g_vrc_pref[i].lo == lo && g_vrc_pref[i].hi == hi) { g_vrc_pref[i].frame = now; found = 1; break; }
+#ifndef _WIN32
+        if (g_wwd_pg) {
+            uint32_t now = (uint32_t)g_st.frames;
+            int found = 0;
+            for (int i = 0; i < g_vrc_pref_n; i++) {
+                if (g_vrc_pref[i].lo == lo && g_vrc_pref[i].hi == hi) { g_vrc_pref[i].frame = now; found = 1; break; }
+            }
+            if (!found && g_vrc_pref_n < 512) {
+                g_vrc_pref[g_vrc_pref_n].lo = lo; g_vrc_pref[g_vrc_pref_n].hi = hi; g_vrc_pref[g_vrc_pref_n++].frame = now;
+            }
         }
-        if (!found && g_vrc_pref_n < 512) {
-            g_vrc_pref[g_vrc_pref_n].lo = lo; g_vrc_pref[g_vrc_pref_n].hi = hi; g_vrc_pref[g_vrc_pref_n++].frame = now;
-        }
+#endif
         if (!(g_wwh_vrc_ok && wwh_vrc_covered(lo, hi))) {
             if (!ww_ask(p, n)) return 0;
         }
@@ -1137,6 +1125,7 @@ typedef struct { uint64_t lo, hi; } WwhSpan;
 static int wwh_span_cmp(const void *a, const void *b) { uint64_t x = ((const WwhSpan *)a)->lo, y = ((const WwhSpan *)b)->lo; return x < y ? -1 : x > y; }
 void nvn_front_tex_prefetch(uint32_t gen) {        /* nvn_vk_draw.c, at a batch's start: its clusters (+ active VRC regions on Linux) to the helper */
     ww_init();
+    if (!g_wwd_tried) ww_dense_try();              /* once a batch: where no heap is kernel-watched it never succeeds, and it takes a lock */
     if (g_wwh_on < 0) {
         g_wwh_on = !(getenv("AG_WW_HELPER") && !atoi(getenv("AG_WW_HELPER")));
 #ifndef _WIN32
@@ -6886,28 +6875,8 @@ encode:
 }
 /* #257: what nvn_front_handle answers for a pool pair and a handle stays the same while this number does (the texture's
  * `dead` apart): the Vulkan renderer asks once per binding, not once per draw (resolve_sampler). */
-LONG64 nvn_front_pool_gen(void) { return __atomic_load_n(&g_pool_gen, __ATOMIC_ACQUIRE); }
-int nvn_front_pool_unchanged(TexPool *tp, SamplerPool *sp, uint64_t nh, LONG64 old_gen, LONG64 cur_gen) {
-    if (cur_gen == old_gen) return 1;
-    if (old_gen < 0 || cur_gen < old_gen || cur_gen - old_gen > POOL_HIST_N) return 0;
-    uint32_t tid = (uint32_t)nh & 0xfffffu, sid = (uint32_t)(nh >> 20) & 0xfffu;
-    int ok = 1;
-    AcquireSRWLockShared(&g_pool_lock);
-    LONG64 live_gen = __atomic_load_n(&g_pool_gen, __ATOMIC_RELAXED);
-    if (cur_gen > live_gen || live_gen - old_gen > POOL_HIST_N || old_gen < g_pool_full_gen) {
-        ok = 0;
-    } else {
-        for (LONG64 g = old_gen + 1; g <= cur_gen; g++) {
-            const PoolHistEnt *h = &g_pool_hist[g & (POOL_HIST_N - 1)];
-            if (h->gen != g || (h->tp == tp && h->id == tid) || (h->sp == sp && h->id == sid)) {
-                ok = 0;
-                break;
-            }
-        }
-    }
-    ReleaseSRWLockShared(&g_pool_lock);
-    return ok;
-}
+LONG64 nvn_front_pool_gen(void) { return pool_gen_now(); }
+int nvn_front_pool_unchanged(TexPool *tp, SamplerPool *sp, uint64_t nh, LONG64 old_gen, LONG64 cur_gen) { return pool_unchanged(tp, sp, nh, old_gen, cur_gen); }
 int nvn_front_handle(TexPool *tp, SamplerPool *sp, uint64_t nh, Tex **t, View *v, SamplerParams *p) {
     uint32_t tid = (uint32_t)nh & 0xfffff, sid = (uint32_t)(nh >> 20) & 0xfff;
     int r = 0;

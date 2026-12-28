@@ -101,12 +101,6 @@ static inline void vlow_h(V128 *v, uint16_t t) { V128 r; r.d[0] = t; r.d[1] = 0;
 static inline void vlow_w(V128 *v, uint32_t t) { V128 r; r.d[0] = t; r.d[1] = 0; vput(v, r); }
 static inline void vlow_df(V128 *v, double t) { V128 r; r.d[1] = 0; r.df[0] = t; vput(v, r); }
 static inline void vlow_d(V128 *v, uint64_t t) { V128 r; r.d[0] = t; r.d[1] = 0; vput(v, r); }
-/* CP4B: local-register variants (never backed by Ctx store buffer, so no vput asm barrier needed) */
-static inline void vlow_f_l(V128 *v, float t) { V128 r; r.d[0] = 0; r.d[1] = 0; r.f[0] = t; *v = r; }
-static inline void vlow_h_l(V128 *v, uint16_t t) { V128 r; r.d[0] = t; r.d[1] = 0; *v = r; }
-static inline void vlow_w_l(V128 *v, uint32_t t) { V128 r; r.d[0] = t; r.d[1] = 0; *v = r; }
-static inline void vlow_df_l(V128 *v, double t) { V128 r; r.d[1] = 0; r.df[0] = t; *v = r; }
-static inline void vlow_d_l(V128 *v, uint64_t t) { V128 r; r.d[0] = t; r.d[1] = 0; *v = r; }
 
 /* [Recomps#1] The NZCV helpers are instantiated twice: on Ctx (host code, uncached lifts) and on RcFlags, the local copy
  * of the flags a lifted function keeps when lifter/regcache.py caches its registers in C locals (names with suffix _f). */

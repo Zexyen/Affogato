@@ -1,5 +1,5 @@
 /* Concurrency and wraparound stress test for the SRWLOCK-guarded pool generation history
- * protocol used by nvn_gl.c (nvn_front_pool_gen / nvn_front_pool_unchanged).
+ * protocol of runtime/pool_hist.h, used by nvn_gl.c (nvn_front_pool_gen / nvn_front_pool_unchanged).
  * Verifies:
  *  - Concurrent readers and writers across 64+ writes (full ring wrap)
  *  - Pool finalization invalidation (g_pool_full_gen)
@@ -11,56 +11,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { int id; uint64_t val[32]; int alive; } FakeTexPool;
-typedef struct { int id; uint64_t val[32]; int alive; } FakeSmpPool;
-typedef struct { FakeTexPool *tp; FakeSmpPool *sp; uint32_t id; LONG64 gen; } PoolHistEnt;
+typedef struct { int id; uint64_t val[32]; int alive; } TexPool;
+typedef struct { int id; uint64_t val[32]; int alive; } SamplerPool;
+#include "pool_hist.h"
 
-#define POOL_HIST_N 64
-static SRWLOCK g_pool_lock = SRWLOCK_INIT;
-static volatile LONG64 g_pool_gen;
-static volatile LONG64 g_pool_full_gen;
-static PoolHistEnt g_pool_hist[POOL_HIST_N];
-
-static inline void pool_gen_bump_slot(FakeTexPool *tp, FakeSmpPool *sp, uint32_t id) {
-    LONG64 ng = g_pool_gen + 1;
-    PoolHistEnt *h = &g_pool_hist[ng & (POOL_HIST_N - 1)];
-    h->tp = tp; h->sp = sp; h->id = id; h->gen = ng;
-    __atomic_store_n(&g_pool_gen, ng, __ATOMIC_RELEASE);
-}
-static inline void pool_gen_bump_full(void) {
-    LONG64 ng = g_pool_gen + 1;
-    g_pool_full_gen = ng;
-    __atomic_store_n(&g_pool_gen, ng, __ATOMIC_RELEASE);
-}
-static LONG64 pool_gen_now(void) { return __atomic_load_n(&g_pool_gen, __ATOMIC_ACQUIRE); }
-static int pool_unchanged(FakeTexPool *tp, FakeSmpPool *sp, uint64_t nh, LONG64 old_gen, LONG64 cur_gen) {
-    if (cur_gen == old_gen) return 1;
-    if (old_gen < 0 || cur_gen < old_gen || cur_gen - old_gen > POOL_HIST_N) return 0;
-    uint32_t tid = (uint32_t)nh & 0xfffffu, sid = (uint32_t)(nh >> 20) & 0xfffu;
-    int ok = 1;
-    AcquireSRWLockShared(&g_pool_lock);
-    LONG64 live_gen = __atomic_load_n(&g_pool_gen, __ATOMIC_RELAXED);
-    if (cur_gen > live_gen || live_gen - old_gen > POOL_HIST_N || old_gen < g_pool_full_gen) {
-        ok = 0;
-    } else {
-        for (LONG64 g = old_gen + 1; g <= cur_gen; g++) {
-            const PoolHistEnt *h = &g_pool_hist[g & (POOL_HIST_N - 1)];
-            if (h->gen != g || (h->tp == tp && h->id == tid) || (h->sp == sp && h->id == sid)) {
-                ok = 0;
-                break;
-            }
-        }
-    }
-    ReleaseSRWLockShared(&g_pool_lock);
-    return ok;
-}
-
-static FakeTexPool g_tp[2];
-static FakeSmpPool g_sp[2];
+static TexPool g_tp[2];
+static SamplerPool g_sp[2];
 static volatile LONG g_stop;
 static volatile LONG g_errors;
 
-static void read_pair(FakeTexPool *tp, FakeSmpPool *sp, uint32_t tid, uint32_t sid, uint64_t *tv, uint64_t *sv, LONG64 *gen_out) {
+static void read_pair(TexPool *tp, SamplerPool *sp, uint32_t tid, uint32_t sid, uint64_t *tv, uint64_t *sv, LONG64 *gen_out) {
     AcquireSRWLockShared(&g_pool_lock);
     *gen_out = __atomic_load_n(&g_pool_gen, __ATOMIC_RELAXED);
     *tv = tp->alive ? tp->val[tid] : ~0ULL;
@@ -103,8 +63,8 @@ static DWORD WINAPI writer_fn(void *arg) {
 
 static DWORD WINAPI reader_fn(void *arg) {
     uint32_t r = (uint32_t)(uintptr_t)arg;
-    FakeTexPool *tp = &g_tp[r & 1];
-    FakeSmpPool *sp = &g_sp[(r >> 1) & 1];
+    TexPool *tp = &g_tp[r & 1];
+    SamplerPool *sp = &g_sp[(r >> 1) & 1];
     uint32_t tid = (r * 3u) & 31u, sid = (r * 5u + 1u) & 31u;
     uint64_t nh = (uint64_t)tid | ((uint64_t)sid << 20);
     uint64_t cached_tv = 0, cached_sv = 0;

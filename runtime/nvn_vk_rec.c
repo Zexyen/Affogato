@@ -156,6 +156,7 @@ static void rc_sh_forget(void) {
     g_rc_sh.bset = VK_NULL_HANDLE; g_rc_sh.bset_ut = VK_NULL_HANDLE; g_rc_sh.bset_lay = VK_NULL_HANDLE;
     g_rc_sh.bset_n = 0;
 }
+static inline void rc_set_reused(void) { __atomic_store_n(&g_rc_sh.sets_reused, g_rc_sh.sets_reused + 1, __ATOMIC_RELAXED); }      /* the render thread reads it (g_rc_tex_reused) */
 static void rc_run_draw_pack(VkCommandBuffer c, const uint8_t *p) {
     const RcDrawPack *pk = (const RcDrawPack *)p;
     const uint8_t *q = p + sizeof(RcDrawPack);
@@ -271,7 +272,7 @@ static void rc_run_draw_pack(VkCommandBuffer c, const uint8_t *p) {
             g_rc_sh.tset_dl == pk->dl1 && g_rc_sh.tset_n == (int)pk->ndtex && g_rc_sh.tset_nsv == (int)pk->nsv &&
             !memcmp(g_rc_sh.tset_sv, pk->sv, (size_t)pk->nsv * sizeof pk->sv[0]) &&
             !memcmp(g_rc_sh.tset_list, dtex, tbytes)) {
-            g_rc_sh.sets_reused++; g_rc_sh.kept++;
+            rc_set_reused(); g_rc_sh.kept++;
         } else {
 #define RTSK(v) (key = (key ^ (uint64_t)(v)) * 0x9E3779B97F4A7C15ull, key ^= key >> 29)
             uint64_t key = pk->tbind_key;
@@ -285,7 +286,7 @@ static void rc_run_draw_pack(VkCommandBuffer c, const uint8_t *p) {
                 hit = 0; g_rc_sh.tset_collisions++; slot = 4096u;
             }
             if (hit) {
-                sets[1] = g_rc_sh.tset_tab[slot].set; g_rc_sh.sets_reused++;
+                sets[1] = g_rc_sh.tset_tab[slot].set; rc_set_reused();
             } else {
                 if (g_rc_sh.tex_used >= g_rc_sh.tex_cap) { fprintf(stderr, "nvn_vk_rec: fatal: tex descriptor arena exhausted (%u/%u)\n", g_rc_sh.tex_used, g_rc_sh.tex_cap); abort(); }
                 sets[1] = g_rc_sh.tex_sets[g_rc_sh.tex_used++];

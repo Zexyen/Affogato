@@ -1062,7 +1062,8 @@ static int g_dsh_bset_n;
 static uint8_t g_dsh_bset_bufs[40 * 32];           /* CP3C: last immutable set-0 BufRef bytes (BufRef is 32 bytes) */
 static LONG64 g_dsh_sent, g_dsh_kept;              /* state commands recorded / left out (printed with nvn_vk_perf) */
 static uint32_t g_rc_buf_res, g_rc_tex_res;        /* CP5B: producer-side conservative descriptor reservations */
-static uint32_t g_buf_hwm = 1024, g_tex_hwm = 1024;/* CP5B: per-slot prewarm high-water marks (tracks conservative reservations) */
+static LONG64 g_rc_tex_reused;                     /* g_rc_sh.sets_reused already taken off g_rc_tex_res */
+static uint32_t g_buf_hwm = 1024, g_tex_hwm = TEXSET_PAGE;/* CP5B: per-slot prewarm high-water marks (buffers: the reservations; textures: the sets really used, ~8 KB of VRAM each on RADV) */
 static int slot_grow_buf(Slot *s);
 static int slot_grow_tex(Slot *s);
 static int gpl_univ_is_ready(void);
@@ -1101,7 +1102,7 @@ static void cmd_begin(void) {
             while (s->buf_count < g_buf_hwm && !s->buf_full && slot_grow_buf(s)) {}
             while (s->tex_count < g_tex_hwm && !s->tex_full && slot_grow_tex(s)) {}
         }
-        g_rc_buf_res = 0; g_rc_tex_res = 0;
+        g_rc_buf_res = 0; g_rc_tex_res = 0; g_rc_tex_reused = g_rc_sh.sets_reused;      /* the last submission drained the worker */
         uint8_t mc = (uint8_t)(V.props.limits.maxColorAttachments < 8 ? V.props.limits.maxColorAttachments : 8);
         rc_SlotBegin(s->buf_set, s->buf_count, s->tex_set, s->tex_count,
                      (uint8_t)dsh_on(), (uint8_t)(D.f2.features.depthBounds != 0), (uint8_t)(D.f2.features.depthClamp != 0),
@@ -1173,7 +1174,7 @@ static uint64_t cmd_submit(VkSemaphore wait, VkSemaphore signal) {
         s->buf_used = g_rc_sh.buf_used;
         s->tex_used = g_rc_sh.tex_used;
         uint32_t bwant = g_rc_buf_res + BUFSET_PAGE;
-        uint32_t twant = g_rc_tex_res + TEXSET_PAGE;
+        uint32_t twant = s->tex_used + TEXSET_PAGE;
         if (bwant > BUFSET_PAGES * BUFSET_PAGE) bwant = BUFSET_PAGES * BUFSET_PAGE;
         if (twant > TEXSET_PAGES * TEXSET_PAGE) twant = TEXSET_PAGES * TEXSET_PAGE;
         if (bwant > g_buf_hwm) g_buf_hwm = bwant;
@@ -7154,11 +7155,15 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
             (!g_ndtex || (p->dl[1] == g_udl[1] && dp_ut1 && g_ndtex <= 64))) {
             Slot *sl = &R.slot[R.cur];
             dp_use = 1;
+            if (g_ndtex && g_rc_tex_res >= sl->tex_count) {      /* a draw that reused a set took none: only grows, so an old value is safe */
+                LONG64 re = __atomic_load_n(&g_rc_sh.sets_reused, __ATOMIC_RELAXED);
+                g_rc_tex_res -= (uint32_t)(re - g_rc_tex_reused); g_rc_tex_reused = re;
+            }
             /* Producer-side conservative descriptor reservation: deadlock-free grow/fallback before enqueueing. */
             if ((nbuf && g_rc_buf_res >= sl->buf_count) || (g_ndtex && g_rc_tex_res >= sl->tex_count)) {
                 rc_flush();
                 sl->buf_used = g_rc_sh.buf_used; sl->tex_used = g_rc_sh.tex_used;
-                g_rc_buf_res = sl->buf_used; g_rc_tex_res = sl->tex_used;
+                g_rc_buf_res = sl->buf_used; g_rc_tex_res = sl->tex_used; g_rc_tex_reused = g_rc_sh.sets_reused;
                 while (nbuf && sl->buf_count < sl->buf_used + 256u && slot_grow_buf(sl)) {}
                 while (g_ndtex && sl->tex_count < sl->tex_used + 256u && slot_grow_tex(sl)) {}
                 /* Always republish updated arena capacities after any reconciliation/growth (even if fallback triggers). */

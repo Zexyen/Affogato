@@ -2680,7 +2680,7 @@ static void prewarm_start(void) {
     g_predict = D.has_eds3 && getenv("AG_VK_PREDICT") && atoi(getenv("AG_VK_PREDICT"));
     {
         const char *e = getenv("AG_VK_LOOKAHEAD");
-        g_scan_on = D.has_eds3 ? (e && e[0] ? atoi(e) : 2) : 0;      /* 2 = adaptive: active while cold or when new programs/misses appear, skipped in steady warm play */
+        g_scan_on = D.has_eds3 ? (e && e[0] ? atoi(e) : 1) : 0;      /* 2 = adaptive: skipped in steady warm play, so the first batch with something new builds its pipelines on the render thread */
     }
     g_cscan = !(getenv("AG_VK_CSCAN") && !atoi(getenv("AG_VK_CSCAN")));                              /* session 6: the container scan */
     g_cpredict = D.has_eds3 && !(getenv("AG_VK_CPREDICT") && !atoi(getenv("AG_VK_CPREDICT")));      /* and the pipelines of a container's pass signatures for all its pairs */
