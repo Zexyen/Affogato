@@ -1,7 +1,8 @@
-/* DualSense HD Rumble translation via dynamically loaded RenHDrum (v0.8.0+, MIT OR Apache-2.0).
+/* DualSense and Switch Pro HD Rumble via dynamically loaded RenHDrum (v0.8.0+, MIT OR Apache-2.0).
  * Translates Switch nn::hid::VibrationValue {ampLow, freqLow, ampHigh, freqHigh} per actuator into
  * native DualSense / DualSense Edge haptics over USB (4-ch 48 kHz audio + speaker + reactive triggers)
  * and Bluetooth (combined HID report 0x36 with Opus speaker + triggers, or 0x32 fallback).
+ * A Switch Pro gets them as its own rumble packets (report 0x10), sent through SDL.
  * Degrades cleanly to standard SDL3 rumble whenever the library is absent, ABI-incompatible, disabled,
  * or a controller's USB audio / BT HID endpoint is unavailable. */
 #ifndef NNPAD_RENHDRUM_H
@@ -13,7 +14,7 @@
 void nnpad_rh_init(int quiet);
 void nnpad_rh_shutdown(void);
 
-/* Track / untrack a physical SDL gamepad. Non-DualSense and virtual/Steam stand-in pads are ignored. */
+/* Track / untrack a physical SDL gamepad. Other pads and virtual/Steam stand-in pads are ignored. */
 void nnpad_rh_attach(SDL_JoystickID id, SDL_Gamepad *gp, SDL_Joystick *js, int wireless,
                      int rumble_on, int hd_on, float rumble_strength);
 void nnpad_rh_detach(SDL_JoystickID id);

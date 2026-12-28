@@ -159,7 +159,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"invert_camera_y", "Invert camera Y", "A controller's right stick, up and down", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"rumble_strength", "Rumble", "How strongly controllers vibrate",
 			{{"0.00", "Off"}, {"0.25", "25 %"}, {"0.50", "50 %"}, {"0.75", "75 %"}, {"1.00", "100 %"}}, 3, "1.00", "/controllers.ini", "general"},
-		{"hd_rumble", "HD rumble", "On a DualSense, over USB or Bluetooth; other controllers have plain rumble", {{"off", "Off"}, {"on", "On"}}, 3, "on", "/controllers.ini", "general"},
+		{"hd_rumble", "HD rumble", "On a DualSense or Switch Pro, over USB or Bluetooth; other controllers have plain rumble", {{"off", "Off"}, {"on", "On"}}, 3, "on", "/controllers.ini", "general"},
 		{"mash_assist", "Mash assist", "Hold the button instead of pressing it rapidly", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"input", "Input devices", "Pads, keyboard + mouse, or both together",
 			{{"both", "Both"}, {"keyboard", "Keyboard only"}, {"controller", "Controller only"}}, 3, nullptr, "/controllers.ini", "general"},
