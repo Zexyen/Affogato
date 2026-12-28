@@ -2226,7 +2226,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
              * in the game's pixels, all four pixels of a quad had the same one: one light in four was drawn, as a grid). Such a stage (a
              * shuffle from a fixed lane) gets the origin of its 2 x 2 block of game pixels plus its lane: the game's own values on an
              * image that is not scaled. */
-            if (e->quad_abs || (e->uses_quad && e->fc_f2i)) emit(&h, "float mx_fcx() { return 2.0 * floor(gl_FragCoord.x * mx_fcs * 0.5) + float(uint(gl_FragCoord.x) & 1u) + 0.5; }\n"
+            if (!in->pixel_fc && (e->quad_abs || (e->uses_quad && e->fc_f2i))) emit(&h, "float mx_fcx() { return 2.0 * floor(gl_FragCoord.x * mx_fcs * 0.5) + float(uint(gl_FragCoord.x) & 1u) + 0.5; }\n"
                                       "float mx_fcy() { return 2.0 * floor(gl_FragCoord.y * mx_fcs_y * 0.5) + float(uint(gl_FragCoord.y) & 1u) + 0.5; }\n");
             else emit(&h, "float mx_fcx() { return (gl_FragCoord.x * mx_fcs); }\nfloat mx_fcy() { return (gl_FragCoord.y * mx_fcs_y); }\n");
         }

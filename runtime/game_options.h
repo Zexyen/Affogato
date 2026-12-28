@@ -157,6 +157,11 @@ enum { GAME_PAD_SWITCHES(GAME_PAD_SWITCH_ID_) GAME_PAD_SWITCH_COUNT };
 #ifndef GAME_HAS_SHADOW_SCALE
 #define GAME_HAS_SHADOW_SCALE 0
 #endif
+/* How much finer than the scene the fixed-size scene buffers (nvn_vk_draw.c rs_extra_class) are drawn at a scale of 1.0 or more.
+ * 1 = the same scale as the scene. */
+#ifndef GAME_RS_EXTRA_FACTOR
+#define GAME_RS_EXTRA_FACTOR 1.0f
+#endif
 
 /* 1 = nvn_vk_ao.c draws on the game's scene (nvn_vk_game_fx.h GAME_AO_UNIT, game_ao_opaque): the Ambient occlusion rows are there. */
 #ifndef GAME_HAS_AO
