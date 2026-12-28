@@ -265,10 +265,10 @@ static const char k_fsr1_rcas[] =
 /* [witchtime] issue 439: UE4-style single-pass built-in TAA / TAAU.
  * Dispatches over the output size (uw x uh), reusing the runtime's Halton jitter, camera + per-object motion vectors
  * (FI_MV), and 13-phase dither rotation:
- * - Reversible Karis max3 HDR tonemap (0 <= max3(tm(c)) < 1, never crushes saturated HDR highlights).
+ * - Scale/exposure-invariant sqrt/sq HDR tonemap (never collapses cross-channel blends on pre-exposure HDR).
  * - Zero spatial pre-blur at native 1:1; output-pixel-space Blackman-Harris kernel when upscaling (TAAU).
- * - Zero-blur texelFetch history when static, 5-tap Catmull-Rom in max3 tonemapped space when moving.
- * - Motion-adaptive YCoCg variance clipping + per-pixel UE4 HistoryWeight accumulation in T.w[0..1]. */
+ * - Zero-blur texelFetch history when static, deringed 5-tap Catmull-Rom in sqrt space when moving.
+ * - Depth-disocclusion rejection + motion-adaptive YCoCg variance clipping with (hist_w, log_z) in T.w[0..1] (RG16F). */
 static const char k_taa_resolve[] =
     "#version 450\n#extension GL_EXT_samplerless_texture_functions : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
     "layout(set = 0, binding = 0) uniform texture2D src_col;\n"
@@ -277,13 +277,13 @@ static const char k_taa_resolve[] =
     "layout(set = 0, binding = 3) uniform texture2D hist_col;\n"
     "layout(set = 0, binding = 4) uniform texture2D hist_w_tex;\n"
     "layout(set = 0, binding = 5, rgba16f) writeonly uniform image2D dst_col;\n"
-    "layout(set = 0, binding = 6, r16f) writeonly uniform image2D dst_w;\n"
-    "layout(set = 0, binding = 7, std140) uniform U { vec4 size; vec4 inv; vec4 param; } u;\n"
+    "layout(set = 0, binding = 6, rg16f) writeonly uniform image2D dst_w;\n"
+    "layout(set = 0, binding = 7, std140) uniform U { vec4 size; vec4 inv; vec4 param; vec4 depth; } u;\n"
     "layout(set = 0, binding = 8) uniform sampler s_lin;\n"
-    "vec3 sanitize(vec3 c) { return (any(isnan(c)) || any(isinf(c))) ? vec3(0.0) : max(c, vec3(0.0)); }\n"
-    "float peak3(vec3 c) { return max(c.r, max(c.g, c.b)); }\n"
-    "vec3 tm(vec3 c) { return c / (1.0 + peak3(c)); }\n"
-    "vec3 inv_tm(vec3 c) { return c / max(1.0 - peak3(c), 1.0 / 65504.0); }\n"
+    "vec3 sanitize(vec3 c) { return (any(isnan(c)) || any(isinf(c))) ? vec3(0.0) : clamp(c, vec3(0.0), vec3(65000.0)); }\n"
+    "vec3 tm(vec3 c) { return sqrt(c); }\n"
+    "vec3 inv_tm(vec3 c) { return c * c; }\n"
+    "float lin_z(float d) { float den = u.depth.x - d; return den > 1e-7 ? clamp(-u.depth.y / den, 1e-3, 1e5) : 1e5; }\n"
     "vec3 rgb2ycocg(vec3 c) { return vec3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }\n"
     "vec3 ycocg2rgb(vec3 c) { float t = c.x - c.z; return vec3(t + c.y, c.x + c.z, t - c.y); }\n"
     "vec3 clip_aabb(vec3 vmin, vec3 vmax, vec3 p) {\n"
@@ -296,13 +296,15 @@ static const char k_taa_resolve[] =
     "  vec2 w0 = f2 - 0.5 * (f3 + f), w1 = 1.5 * f3 - 2.5 * f2 + 1.0, w3 = 0.5 * (f3 - f2), w2 = 1.0 - w0 - w1 - w3;\n"
     "  vec2 w12 = w1 + w2, o12 = w2 / max(w12, vec2(1e-6));\n"
     "  vec2 t0 = clamp((tc - 1.0) * isz, vec2(0.0), vec2(1.0)), t3 = clamp((tc + 2.0) * isz, vec2(0.0), vec2(1.0)), t12 = clamp((tc + o12) * isz, vec2(0.0), vec2(1.0));\n"
-    "  vec3 c = tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t12.x, t0.y), 0.0).rgb)) * (w12.x * w0.y);\n"
-    "  c += tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t0.x, t12.y), 0.0).rgb)) * (w0.x * w12.y);\n"
-    "  c += tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t12.x, t12.y), 0.0).rgb)) * (w12.x * w12.y);\n"
-    "  c += tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t3.x, t12.y), 0.0).rgb)) * (w3.x * w12.y);\n"
-    "  c += tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t12.x, t3.y), 0.0).rgb)) * (w12.x * w3.y);\n"
+    "  vec3 c0 = tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t12.x, t0.y), 0.0).rgb));\n"
+    "  vec3 c1 = tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t0.x, t12.y), 0.0).rgb));\n"
+    "  vec3 c2 = tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t12.x, t12.y), 0.0).rgb));\n"
+    "  vec3 c3 = tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t3.x, t12.y), 0.0).rgb));\n"
+    "  vec3 c4 = tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t12.x, t3.y), 0.0).rgb));\n"
+    "  vec3 c = c0 * (w12.x * w0.y) + c1 * (w0.x * w12.y) + c2 * (w12.x * w12.y) + c3 * (w3.x * w12.y) + c4 * (w12.x * w3.y);\n"
     "  float ws = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;\n"
-    "  return clamp(c / max(ws, 1e-6), vec3(0.0), vec3(0.99998));\n}\n"
+    "  vec3 dmin = min(c2, min(min(c0, c1), min(c3, c4))), dmax = max(c2, max(max(c0, c1), max(c3, c4)));\n"
+    "  return clamp(c / max(ws, 1e-6), dmin, dmax);\n}\n"
     "void main() {\n"
     "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
     "  if (p.x >= int(u.size.z) || p.y >= int(u.size.w)) return;\n"
@@ -314,12 +316,14 @@ static const char k_taa_resolve[] =
     "  ivec2 base_ip = clamp(ivec2(floor(jit_pos + 0.5)), ivec2(0), smax);\n"
     "  vec3 m1 = vec3(0.0), m2 = vec3(0.0), nmin = vec3(1e9), nmax = vec3(-1e9), cmin = vec3(1e9), cmax = vec3(-1e9);\n"
     "  vec3 hr_sum = vec3(0.0), lr_sum = vec3(0.0), center_tc = vec3(0.0);\n"
-    "  float hr_w = 0.0, lr_w = 0.0, min_d = 2.0;\n"
+    "  float hr_w = 0.0, lr_w = 0.0, min_d = 2.0, max_d = -1.0, center_d = 1.0;\n"
     "  ivec2 best_ip = base_ip;\n"
     "  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {\n"
     "    ivec2 q = clamp(base_ip + ivec2(dx, dy), ivec2(0), smax);\n"
     "    float d = texelFetch(src_depth, q, 0).r;\n"
     "    if (d < min_d) { min_d = d; best_ip = q; }\n"
+    "    if (d > max_d) max_d = d;\n"
+    "    if (dx == 0 && dy == 0) center_d = d;\n"
     "    vec3 tc = tm(sanitize(texelFetch(src_col, q, 0).rgb));\n"
     "    vec3 ycc = rgb2ycocg(tc);\n"
     "    m1 += ycc; m2 += ycc * ycc;\n"
@@ -338,47 +342,58 @@ static const char k_taa_resolve[] =
     "  vec3 curr_tc;\n"
     "  float sample_w;\n"
     "  if (!upscaling) {\n"
-    "    curr_tc = tm(sanitize(texelFetch(src_col, clamp(p, ivec2(0), smax), 0).rgb));\n"
+    "    ivec2 cp = clamp(p, ivec2(0), smax);\n"
+    "    curr_tc = tm(sanitize(texelFetch(src_col, cp, 0).rgb));\n"
+    "    center_d = texelFetch(src_depth, cp, 0).r;\n"
+    "    min_d = min(min_d, center_d); max_d = max(max_d, center_d);\n"
     "    sample_w = 1.0;\n"
     "  } else {\n"
     "    curr_tc = hr_w > 0.05 ? (hr_sum / hr_w) : (lr_w > 1e-6 ? lr_sum / lr_w : center_tc);\n"
     "    sample_w = clamp(hr_w, 0.0, 1.0);\n"
     "  }\n"
+    "  float curr_log_z = log2(lin_z(center_d)), min_log_z = log2(lin_z(min_d)), max_log_z = log2(lin_z(max_d));\n"
     "  vec3 curr_ycc = rgb2ycocg(curr_tc);\n"
     "  vec2 mv = texelFetch(src_mv, best_ip, 0).xy;\n"
     "  if (any(isnan(mv)) || any(isinf(mv))) mv = vec2(0.0);\n"
     "  vec2 prev_uv = out_uv + mv;\n"
     "  if (u.param.z > 0.5 || prev_uv.x < 0.0 || prev_uv.x > 1.0 || prev_uv.y < 0.0 || prev_uv.y > 1.0) {\n"
     "    imageStore(dst_col, p, vec4(min(inv_tm(curr_tc), vec3(65000.0)), 1.0));\n"
-    "    imageStore(dst_w, p, vec4(sample_w, 0.0, 0.0, 0.0)); return;\n  }\n"
+    "    imageStore(dst_w, p, vec4(sample_w, curr_log_z, 0.0, 0.0)); return;\n  }\n"
     "  float spd = length(mv * u.size.zw);\n"
-    "  float move_t = clamp((spd - 0.15) * 0.25, 0.0, 1.0);\n"
+    "  float move_t = clamp((spd - 0.1) * 0.35, 0.0, 1.0);\n"
     "  vec3 mu = m1 / 9.0, sigma = sqrt(max(m2 / 9.0 - mu * mu, vec3(0.0)));\n"
     "  vec3 box_min = mix(nmin, 0.5 * (nmin + cmin), move_t), box_max = mix(nmax, 0.5 * (nmax + cmax), move_t);\n"
-    "  float gamma = mix(2.0, 0.9, move_t);\n"
+    "  float gamma = mix(1.6, 0.8, move_t);\n"
     "  vec3 vmin = min(max(box_min, mu - gamma * sigma), curr_ycc);\n"
     "  vec3 vmax = max(min(box_max, mu + gamma * sigma), curr_ycc);\n"
-    "  vec3 hist_tc; float hist_w;\n"
+    "  vec3 hist_tc; float hist_w, pmin_z, pmax_z;\n"
     "  if (spd < 1e-4) {\n"
     "    hist_tc = tm(sanitize(texelFetch(hist_col, p, 0).rgb));\n"
-    "    hist_w = texelFetch(hist_w_tex, p, 0).r;\n"
+    "    vec2 hw = texelFetch(hist_w_tex, p, 0).rg;\n"
+    "    hist_w = hw.r; pmin_z = hw.g; pmax_z = hw.g;\n"
     "  } else {\n"
     "    hist_tc = sample_hist_catmull(prev_uv);\n"
     "    hist_w = textureLod(sampler2D(hist_w_tex, s_lin), prev_uv, 0.0).r;\n"
+    "    vec4 pz = textureGather(sampler2D(hist_w_tex, s_lin), prev_uv, 1);\n"
+    "    if (any(isnan(pz)) || any(isinf(pz))) { pmin_z = curr_log_z; pmax_z = curr_log_z; }\n"
+    "    else { pmin_z = min(min(pz.x, pz.y), min(pz.z, pz.w)); pmax_z = max(max(pz.x, pz.y), max(pz.z, pz.w)); }\n"
     "  }\n"
     "  if (isnan(hist_w) || isinf(hist_w)) hist_w = 0.0;\n"
+    "  if (isnan(pmin_z) || isinf(pmin_z) || isnan(pmax_z) || isinf(pmax_z)) { pmin_z = curr_log_z; pmax_z = curr_log_z; }\n"
+    "  float z_gap = max(min_log_z - pmax_z, pmin_z - max_log_z);\n"
+    "  float disocc = (hist_w > 0.01) ? clamp((z_gap - 0.35) / 0.5, 0.0, 1.0) : 0.0;\n"
     "  vec3 hist_ycc = rgb2ycocg(hist_tc);\n"
     "  vec3 clipped_ycc = clip_aabb(vmin, vmax, hist_ycc);\n"
-    "  float max_w_static = max(14.0, min(u.param.w, 24.0));\n"
-    "  float max_w = mix(max_w_static, 6.0, move_t);\n"
-    "  float clip_ratio = clamp(length(hist_ycc - clipped_ycc) / max(length(vmax - vmin), 0.02), 0.0, 1.0);\n"
-    "  hist_w = min(max(hist_w, 0.0), mix(max_w, 2.0, clip_ratio * mix(0.35, 1.0, move_t)));\n"
+    "  float max_w_static = max(12.0, min(u.param.w, 20.0));\n"
+    "  float max_w = mix(max_w_static, 4.0, move_t);\n"
+    "  float clip_ratio = clamp(length(hist_ycc - clipped_ycc) / max(length(vmax - vmin), max(0.02 * curr_ycc.x, 0.005)), 0.0, 1.0);\n"
+    "  hist_w = min(max(hist_w, 0.0), mix(max_w, 1.0, clip_ratio * mix(0.85, 1.0, move_t))) * (1.0 - disocc);\n"
     "  float eff_hist_w = min(hist_w, max_w);\n"
     "  float total_w = eff_hist_w + sample_w;\n"
     "  float alpha = total_w > 1e-4 ? (sample_w / total_w) : 1.0;\n"
     "  vec3 out_tc = max(ycocg2rgb(mix(clipped_ycc, curr_ycc, alpha)), vec3(0.0));\n"
     "  imageStore(dst_col, p, vec4(min(inv_tm(out_tc), vec3(65000.0)), 1.0));\n"
-    "  imageStore(dst_w, p, vec4(min(total_w, max_w), 0.0, 0.0, 0.0));\n}\n";
+    "  imageStore(dst_w, p, vec4(min(total_w, max_w), curr_log_z, 0.0, 0.0));\n}\n";
 
 static int g_fsr_ldr;                               /* the scene's colour is not HDR (GAME_SCENE_LDR; set before fsr_setup compiles the passes) */
 static const char *fsr_file(const char *name) {
@@ -649,11 +664,10 @@ static void fsr1_dispatch(VkPipeline pipe, VkImageView src_view, VkImageLayout s
 static const char *fsr_mv_unable(void) {            /* what the device lacks for P_MV / TAA / Motion Warp (no R32_UINT atomics) */
     if (!D.has_push) return "the device has no VK_KHR_push_descriptor";
     if (!D.f2.features.shaderStorageImageWriteWithoutFormat) return "the device has no shaderStorageImageWriteWithoutFormat";
-    if (!fmt_supported(VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return "no storage images of R16G16_SFLOAT";
+    if (!fmt_supported(VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+        return "no R16G16F storage/linear-filter support";
     if (!fmt_supported(VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
         return "no RGBA16F storage/linear-blit support";
-    if (!fmt_supported(VK_FORMAT_R16_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
-        return "no R16F storage/linear-filter support";
     return NULL;
 }
 static const char *fsr_unable(void) {               /* what the device lacks for FSR, NULL when nothing (physical-device queries only: any thread) */
@@ -804,10 +818,10 @@ static void fsr_resize(int w, int h, int uw, int uh, VkFormat col, int is_taa) {
         }
         for (int j = 0; j < 2; j++) {
             VTex *ow = T.w[j].vt;
-            if (!ow || ow->w != uw || ow->h != uh || ow->fmt != VK_FORMAT_R16_SFLOAT) {
+            if (!ow || ow->w != uw || ow->h != uh || ow->fmt != VK_FORMAT_R16G16_SFLOAT) {
                 if (ow) vt_garbage(ow);
                 memset(&T.w[j], 0, sizeof T.w[j]);
-                fsr_img(&T.w[j], VK_FORMAT_R16_SFLOAT, uw, uh, 1, 1);
+                fsr_img(&T.w[j], VK_FORMAT_R16G16_SFLOAT, uw, uh, 1, 1);
                 made++;
             }
         }
@@ -1086,8 +1100,9 @@ static int taa_run(int w, int h, int uw, int uh, int reset) {
     FImg tmp = F.img[FI_OUT]; F.img[FI_OUT] = T.prev; T.prev = tmp;
     T.wi ^= 1;
     FImg *hw = &T.w[T.wi ^ 1], *dw = &T.w[T.wi];
-    float u[12] = {(float)w, (float)h, (float)uw, (float)uh, 1.0f / (float)w, 1.0f / (float)h, 1.0f / (float)uw, 1.0f / (float)uh,
-                   F.k.jitterOffset[0], F.k.jitterOffset[1], reset ? 1.0f : 0.0f, F.k.jitterPhaseCount};
+    float u[16] = {(float)w, (float)h, (float)uw, (float)uh, 1.0f / (float)w, 1.0f / (float)h, 1.0f / (float)uw, 1.0f / (float)uh,
+                   F.k.jitterOffset[0], F.k.jitterOffset[1], reset ? 1.0f : 0.0f, F.k.jitterPhaseCount,
+                   F.k.deviceToViewDepth[0], F.k.deviceToViewDepth[1], 0.0f, 0.0f};
     uint32_t off = fsr_ubo(u, sizeof u);
     VkDescriptorImageInfo ii[9];
     memset(ii, 0, sizeof ii);
