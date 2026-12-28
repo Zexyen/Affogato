@@ -27,7 +27,8 @@
 #   build/<slug>-launcher.exe, SDL3.dll   the launcher (C++ runtime linked in) and SDL3, built here with llvm-mingw
 #   build/libusb-1.0.dll                loaded by SDL3 when present: Switch 2 controllers and GameCube adapters need it
 #   build/agbuild.exe                the build tool
-#   prebuilt/                        the runtime: <slug>-game.exe (+ .pdb), ag_glslang.dll (static glslang),
+#   prebuilt/                        the runtime: <slug>-game.bin (build/<slug>-game.exe once the game is
+#                                    linked; + .pdb), ag_glslang.dll (static glslang),
 #                                    game_shim_eh.o, libucrtbase.a (game.dll's C functions come from the UCRT, part of
 #                                    Windows 10 and 11) and the FFmpeg DLLs: movies must not depend on the PC's codecs (#68)
 #   deps/llvm/                       clang.exe and ld.lld.exe (LLVM_VERSION, trimmed from LLVM's release), clang's headers
@@ -698,7 +699,7 @@ jobs:
           export AGBUILD_GLSLANG_LIBS="-DAG_HAVE_SPVOPT -Wl,--start-group $(echo "$RUNNER_TEMP"/glslang/lib/*.a) $(echo "$RUNNER_TEMP"/spirv-tools/lib/*.a) -Wl,--end-group -static -lc++"
           AG_VERSION="$VERSION" $AG/tools/agbuild/target/release/agbuild runtime --out prebuilt --target windows
           llvm-strip prebuilt/ag_glslang.dll
-          llvm-readobj --coff-imports prebuilt/$PROGRAM.exe | grep 'Name:' | sort -u
+          llvm-readobj --coff-imports prebuilt/$PROGRAM.bin | grep 'Name:' | sort -u
           ls -la prebuilt
 
       - name: Package

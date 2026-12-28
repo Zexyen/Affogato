@@ -161,7 +161,8 @@ runtime it ships.
 ### Windows
 
 The same split, with Windows' files: the runtime is one program, `<slug>-game.exe`, built with llvm-mingw
-(`agbuild runtime --target windows --out prebuilt`, which CI runs on Linux), and the player's PC links `game.dll`. The
+(`agbuild runtime --target windows --out prebuilt`, which CI runs on Linux; there it is `<slug>-game.bin`, as it cannot
+run before the link step puts it in `build/`), and the player's PC links `game.dll`. The
 program imports the tables from `game.dll` through `libgame.dll.a` (made by llvm-dlltool from the export list,
 `GAME_EXPORTS` in `src/link.rs`); `game.dll` imports nothing from the program, and its calls back into the runtime go
 through the function pointers `game_bind` hands it (`runtime/game_shim.c`). `game.dll` links with `-nostdlib` and its
