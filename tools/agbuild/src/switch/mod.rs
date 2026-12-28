@@ -360,7 +360,7 @@ impl TitleSet {
         let mut others: Vec<(Nca, PathBuf)> = Vec::new();
 
         for (nca, src) in game_programs {
-            if nca.content_index != 0 && (nca.title_id & 0xFF) != 0 {
+            if nca.content_index != 0 || (nca.title_id & 0xFF) != 0 {
                 others.push((nca, src));
                 continue;
             }
@@ -1188,7 +1188,7 @@ mod tests {
             &upd_body,
         );
 
-        // ---- 3. Build Program 1 NCA (content_index=1)
+        // ---- 3. Build Program 1 NCA: a real one is numbered by its title ID, with content_index 0 (Witch Time #473)
         let p1_key = [0x81u8; 16];
         let p1_exefs = build_pfs0(&[("main", b"NSO0-prologue-main"), ("sdk", b"NSO0-prologue-sdk"), ("main.npdm", b"META-p1")]);
         let p1_romfs = build_romfs(&[("root_000.pkz", b"prologue-root-pkz"), ("data/story.dat", b"cereza-story")]);
@@ -1223,7 +1223,7 @@ mod tests {
         let p1_nca = finalize_nca(
             &sk,
             TITLE_BASE_ID | 1,
-            1,
+            0,
             None,
             p1_key,
             &[
