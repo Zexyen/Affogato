@@ -1223,7 +1223,7 @@ static void ring_l1_inval(void) {
 static uint32_t g_buf_own_gen = 1, g_buf_full_gen = 1; /* CP6A: selective guest-range vs full CB/ring ownership invalidation */
 typedef struct { uint64_t lo, hi; uint32_t gen; } BufInvalHist;
 static BufInvalHist g_buf_inval_hist[16];
-typedef struct { uint64_t off; uint32_t own_gen, ring_gen; } BufSlotCache;
+typedef struct { uint64_t addr, size, off; uint32_t own_gen, ring_gen; } BufSlotCache;      /* addr, size: game_2d_begin / game_2d_end swap R.ubo without a command */
 static BufSlotCache g_ubo_cache[6][16], g_ssbo_cache[6][32];
 static LONG64 g_bcache_hits, g_bcache_misses;
 static inline void buf_own_bump(void) {
@@ -7005,12 +7005,13 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
                 else if (n >= 3 && R.ubo[s][n - 3].addr && R.ubo[s][n - 3].size) {
                     BufSlotCache *bc = &g_ubo_cache[s][n - 3];
                     if (g_cb_pf_mode != 2 && bc->ring_gen == R.ring_gen &&
+                        bc->addr == R.ubo[s][n - 3].addr && bc->size == R.ubo[s][n - 3].size &&
                         (bc->own_gen == g_buf_own_gen || buf_slot_reval(bc, R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size))) {
                         b->buf = R.ring_gpu; b->off = bc->off; b->size = R.ubo[s][n - 3].size; b->zero = 0; g_bcache_hits++;
                     } else {
                         g_bcache_misses++;
                         if (!buf_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, D.cb_ubo ? RING_ALIGN : sal, b)) {
-                            bc->off = b->off; bc->own_gen = g_buf_own_gen; bc->ring_gen = R.ring_gen;
+                            bc->addr = R.ubo[s][n - 3].addr; bc->size = R.ubo[s][n - 3].size; bc->off = b->off; bc->own_gen = g_buf_own_gen; bc->ring_gen = R.ring_gen;
                         }
                     }
                 }
@@ -7031,12 +7032,13 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
                 } else if (!b->zero) {
                     BufSlotCache *bc = &g_ssbo_cache[s][k];
                     if (g_cb_pf_mode != 2 && bc->ring_gen == R.ring_gen &&
+                        bc->addr == R.ssbo[s][k].addr && bc->size == R.ssbo[s][k].size &&
                         (bc->own_gen == g_buf_own_gen || buf_slot_reval(bc, R.ssbo[s][k].addr, R.ssbo[s][k].size))) {
                         b->buf = R.ring_gpu; b->off = bc->off; b->size = R.ssbo[s][k].size; b->zero = 0; g_bcache_hits++;
                     } else {
                         g_bcache_misses++;
                         if (!buf_ref(R.ssbo[s][k].addr, R.ssbo[s][k].size, sal, b)) {
-                            bc->off = b->off; bc->own_gen = g_buf_own_gen; bc->ring_gen = R.ring_gen;
+                            bc->addr = R.ssbo[s][k].addr; bc->size = R.ssbo[s][k].size; bc->off = b->off; bc->own_gen = g_buf_own_gen; bc->ring_gen = R.ring_gen;
                         }
                     }
                 }
