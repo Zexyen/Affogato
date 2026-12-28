@@ -24,7 +24,7 @@
  * The scene is display-referred, so the visibility multiplies the stored values as XeGTAO's vis^2.2 would the light; vis^1.5 makes
  * it read at a normal viewing distance (tuned by eye on one game).
  * A scene in linear light (R11G11B10F, RGBA16F) needs a steeper power: GAME_AO_POWER (nvn_vk_game_fx.h).
- * Radius 1 m by default; ambient_occlusion_strength and _radius (graphics.ini, the settings panel) scale it live. Thickness 3 (gen):
+ * Radius 0.25 m by default; ambient_occlusion_strength and _radius (graphics.ini, the settings panel) scale it live. Thickness 3 (gen):
  * no dark halo on the ground or a wall behind a character.
  * AG_AO = 0 | 1 | show (the AO term as the picture) | alt (on and off every 30 frames, an A/B in one run) wins over the option. */
 
@@ -241,9 +241,9 @@ static void ao_run(Tex *col, Tex *depth, int mode) {
     fsr_barrier(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,      /* the scene already in GENERAL (no layout change, no barrier); last frame's read of the AO image */
                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     const GfxOptions *o = gfx_options();
-    float rad = o->ao_radius > 0.0f ? o->ao_radius : 1.0f;
+    float rad = o->ao_radius > 0.0f ? o->ao_radius : 0.25f;
     float pc[20] = {q[16], q[21], q[18], q[22],  q[26], q[27] / GAME_AO_UNIT, (float)div, (float)(fsr_temporal() ? F.frame & 3 : -1),  (float)w, (float)h, (float)hw, (float)hh,
-                    rad, 0.6f * rad, 0.08f * (float)h, (float)mode,      /* the radius (1 m by default), falloff over its last 60 %, at most 8 % of the picture's height */
+                    rad, 0.6f * rad, 0.08f * (float)h, (float)mode,      /* the radius (0.25 m by default), falloff over its last 60 %, at most 8 % of the picture's height */
                     o->ao_strength, 3.0f, 0.0f, 0.0f};      /* thickness 3: the ground around the characters' feet (1, none: a dark blot a metre wide) */
     {   VkImageView v[2] = {dview, A.img.all}; VkImageLayout l[2] = {vd->layout, VK_IMAGE_LAYOUT_GENERAL}; VkDescriptorType t[2] = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
         ao_dispatch(0, 2, v, l, t, pc, (uint32_t)(hw + 7) / 8, (uint32_t)(hh + 7) / 8); }
