@@ -603,6 +603,11 @@ void report_and_exit(int code) {
     if (g_trace) { print_import_summary(g_trace); print_hostfn_summary(g_trace); fflush(g_trace); }
     fflush(stdout);
     if (code == 0 || code == 86) nnpad_shutdown();           /* a quit or a program switch (b3_imports.c), not a fault: it takes the pads' lock */
+#ifdef _WIN32
+    /* ExitProcess still runs every DLL's unload code (GPU driver, upscaler, overlays), and a crash in one of those turns a
+     * clean quit into 0xC0000005 (Storybook #55). Everything is saved and closed by now, so skip it. */
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+#endif
     ExitProcess((UINT)code);
 }
 
