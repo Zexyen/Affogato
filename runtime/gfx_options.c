@@ -260,12 +260,12 @@ static const char *const k_default_ini =
 "\r\n"
 "; ambient_occlusion_strength = 5 | 10 | .. | 95 | 100      (percent in steps of 5 in the menus; any value 0 .. 100)\r\n"
 ";   how dark the ambient occlusion gets: 100 is the full effect, lower is subtler. Applies while the game runs.\r\n"
-"ambient_occlusion_strength = 75\r\n"
+"ambient_occlusion_strength = 20\r\n"
 "\r\n"
 "; ambient_occlusion_radius = 0.1 | 0.15 | 0.2 | 0.25 | 0.3 | 0.4 | 0.5 | 0.75 | 1 | 1.5 | 2 | 3 | 4      (metres; any value 0.1 .. 4)\r\n"
 ";   how far the ambient occlusion reaches: small keeps it to creases and contact shadows, large also darkens wide\r\n"
 ";   corners and the ground around characters. Applies while the game runs.\r\n"
-"ambient_occlusion_radius = 1\r\n"
+"ambient_occlusion_radius = 0.25\r\n"
 "\r\n"
 "; upscaler = off | fsr3 | fsr3_quality | fsr3_balanced | fsr3_performance | fsr3_ultra_performance      (Vulkan; experimental)\r\n"
 ";   fsr3: AMD FSR 3.1 as anti-aliasing at the internal resolution: jagged edges, shimmer and the screen-door of fading\r\n"
@@ -450,7 +450,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
 #endif
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
     o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (AG_TEXTURE_LOD_BIAS still changes the bias) */
-    o->width = 1280; o->height = 720; o->scale = 1.0f; o->shadow_scale = 1.0f; o->volume = 1.0f; o->ao_strength = 0.75f; o->ao_radius = 1.0f; o->present = 5; o->multiplayer = multiplayer_of(GAME_MP_DEFAULT);      /* vsync = auto when the key is missing (track V session 14) */
+    o->width = 1280; o->height = 720; o->scale = 1.0f; o->shadow_scale = 1.0f; o->volume = 1.0f; o->ao_strength = 0.2f; o->ao_radius = 0.25f; o->present = 5; o->multiplayer = multiplayer_of(GAME_MP_DEFAULT);      /* vsync = auto when the key is missing (track V session 14) */
 #ifdef __ANDROID__
     o->scale = 0.8f; o->window_mode = 2;           /* [witchtime] as the ini written above */
     o->no_deband = 1;                              /* [witchtime] as the ini written above: no frame rate to spare for the pass */
