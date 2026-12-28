@@ -22,7 +22,7 @@
 //! libSystem, so game.dylib links against it, which needs the macOS SDK (the Command Line Tools) on the player's Mac.
 
 use crate::compile::{run, tail};
-use crate::target::{Target, GAME, GAME_EXE};
+use crate::target::{Target, GAME, GAME_EXE, GAME_EXE_PREBUILT};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -226,7 +226,7 @@ const UCRT_IMPLIB: &str = "libucrtbase.a";
 fn runtime_files(t: Target) -> &'static [&'static str] {
     match t {
         Target::Linux => &["libaffogato.so", GAME, "libag_glslang.so", "game_shim_eh.o"],
-        Target::Windows => &[GAME_EXE, "ag_glslang.dll", "game_shim_eh.o", UCRT_IMPLIB],
+        Target::Windows => &[GAME_EXE_PREBUILT, "ag_glslang.dll", "game_shim_eh.o", UCRT_IMPLIB],
         Target::MacOS => &["libaffogato.dylib", GAME, "libag_glslang.dylib", "game_shim_eh.o"],
         Target::Android => &["libaffogato.so", "libag_glslang.so", "libgame.so", "game_shim_eh.o", ANDROID_BUILTINS, "libc.so", "libm.so", "libdl.so"],
     }
@@ -869,6 +869,9 @@ pub fn make_prebuilt(repo: &Path, clang: &str, t: Target, out: &Path, log: &mut 
     fs::create_dir_all(&inc).map_err(|e| e.to_string())?;
     fs::write(inc.join("sdklift_install.h"), crate::tables::install_header(repo)?).map_err(|e| e.to_string())?;
     build_runtime(repo, clang, t, &|_| {}, out, &objdir, &inc, log)?;
+    if t.windows() {
+        fs::rename(out.join(GAME_EXE), out.join(GAME_EXE_PREBUILT)).map_err(|e| format!("{}: {}", GAME_EXE, e))?;
+    }
     let mut files: Vec<String> = fs::read_dir(out)
         .map_err(|e| e.to_string())?
         .flatten()
@@ -920,6 +923,11 @@ fn install(from: &Path, to: &Path) -> std::io::Result<bool> {
     fs::rename(&tmp, to).map(|_| moved)
 }
 
+/// a prebuilt/ file's name in build/
+fn installed_name(f: &str) -> &str {
+    if f == GAME_EXE_PREBUILT { GAME_EXE } else { f }
+}
+
 /// an input of the player's link (game_shim_eh.o, the UCRT's import library), not a file of the runtime
 fn link_input(f: &str) -> bool {
     f.ends_with(".o") || f.ends_with(".a") || ANDROID_LIBC_STUBS.contains(&f)
@@ -934,8 +942,8 @@ pub fn run_step(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command)
     let dir = match prebuilt(repo, t, log) {
         Some((dir, files)) => {
             for f in files.iter().filter(|f| !link_input(f)) {
-                if install(&dir.join(f), &build.join(f)).map_err(|e| format!("{}: {}", f, e))? {
-                    log(format!("{}: the old one is in use (a {}.exe still running?), moved to old/", f, GAME));
+                if install(&dir.join(f), &build.join(installed_name(f))).map_err(|e| format!("{}: {}", f, e))? {
+                    log(format!("{}: the old one is in use (a {}.exe still running?), moved to old/", installed_name(f), GAME));
                 }
             }
             log(format!("runtime: prebuilt, {} files from {}/", files.len(), dir.file_name().unwrap().to_string_lossy()));
@@ -989,7 +997,7 @@ pub fn prebuilt_rejected(repo: &Path) -> Option<String> {
 /// System32 (the Media Foundation DLLs are missing from Windows N editions without the Media Feature Pack).
 pub fn prebuilt_missing(repo: &Path) -> Vec<String> {
     if cfg!(windows) {
-        let exe = repo.join(PREBUILT).join(GAME_EXE);
+        let exe = repo.join(PREBUILT).join(GAME_EXE_PREBUILT);
         let sys = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32");
         return pe_imports(&fs::read(exe).unwrap_or_default())
             .into_iter()
@@ -1120,6 +1128,15 @@ mod tests {
         fs::write(d.join("runtime/a.c"), "edited").unwrap();
         assert!(prebuilt_rejected(&d).unwrap().contains("other runtime sources"));
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Hotel Luigi #265: no .exe in a Windows release's prebuilt/, and the program has its own name in build/
+    #[test]
+    fn prebuilt_program_is_no_exe() {
+        let files = runtime_files(Target::Windows);
+        assert!(files.iter().all(|f| !f.ends_with(".exe")), "{:?}", files);
+        assert!(files.iter().any(|f| installed_name(f) == GAME_EXE));
+        assert_eq!(installed_name("ag_glslang.dll"), "ag_glslang.dll");
     }
 
     /// #127: a program a process runs (a DLL it loaded is the same) cannot be renamed over on Windows; install moves it

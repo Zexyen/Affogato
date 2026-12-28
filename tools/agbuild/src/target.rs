@@ -11,6 +11,9 @@ use std::path::Path;
 /// the program that runs the game, named after the project (project.h)
 pub const GAME: &str = env!("PROJECT_PROGRAM");
 pub const GAME_EXE: &str = concat!(env!("PROJECT_PROGRAM"), ".exe");
+/// GAME_EXE as a Windows release ships it in prebuilt/, where it cannot run (no game.dll yet): not an .exe, or
+/// RecompLauncher takes it for the game's program (Hotel Luigi #265). The link step gives it its name in build/
+pub const GAME_EXE_PREBUILT: &str = concat!(env!("PROJECT_PROGRAM"), ".bin");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {

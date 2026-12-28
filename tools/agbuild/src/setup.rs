@@ -523,7 +523,7 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
                     why.trim_end_matches(": the runtime is built here"),
                     if t.windows() { "the release" } else { "the release, or install your distribution's C headers" },
                     if t.windows() {
-                        format!(". If the antivirus removed {} from prebuilt\\, restore it and allow the game folder first", t.game_exe())
+                        format!(". If the antivirus removed {} from prebuilt\\, restore it and allow the game folder first", target::GAME_EXE_PREBUILT)
                     } else {
                         String::new()
                     },
