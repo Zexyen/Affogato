@@ -1,4 +1,4 @@
-/* nnpad_renhdrum.c: cross-platform DualSense HD Rumble backend using dynamically loaded RenHDrum (v0.8.0+).
+/* nnpad_renhdrum.c: cross-platform DualSense and Switch Pro HD Rumble backend using dynamically loaded RenHDrum (v0.8.0+).
  *
  * Architecture & lock discipline:
  *   - Lock hierarchy is strictly acyclic: nnpad_sdl's g_cs (caller) -> g_lock -> slot->dsp_lock.
@@ -6,6 +6,8 @@
  *   - Real-time audio callback (ds_audio_cb) and Bluetooth worker (ds_bt_worker) acquire ONLY slot->dsp_lock
  *     and never touch SDL_Gamepad / SDL_Joystick handles; SDL_SendJoystickEffect, SDL_OpenAudioDeviceStream,
  *     and SDL_DestroyAudioStream run only on the caller (poll/init/shutdown) thread.
+ *   - The Switch Pro worker (pro_worker) takes slot->dsp_lock, lets it go, then sends through SDL_SendJoystickEffect,
+ *     as SDL's driver counts the packets and the gyro commands share them. It's joined before the pad is closed.
  *   - Silence watchdog thread acquires ONLY slot->dsp_lock (never SDL calls) to mute stuck vibrations after
  *     250 ms of silence when the game pauses or enters a loading screen.
  *   - On Windows, renhdrum.dll is loaded ONLY by full path beside the executable via LoadLibraryExW with
@@ -58,6 +60,9 @@
 #define SONY_VID                0x054Cu
 #define DUALSENSE_PID           0x0CE6u
 #define DUALSENSE_EDGE_PID      0x0DF2u
+#define NINTENDO_VID            0x057Eu
+#define SWITCH_PRO_PID          0x2009u
+#define RH_PRO_RESEND_NS        40000000ULL    /* a wired Switch Pro: a held vibration is sent again this often, as RenHDrum's own bridge does */
 
 static int g_quiet = 0;
 static void rh_say(const char *fmt, ...) {
@@ -114,6 +119,16 @@ typedef struct {
     void (*tri_destroy)(RenHdcTriTrigger *);
     int32_t (*tri_update)(RenHdcTriTrigger *, uint32_t, uint8_t, float, float, float, float, bool, uint8_t *);
     void (*tri_note_action)(RenHdcTriTrigger *, uint32_t);
+
+    RenHdcEngine *(*pro_create)(bool, bool);
+    void (*pro_destroy)(RenHdcEngine *);
+    int32_t (*pro_apply)(RenHdcEngine *, const RenHdcSettings *);
+    int32_t (*pro_push)(RenHdcEngine *, int64_t, bool, float, float, float, float);
+    int32_t (*pro_tick)(RenHdcEngine *, int64_t, uint8_t *);
+    RenHdcStore *(*store_create)(void);
+    void (*store_destroy)(RenHdcStore *);
+    int32_t (*store_to_config)(const RenHdcStore *, RenHdcConfig *);
+    int32_t (*settings_resolve)(const RenHdcConfig *, RenHdcSettings *);
 
     int32_t (*hd_speaker_block)(int32_t, uint8_t *);
     int32_t (*hd_trigger_block)(int32_t, const uint8_t *, uint8_t *);
@@ -283,6 +298,15 @@ static int rh_load_once(void) {
     rh_sym(&g_rh.tri_destroy, "renhdrum_tri_trigger_destroy");
     rh_sym(&g_rh.tri_update, "renhdrum_tri_trigger_update");
     rh_sym(&g_rh.tri_note_action, "renhdrum_tri_trigger_note_action");
+    rh_sym(&g_rh.pro_create, "renhdrum_engine_create");
+    rh_sym(&g_rh.pro_destroy, "renhdrum_engine_destroy");
+    rh_sym(&g_rh.pro_apply, "renhdrum_engine_apply_settings");
+    rh_sym(&g_rh.pro_push, "renhdrum_engine_push_half_sample");
+    rh_sym(&g_rh.pro_tick, "renhdrum_engine_tick");
+    rh_sym(&g_rh.store_create, "renhdrum_store_create");
+    rh_sym(&g_rh.store_destroy, "renhdrum_store_destroy");
+    rh_sym(&g_rh.store_to_config, "renhdrum_store_to_config");
+    rh_sym(&g_rh.settings_resolve, "renhdrum_settings_resolve_pure");
     rh_sym(&g_rh.hd_speaker_block, "renhdrum_hd_haptics_speaker_block");
     rh_sym(&g_rh.hd_trigger_block, "renhdrum_hd_haptics_trigger_block");
 
@@ -505,7 +529,7 @@ static int win_find_audio_names_by_cid(const GUID *target_cid, char out_names[][
 }
 #endif
 
-/* ================================================================ DualSense slots */
+/* ================================================================ Pad slots */
 typedef struct {
     int used;
     SDL_JoystickID id;
@@ -525,6 +549,7 @@ typedef struct {
     SDL_Mutex *dsp_lock;
     RenHdcDualSenseDsp *dsp;
     int dsp_vol;
+    RenHdcEngine *pro;                             /* a Switch Pro's engine (then dsp stays NULL); bt_thread, bt_run and bt_failed are its worker's */
 
     /* USB audio stream (wired only) */
     SDL_AudioStream *audio_stream;
@@ -585,6 +610,8 @@ static int is_dualsense_device(uint16_t vid, uint16_t pid) {
     }
     return vid == SONY_VID && (pid == DUALSENSE_PID || pid == DUALSENSE_EDGE_PID);
 }
+
+static int is_switch_pro(uint16_t vid, uint16_t pid) { return vid == NINTENDO_VID && pid == SWITCH_PRO_PID; }
 
 static int find_slot_locked(SDL_JoystickID id) {
     for (int i = 0; i < RH_MAX_SLOTS; i++)
@@ -718,6 +745,93 @@ static int SDLCALL ds_bt_worker(void *userdata) {
     return 0;
 }
 
+/* ---- Switch Pro: the pad plays the game's values itself, RenHDrum packs and paces them (rumble report 0x10) ---- */
+static const uint8_t k_pro_rest[10] = {0x10, 0, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40};
+
+static RenHdcEngine *create_pro(int wireless) {
+    if (!g_rh.pro_create || !g_rh.pro_destroy || !g_rh.pro_apply || !g_rh.pro_push || !g_rh.pro_tick ||
+        !g_rh.store_create || !g_rh.store_destroy || !g_rh.store_to_config || !g_rh.settings_resolve)
+        return NULL;
+    /* the library's plain defaults are its weakest Bluetooth level, the store has the recommended ones */
+    RenHdcConfig cfg;
+    RenHdcSettings set;
+    RenHdcStore *store = g_rh.store_create();
+    int ok = store && g_rh.store_to_config(store, &cfg) == RENHDRUM_OK && g_rh.settings_resolve(&cfg, &set) == RENHDRUM_OK;
+    if (store) g_rh.store_destroy(store);
+    if (!ok) return NULL;
+    set.usb_no_queue = set.bt_after_input = set.bt_fast = false;      /* these need RenHDrum's patched SDL */
+    RenHdcEngine *e = g_rh.pro_create(wireless != 0, true);
+    if (e && g_rh.pro_apply(e, &set) != RENHDRUM_OK) { g_rh.pro_destroy(e); e = NULL; }
+    return e;
+}
+
+static int SDLCALL pro_worker(void *userdata) {
+    DsSlot *s = &g_slots[(int)(intptr_t)userdata];
+    uint8_t pkt[10], last[10];
+    Uint64 last_send = 0;
+    int held = 0, fails_in_row = 0;
+
+    memcpy(last, k_pro_rest, sizeof(last));
+    while (SDL_GetAtomicInt(&s->bt_run) == 1) {
+        SDL_LockMutex(s->dsp_lock);
+        Uint64 now = SDL_GetTicksNS();
+        int64_t now_us = (int64_t)(now / 1000);
+        for (int side = 0; side < 2; side++) {
+            if (s->active_vib[side] && now - s->last_push_ns[side] >= RH_STALE_NS) {
+                g_rh.pro_push(s->pro, now_us, side != 0, 0.0f, 160.0f, 0.0f, 320.0f);
+                s->active_vib[side] = 0;
+            }
+        }
+        int send = g_rh.pro_tick(s->pro, now_us, pkt) == 1;
+        SDL_UnlockMutex(s->dsp_lock);
+
+        if (send) {
+            memcpy(last, pkt, sizeof(last));
+            held = memcmp(pkt + 2, k_pro_rest + 2, 8) != 0;
+        } else {
+            send = held && !s->wireless && now - last_send >= RH_PRO_RESEND_NS;
+        }
+        if (send) {
+            last_send = now;
+            if (SDL_SendJoystickEffect(s->js, last, sizeof(last))) {
+                fails_in_row = 0;
+            } else if (++fails_in_row >= RH_BT_FAILS_MAX) {
+                rh_say("nn::pad: Switch Pro HD Rumble writes failing (%s); falling back to SDL rumble\n", SDL_GetError());
+                SDL_SetAtomicInt(&s->claimed, 0);
+                SDL_SetAtomicInt(&s->bt_failed, 1);
+                break;
+            }
+        }
+        SDL_Delay(1);
+    }
+    return 0;
+}
+
+static void slot_start_pro_locked(int idx) {
+    DsSlot *s = &g_slots[idx];
+    if (s->pro) return;
+    if (s->gp) SDL_RumbleGamepad(s->gp, 0, 0, 0);
+    /* SDL without its own Switch driver (no hidraw access on Linux) takes no raw packet */
+    if (!SDL_SendJoystickEffect(s->js, k_pro_rest, sizeof(k_pro_rest))) {
+        rh_say("nn::pad: Switch Pro takes no HD Rumble packets (%s); using SDL rumble\n", SDL_GetError());
+        return;
+    }
+    s->pro = create_pro(s->wireless);
+    if (!s->pro) return;
+    s->active_vib[0] = s->active_vib[1] = 0;
+    SDL_SetAtomicInt(&s->bt_failed, 0);
+    SDL_SetAtomicInt(&s->bt_run, 1);
+    s->bt_thread = SDL_CreateThread(pro_worker, "ag_rh_pro", (void *)(intptr_t)idx);
+    if (!s->bt_thread) {
+        SDL_SetAtomicInt(&s->bt_run, 0);
+        g_rh.pro_destroy(s->pro);
+        s->pro = NULL;
+        return;
+    }
+    SDL_SetAtomicInt(&s->claimed, 1);
+    rh_say("nn::pad: Switch Pro HD Rumble active (%s)\n", s->wireless ? "Bluetooth" : "USB");
+}
+
 /* ---- 250 ms silence watchdog thread (acquires ONLY slot->dsp_lock; zero SDL calls) ---- */
 static int SDLCALL ds_watchdog_worker(void *userdata) {
     (void)userdata;
@@ -796,6 +910,14 @@ static void slot_stop_engine_locked(DsSlot *s) {
         SDL_SetAtomicInt(&s->bt_run, 0);
         SDL_WaitThread(s->bt_thread, NULL);
         s->bt_thread = NULL;
+    }
+    if (s->pro) {                                  /* only after its worker is gone, which uses it without a check */
+        SDL_LockMutex(s->dsp_lock);
+        RenHdcEngine *pro = s->pro;
+        s->pro = NULL;
+        SDL_UnlockMutex(s->dsp_lock);
+        g_rh.pro_destroy(pro);
+        SDL_SendJoystickEffect(s->js, k_pro_rest, sizeof(k_pro_rest));
     }
     if (s->bt_hid) {
         /* Release adaptive triggers on Bluetooth before closing HID handle */
@@ -1012,6 +1134,7 @@ static void slot_start_engine_locked(int idx) {
     int vol = strength_to_vol(s->rumble_strength);
     if (vol <= 0) return;
 
+    if (is_switch_pro(s->vid, s->pid)) { slot_start_pro_locked(idx); return; }
     if (s->dsp) return; /* already started */
 
     RenHdcDualSenseDsp *dsp = create_dsp(vol, s->wireless);
@@ -1118,7 +1241,7 @@ void nnpad_rh_attach(SDL_JoystickID id, SDL_Gamepad *gp, SDL_Joystick *js, int w
     uint16_t pid = SDL_GetGamepadProduct(gp);
 
     SDL_LockMutex(g_lock);
-    if (!g_inited || !g_rh.loaded || !is_dualsense_device(vid, pid)) {
+    if (!g_inited || !g_rh.loaded || (!is_dualsense_device(vid, pid) && !is_switch_pro(vid, pid))) {
         SDL_UnlockMutex(g_lock);
         return;
     }
@@ -1191,7 +1314,7 @@ void nnpad_rh_set_pad_cfg(SDL_JoystickID id, int rumble_on, int hd_on, float rum
         if (s->dsp || s->audio_stream || s->bt_thread)
             slot_stop_engine_locked(s);
     } else if (!s->dsp) {
-        slot_start_engine_locked(idx);
+        slot_start_engine_locked(idx);             /* a running Switch Pro stays as it is, its strength is applied in nnpad_rh_push */
     } else if (want_vol != s->dsp_vol) {
         /* Recreate ONLY the DSP handle under dsp_lock without reopening the audio stream or BT thread */
         RenHdcDualSenseDsp *fresh = create_dsp(want_vol, s->wireless);
@@ -1236,6 +1359,13 @@ int nnpad_rh_push(SDL_JoystickID id, int dev, float amp_low, float freq_low, flo
         s->last_push_ns[dev] = now;
         s->active_vib[dev] = (amp_low > 0.0005f || amp_high > 0.0005f) ? 1 : 0;
         handled = 1;
+    } else if (s->pro) {
+        float al = amp_low * s->rumble_strength, ah = amp_high * s->rumble_strength;
+        now = SDL_GetTicksNS();                    /* again under the lock, so the engine's time never runs backwards */
+        g_rh.pro_push(s->pro, (int64_t)(now / 1000), dev != 0, al > 1.0f ? 1.0f : al, freq_low, ah > 1.0f ? 1.0f : ah, freq_high);
+        s->last_push_ns[dev] = now;
+        s->active_vib[dev] = al > 0.0f || ah > 0.0f;
+        handled = 1;
     }
     SDL_UnlockMutex(s->dsp_lock);
 
@@ -1259,6 +1389,9 @@ void nnpad_rh_silence(SDL_JoystickID id) {
         if (s->dsp && g_rh.ds_set_half_target) {
             g_rh.ds_set_half_target(s->dsp, false, 0.0f, 160.0f, 0.0f, 320.0f);
             g_rh.ds_set_half_target(s->dsp, true,  0.0f, 160.0f, 0.0f, 320.0f);
+        } else if (s->pro) {
+            int64_t now_us = (int64_t)(SDL_GetTicksNS() / 1000);
+            for (int side = 0; side < 2; side++) g_rh.pro_push(s->pro, now_us, side != 0, 0.0f, 160.0f, 0.0f, 320.0f);
         }
         s->active_vib[0] = s->active_vib[1] = 0;
         SDL_UnlockMutex(s->dsp_lock);
@@ -1335,6 +1468,7 @@ void nnpad_rh_poll(void) {
     SDL_LockMutex(g_lock);
     for (int i = 0; i < RH_MAX_SLOTS; i++) {
         DsSlot *s = &g_slots[i];
+        if (s->used && s->pro && SDL_GetAtomicInt(&s->bt_failed) != 0) slot_stop_engine_locked(s);
         if (!s->used || !s->dsp) continue;
 
         if (!s->wireless) {
@@ -1381,7 +1515,7 @@ int nnpad_rh_selftest(void) {
     /* 1. Verify ABI & DualSense classification */
     if (!RENHDRUM_ABI_COMPATIBLE(g_rh.ver)) fails++;
     if (!is_dualsense_device(SONY_VID, DUALSENSE_PID) || !is_dualsense_device(SONY_VID, DUALSENSE_EDGE_PID)) fails++;
-    if (is_dualsense_device(0x057Eu, 0x2009u)) fails++; /* Switch Pro must not classify as DualSense */
+    if (is_dualsense_device(NINTENDO_VID, SWITCH_PRO_PID)) fails++; /* Switch Pro must not classify as DualSense */
 
     /* 2. Verify USB 4-channel synthesis produces real non-zero VCM output on channels 2 & 3 */
     RenHdcDualSenseDsp *dsp = create_dsp(100, 0);
@@ -1415,6 +1549,24 @@ int nnpad_rh_selftest(void) {
     }
 
     g_rh.ds_destroy(dsp);
+
+    /* 5. Switch Pro, wired and Bluetooth: each side gets its own packet, and the pad comes to rest */
+    for (int wireless = 0; wireless < 2; wireless++) {
+        RenHdcEngine *e = create_pro(wireless);
+        if (!e) { fails++; continue; }
+        uint8_t pkt[10], on[10] = {0}, off[10] = {0};
+        for (int64_t us = 1000000; us < 1600000; us += 1000) {
+            float a = us < 1300000 ? 0.5f : 0.0f;
+            if (us % 5000 == 0) {
+                g_rh.pro_push(e, us, false, a, 160.0f, a, 320.0f);
+                g_rh.pro_push(e, us, true, 0.0f, 160.0f, a, 250.0f);
+            }
+            if (g_rh.pro_tick(e, us, pkt) == 1) memcpy(a > 0.0f ? on : off, pkt, sizeof(pkt));
+        }
+        g_rh.pro_destroy(e);
+        if (on[0] != 0x10 || !memcmp(on + 2, k_pro_rest + 2, 4) || !memcmp(on + 6, k_pro_rest + 6, 4) || !memcmp(on + 2, on + 6, 4)) fails++;
+        if (off[0] != 0x10 || memcmp(off + 2, k_pro_rest + 2, 8)) fails++;
+    }
     return fails;
 }
 #endif

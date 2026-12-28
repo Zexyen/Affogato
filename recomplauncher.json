@@ -586,7 +586,7 @@
     },
     {
       "id": "hd_rumble", "label": "HD rumble", "group": "Controls", "in": "controllers",
-      "help": "On a DualSense, over USB or Bluetooth. Other controllers have plain rumble.",
+      "help": "On a DualSense or Switch Pro, over USB or Bluetooth. Other controllers have plain rumble.",
       "choices": [
         { "label": "Off", "set": { "general/hd_rumble": "off" } },
         { "label": "On", "set": { "general/hd_rumble": "on" } }

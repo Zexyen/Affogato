@@ -53,7 +53,7 @@ int  nnpad_get(int player, NnPadState *out);     /* 0 = none; applies [controlle
 int  nnpad_get_raw(int player, NnPadState *out); /* 0 = none; unremapped hardware/layout state (for menu navigation & press-to-bind capture) */
 uint64_t nnpad_remap_buttons(uint64_t raw);      /* applies [controller] button remapping to bits 0..15 */
 void nnpad_rumble(int player, float low, float high);   /* amplitudes 0..1 of the low and high band */
-int  nnpad_rumble_hd(int player, int dev, float amp_low, float freq_low, float amp_high, float freq_high);  /* one actuator's whole value; 1 = a DualSense plays it (RenHDrum), else nnpad_rumble */
+int  nnpad_rumble_hd(int player, int dev, float amp_low, float freq_low, float amp_high, float freq_high);  /* one actuator's whole value; 1 = a DualSense or Switch Pro plays it (RenHDrum), else nnpad_rumble */
 void nnpad_shutdown(void);                       /* a normal quit: rumble off, pads closed */
 void nnpad_disconnect(int player);               /* DisconnectNpad: hidden until one of its buttons is pressed */
 int  nnpad_pick(int mode, char names[8][64]);    /* the controller applet: pads become players in the order they press L + R (nnpad_sdl.c) */

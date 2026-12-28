@@ -219,7 +219,7 @@ static const Row k_rows[] = {
      {"off", "on"}, {"Off", "On"}, PG_CONTROLS},
     {"rumble_strength", "Rumble", "How strongly controllers vibrate.", NULL, "1.0", A_PADKEY, 0,
      {"0.00", "0.25", "0.50", "0.75", "1.00"}, {"Off", "25 %", "50 %", "75 %", "100 %"}, PG_CONTROLS},
-    {"hd_rumble", "HD rumble", "The Switch's HD rumble on a DualSense, over USB or Bluetooth (RenHDrum). Off, and on other controllers: plain rumble.", NULL, "on", A_PADKEY, 0,
+    {"hd_rumble", "HD rumble", "The Switch's HD rumble on a DualSense or Switch Pro, over USB or Bluetooth (RenHDrum). Off, and on other controllers: plain rumble.", NULL, "on", A_PADKEY, 0,
      {"off", "on"}, {"Off", "On"}, PG_CONTROLS},
     {"mash_assist", "Mash assist", "Hold the button instead of pressing it rapidly where the game asks for that. Everything else plays the same.", NULL, "off", A_PADKEY, 0,
      {"off", "on"}, {"Off", "On"}, PG_CONTROLS},

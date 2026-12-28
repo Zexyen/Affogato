@@ -27,7 +27,7 @@ typedef struct {
     int layout;                 /* -1 unset, 0 positional, 1 labels, 2 auto */
     float dz, outer, trig, rstr;/* < 0 = unset */
     int rumble;                 /* -1 unset */
-    int hd_rumble;              /* -1 unset, 0 off, 1 on (DualSense via RenHDrum) */
+    int hd_rumble;              /* -1 unset, 0 off, 1 on (DualSense and Switch Pro via RenHDrum) */
     int inv_cam_x, inv_cam_y;   /* -1 unset, 0 off, 1 on */
     int inv[4];
     Src axis[4]; char has_axis[4];
@@ -198,7 +198,7 @@ static const char *const k_ini_head =
 "; Vibration: on / off and a strength factor (0..2)\r\n"
 "rumble = on\r\n"
 "rumble_strength = 1.00\r\n"
-"; HD rumble (RenHDrum) on a DualSense, over USB and Bluetooth, and in some games on other pads (PC Settings says which): on / off. Off, or on a pad without it: plain rumble.\r\n"
+"; HD rumble (RenHDrum) on a DualSense or Switch Pro, over USB and Bluetooth, and in some games on other pads (PC Settings says which): on / off. Off, or on a pad without it: plain rumble.\r\n"
 "hd_rumble = on\r\n"
 "; Button prompts the game shows: auto (follows what you use, at once: a PlayStation pad -> playstation, an Xbox pad -> xbox,\r\n"
 ";   another pad by its bottom button: Cross -> playstation, A -> xbox, else switch; keyboard or mouse, or no pad -> keyboard),\r\n"
