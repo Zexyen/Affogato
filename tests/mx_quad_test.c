@@ -87,6 +87,21 @@ int main(void) {
         if (!ok4) { if (out[0].glsl) puts(out[0].glsl); if (out[1].glsl) puts(out[1].glsl); }
         ok = ok && ok4;
     }
+    {   /* [Witch Time #478] SHFL from a fixed lane ties mx_fcx to the quad, but not with MxIn.pixel_fc */
+        w[1] = 0xe000000000000000ull | 7ull << 16 | 1 | 255ull << 8 | 0x1cull << 30;                                     /* IPA R1, pixel x */
+        w[2] = 0xef10000000000000ull | 7ull << 16 | 2 | 1ull << 8 | 3ull << 28 | 0x1c03ull << 34;                        /* SHFL.IDX R2, R1, 0, 0x1c03 */
+        w[3] = 0x50b0000000000f00ull | 7ull << 16;                                                                       /* NOP */
+        memcpy(code + 0x50, w, sizeof w);
+        for (int k = 0; k < 2; k++) {
+            MxIn in; MxOut out;
+            memset(&in, 0, sizeof in); memset(&out, 0, sizeof out);
+            in.stage = 1; in.code = code; in.code_len = sizeof code; in.target = 1; in.screen_scale = 1; in.pixel_fc = k;
+            mx_translate(&in, &out);
+            int ok5 = out.glsl && !!strstr(out.glsl, "floor(gl_FragCoord.x") == !k && !!strstr(out.glsl, "return (gl_FragCoord.x * mx_fcs);") == k;
+            if (!ok5) puts(out.glsl ? out.glsl : out.why);
+            ok = ok && ok5;
+        }
+    }
     printf("mx_quad_test: %s\n", ok ? "ok" : "FAILED");
     return !ok;
 }

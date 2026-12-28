@@ -233,6 +233,7 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->patch) { h = fnv(h, "gp1", 3); h = fnv(h, &o->patch, sizeof o->patch); }      /* game_stage_patch: another translation */
     if (vk_lone_lane(o->stage)) h = fnv(h, "ll1", 3);      /* [witchtime] MxIn.lone_lane is another translation; where the GPU has subgroups in the stage the hash is the one it always was */
     if (o->rs) h = fnv(h, "rs3", 3);      /* track O: the fragment stages of a run with an internal resolution scale are another translation (MxIn.screen_scale); at 1.0 the hash is the one it always was */
+    if (o->rs && o->stage == 1 && GAME_PIXEL_FRAGCOORD) h = fnv(h, "pf1", 3);      /* MxIn.pixel_fc is another translation */
     return fnv(h, &ver, 4);
 }
 #define VK_CPF_FAULT ((VkResult)-368)              /* [issue 368] cpf_make: the driver faulted in the call, now or in an earlier run */
@@ -497,6 +498,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
         in.screen_scale = src->rs;
         if (s != 5) in.loopdebug = vk_loopdebug();
         in.lone_lane = vk_lone_lane(s);
+        in.pixel_fc = GAME_PIXEL_FRAGCOORD;
         if (!mx_translate(&in, &out)) { printf("nvn_vk: %s: machine code not translated: %s\n", what, out.why); fflush(stdout); }
         else {
             uint64_t spv_hash = 0;
@@ -3920,6 +3922,7 @@ static void prep_marker_fmt(char *out, size_t n, int rs) {
     if (D.no_fc) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_nfc");
     if (D.cb_ubo) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_ubo");
     if (mx_invariant() != 1) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_iv%d", mx_invariant());
+    if (rs && GAME_PIXEL_FRAGCOORD) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_pf1");      /* other fragment stages: prepared again */
     snprintf(out, n, "%s/prepared_v%u_%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2", kv, rs ? 4 : 0 /* s4: issue 126, "rs3" (the dither's fetch in mx_tf); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? (!D.has_eds3 ? "lib_noeds3" : !D.dyn_a2c ? "lib_sa2c" : "lib") : "nolib" /* a pass without libraries (AG_VK_PREP=1, run s10n0) or with another dynamic-state set must not make a later run skip its own */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
 }
 static void prep_start(void) {

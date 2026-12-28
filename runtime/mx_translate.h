@@ -91,6 +91,8 @@ typedef struct {
      * evaluation stage with a shuffle, and its draws were left out). The stage is then a warp of one lane, lane 0: a
      * shuffle gives the lane's own value, a vote its own predicate. 0 = the text exactly as before. */
     int lone_lane;
+    /* 1 (with screen_scale): every fragment stage's gl_FragCoord.xy is only scaled, never tied to its 2 x 2 quad (GAME_PIXEL_FRAGCOORD). */
+    int pixel_fc;
 } MxIn;
 
 typedef struct {

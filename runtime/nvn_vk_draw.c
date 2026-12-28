@@ -1731,10 +1731,13 @@ void nvn_vk_rs_base(int w, int h) {
  * of erasure (tessellated patches into two RGBA16F targets + D16, a 3-layer RGBA16F array; sampled by a full-screen pass):
  * at 4K it stayed 520x360. Arrays of these sizes are scaled too (all the attachments of their passes together). */
 static int rs_extra_class(int w, int h) { return w == 520 && h == 360; }
-static float rs_extra_scale(float base) {           /* AG_VK_CLOUD_SCALE=<cap>: at most that for these (a weak GPU; the pass is tessellated): 4K A/B at equal load, 1.0 against 2.4: 78-81 % against 75-77 % of frames at 60 */
+/* AG_VK_CLOUD_SCALE=<cap>: at most that scale for these (a weak GPU; the pass is tessellated): 4K A/B at equal load, before
+ * GAME_RS_EXTRA_FACTOR, 1.0 against 2.4: 78-81 % against 75-77 % of frames at 60 */
+static float rs_extra_scale(float base) {
     static float cap = -1;
-    if (cap < 0) { const char *e = getenv("AG_VK_CLOUD_SCALE"); cap = e ? (float)atof(e) : RS_MAX; }
-    float v = base < cap ? base : cap;
+    if (cap < 0) { const char *e = getenv("AG_VK_CLOUD_SCALE"); cap = e ? (float)atof(e) : 1e9f; }
+    float v = base >= 1.0f ? base * GAME_RS_EXTRA_FACTOR : base;      /* below 1.0 the player asked for less work */
+    if (v > cap) v = cap;
     return v < 1.0f && base >= 1.0f ? 1.0f : v;
 }
 /* [witchtime] console_mode = handheld (Android's default): the scene targets are 896x496 and its halves, 56:31, which is

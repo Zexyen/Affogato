@@ -187,6 +187,11 @@ static int game_ao_opaque(int depth_test, unsigned func, int depth_write, int bl
 #ifndef GAME_TESS_LONE_LANE
 #define GAME_TESS_LONE_LANE 0
 #endif
+/* 1: at a resolution scale no fragment stage works its 2 x 2 quad as one unit (MxIn.pixel_fc). That's for a game whose stages only
+ * shuffle from a fixed lane to work out texture gradients: tied to the quad, they read a screen image in blocks of 2 x 2 game pixels. */
+#ifndef GAME_PIXEL_FRAGCOORD
+#define GAME_PIXEL_FRAGCOORD 0
+#endif
 /* Fragment stages with only forward jumps that run their blocks in order, without the dispatcher's loop (MxIn.seq_all): a full-screen
  * filter whose loop costs a GPU a lot. Named by the length of its code and hash (AG_VK_GLSLDUMP); 1 for each. */
 #ifndef game_fs_in_order
