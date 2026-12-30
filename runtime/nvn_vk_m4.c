@@ -657,6 +657,12 @@ static uint32_t g_vlay_slot[2 * VLAY_MAX];         /* open addressing by hash: l
 static CRITICAL_SECTION g_vlay_lock;
 static LONG64 g_vlay_loaded, g_vlay_new, g_vlay_lookups;
 static uint32_t pkey_vlay(const PKey *k) { return k->pad[0] | (uint32_t)k->pad[1] << 8 | (uint32_t)k->pad[2] << 16; }
+/* Without extended dynamic state 3 this state is part of the key (the draw and the look-ahead) */
+static void pkey_state(PKey *k, uint32_t chanmask, uint32_t sample_mask, unsigned poly, int a2c, int dclamp, unsigned blend_on, const uint8_t blend[8][8]) {
+    k->chanmask = chanmask; k->sample_mask = sample_mask; k->poly = (uint8_t)(poly < 3 ? poly : 2);
+    k->a2c = a2c != 0; k->dclamp = dclamp && D.f2.features.depthClamp; k->blend_on = (uint8_t)blend_on;
+    memcpy(k->blend, blend, sizeof k->blend);
+}
 static void pkey_vlay_set(PKey *k, uint32_t n) { k->pad[0] = (uint8_t)n; k->pad[1] = (uint8_t)(n >> 8); k->pad[2] = (uint8_t)(n >> 16); }
 static const VLay *vlay_of(uint32_t n) { return n && n <= (uint32_t)g_nvlay ? g_vlay[n - 1] : NULL; }
 static uint32_t vlay_add(const VLay *l, uint64_t h, int save) {      /* g_vlay_lock held: the number of l, entered when new */
@@ -1869,6 +1875,28 @@ static void cpf_note(uint64_t h, int cached) {
     if (i < 64) { g_cpf_n[i] = 2; g_cpf_h[i] = h; if (i == g_cpf_cnt) InterlockedIncrement(&g_cpf_cnt); }
     ReleaseSRWLockExclusive(&lk);
 }
+/* MoltenVK holds a pipeline cache's lock while Metal compiles what the cache lacks: with the one cache of ours, a pipeline at
+ * a time in the whole program, and the render thread queued behind the workers (Affogato #48). So the cache is only asked
+ * there (nothing compiled); what it lacks is compiled into a cache of its own and merged. AG_VK_PCSPLIT=0: as elsewhere. */
+static int g_pc_split;
+static LONG64 g_pc_split_n;
+static VkResult pipe_make(int kind, VkPipelineCache pc, void *ci, void *out) {
+    VkPipelineCreateFlags *flags = &((VkComputePipelineCreateInfo *)ci)->flags;      /* sits where it does in VkGraphicsPipelineCreateInfo */
+    VkPipelineCache own = VK_NULL_HANDLE;
+    if (g_pc_split && pc) {
+        *flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+        VkResult r = kind == 0 ? vkCreateComputePipelines(V.device, pc, 1, ci, NULL, out) : vkCreateGraphicsPipelines(V.device, pc, 1, ci, NULL, out);
+        *flags &= ~(VkPipelineCreateFlags)VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+        if (r != VK_PIPELINE_COMPILE_REQUIRED) return r;
+        VkPipelineCacheCreateInfo ti = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        if (vkCreatePipelineCache(V.device, &ti, NULL, &own) != VK_SUCCESS) own = VK_NULL_HANDLE;
+        InterlockedIncrement64(&g_pc_split_n);
+    }
+    VkPipelineCache use = own ? own : pc;
+    VkResult r = kind == 0 ? vkCreateComputePipelines(V.device, use, 1, ci, NULL, out) : vkCreateGraphicsPipelines(V.device, use, 1, ci, NULL, out);
+    if (own) { vkMergePipelineCaches(V.device, pc, 1, &own); vkDestroyPipelineCache(V.device, own, NULL); }
+    return r;
+}
 /* kind 0 vkCreateComputePipelines, 1 vkCreateGraphicsPipelines, 2 vkCreateShaderModule; ci and out as that call takes them.
  * setjmp needs only a frame that stays live during the call: this one. */
 static VkResult cpf_make(int kind, uint64_t key, void *ci, void *out) {
@@ -1883,7 +1911,7 @@ static VkResult cpf_make(int kind, uint64_t key, void *ci, void *out) {
     if (CPF_SETJMP() != 0) { cpf_note(key, pc != VK_NULL_HANDLE); return VK_CPF_FAULT; }      /* cpf_hook: the driver faulted */
     t_cpf_in = 1;
     if (test_on && key == test_h) *(volatile int *)(uintptr_t)8 = 0;      /* AG_VK_TEST_CPFAULT */
-    VkResult r = kind == 0 ? vkCreateComputePipelines(V.device, pc, 1, ci, NULL, out) : kind == 1 ? vkCreateGraphicsPipelines(V.device, pc, 1, ci, NULL, out) : vkCreateShaderModule(V.device, ci, NULL, out);
+    VkResult r = kind == 2 ? vkCreateShaderModule(V.device, ci, NULL, out) : pipe_make(kind, pc, ci, out);
     t_cpf_in = 0;
     return r;
 }
@@ -2205,7 +2233,6 @@ static void job_draw(Job *j) {                     /* a draw the look-ahead met 
     if (j->has[1]) { fs = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), j->key1, 0, &how); if (how == 1) InterlockedIncrement64(&g_w_stages); if (!fs->ok) return; }
     if (!vs->ok) return;
     if (fs && (fs->in_attr & ~vs->out_attr)) { vs = stage_ensure(&j->src[0], hv, j->key0, fs->in_attr & ~vs->out_attr, &how); if (how == 1) InterlockedIncrement64(&g_w_stages); if (!vs->ok) return; }
-    if (!D.has_eds3) return;                       /* the key holds blend state the look-ahead does not follow */
     PKey k = j->k;
     k.vs = vs->id; k.fs = fs ? fs->id : 0;
     uint64_t h = fnv(0xcbf29ce484222325ULL, &k, sizeof k);
@@ -2671,6 +2698,10 @@ static void prewarm_start(void) {
         if (fp) { _fseeki64(fp, 0, SEEK_END); long long n = _ftelli64(fp); _fseeki64(fp, 0, SEEK_SET); if (n > 0 && (data = malloc((size_t)n)) && fread(data, 1, (size_t)n, fp) == (size_t)n) { ci.initialDataSize = (size_t)n; ci.pInitialData = data; } fclose(fp); }
         if (!ci.initialDataSize) prep_markers_drop();
         tp1 = tk();
+        {   const char *e = getenv("AG_VK_PCSPLIT");
+            g_pc_split = D.drv.driverID == VK_DRIVER_ID_MOLTENVK && D.f13.pipelineCreationCacheControl && !(e && !atoi(e));
+            if (g_pc_split) ci.flags |= VK_PIPELINE_CACHE_CREATE_INTERNALLY_SYNCHRONIZED_MERGE_BIT_KHR;      /* MoltenVK takes it whether or not VK_KHR_maintenance8 is on */
+        }
         if (vkCreatePipelineCache(V.device, &ci, NULL, &g_pcache) != VK_SUCCESS) { ci.initialDataSize = 0; ci.pInitialData = NULL; VKC(vkCreatePipelineCache(V.device, &ci, NULL, &g_pcache)); }
         /* session 11: what the whole-file read costs at every start (file read, then the driver taking the data) */
         printf("nvn_vk: pipeline cache %s: %llu KB read (file read %.0f ms, driver took it in %.0f ms: start-up time on the thread that creates the device)\n", g_pcache_path, (unsigned long long)(ci.initialDataSize >> 10), (double)(tp1 - tp0) * 1000.0 / (double)pfq.QuadPart, (double)(tk() - tp1) * 1000.0 / (double)pfq.QuadPart);
@@ -2682,7 +2713,7 @@ static void prewarm_start(void) {
     g_predict = D.has_eds3 && getenv("AG_VK_PREDICT") && atoi(getenv("AG_VK_PREDICT"));
     {
         const char *e = getenv("AG_VK_LOOKAHEAD");
-        g_scan_on = D.has_eds3 ? (e && e[0] ? atoi(e) : 1) : 0;      /* 2 = adaptive: skipped in steady warm play, so the first batch with something new builds its pipelines on the render thread */
+        g_scan_on = e && e[0] ? atoi(e) : 1;      /* 2 = adaptive: skipped in steady warm play, so the first batch with something new builds its pipelines on the render thread */
     }
     g_cscan = !(getenv("AG_VK_CSCAN") && !atoi(getenv("AG_VK_CSCAN")));                              /* session 6: the container scan */
     g_cpredict = D.has_eds3 && !(getenv("AG_VK_CPREDICT") && !atoi(getenv("AG_VK_CPREDICT")));      /* and the pipelines of a container's pass signatures for all its pairs */
@@ -2732,7 +2763,7 @@ static void prewarm_start(void) {
         g_m4_force_gfx = e && atoi(e) > 0;
     }
     printf("nvn_vk: %d pipelines listed in ../cache/vk/pipes.bin; %d worker threads; programs are handed to them when the game sets their shaders: %s; key prediction: %s\n", g_pw_n, g_pw_nthread,
-           g_m4_on ? "yes" : "no (AG_VK_HANDOVER=0)", g_predict ? "blind (AG_VK_PREDICT=1)" : g_scan_on ? "look-ahead of every batch" : D.has_eds3 ? "none (AG_VK_LOOKAHEAD=0)" : "none (blend state is part of the key on this GPU)");
+           g_m4_on ? "yes" : "no (AG_VK_HANDOVER=0)", g_predict ? "blind (AG_VK_PREDICT=1)" : g_scan_on ? "look-ahead of every batch" : "none (AG_VK_LOOKAHEAD=0)");
     prep_start();
     warm_start();
 }
@@ -2741,8 +2772,11 @@ static void prewarm_start(void) {
  * combination not met before whose stages or pipeline do not exist goes to the FRONT of the worker queue; the replay that
  * follows then finds them made, waits for the one being made, or makes a queued one itself: the work of a frame that needs
  * many new pipelines at once (the first frame of a fight) is spread over all cores instead of done one by one at the draws.
- * Not followed: integer texture formats (taken as bound now) and, without extended dynamic state 3, anything. */
-typedef struct { Prog *prog[5], *last_p0, *last_p1; uint32_t patch; int ncol, nattr, sig_ok, attr_new, last_ok; TargetRef col[8], depth; uint32_t vattr[32], ints, sints, sig_tag; uint8_t logic, last_tc, last_logic; uint32_t last_sig, last_ints, last_sints, last_ti[2], last_tsi[2]; PKey sig; uint32_t vstream[64], vbuf_on; uint32_t tex_int[2], tex_sint[2]; TexPool *tpool; } Scan;      /* vstream, vbuf_on (finding 116): {stride, divisor} per stream, streams with a buffer */
+ * Without extended dynamic state 3 the blend, mask, polygon and multisample state is part of the key and followed too
+ * (Affogato #48: MoltenVK, whose new pipelines were all made on the render thread), and so are the bound textures' integer
+ * formats; with it those are taken as bound now (nvn_scan_state, nvn_gl.c). */
+typedef struct { Prog *prog[5], *last_p0, *last_p1; uint32_t patch; int ncol, nattr, sig_ok, attr_new, last_ok; TargetRef col[8], depth; uint32_t vattr[32], ints, sints, sig_tag; uint8_t logic, last_tc, last_logic; uint32_t last_sig, last_ints, last_sints, last_ti[2], last_tsi[2]; PKey sig; uint32_t vstream[64], vbuf_on; uint32_t tex_int[2], tex_sint[2]; TexPool *tpool;
+                 uint32_t chanmask, smask, a1; uint8_t poly, a2c, dclamp, blend_on, bmask, st_new, blend[8][8]; uint64_t st_tag; } Scan;      /* vstream, vbuf_on (finding 116): {stride, divisor} per stream, streams with a buffer */
 static uint64_t g_scan_seen[8192];
 static struct { LONG64 gen1; TexPool *tp; Tex *t; uint32_t tid; uint8_t isint; } g_scan_tm[4096];
 static void scan_sig(Scan *s) {
@@ -2752,6 +2786,13 @@ static void scan_sig(Scan *s) {
     const uint8_t *kp = (const uint8_t *)&s->sig + __builtin_offsetof(PKey, cfmt);
     for (size_t i = 0; i < 40; i += 8) { uint64_t w; memcpy(&w, kp + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
     s->sig_tag = (uint32_t)h;
+    if (!D.has_eds3) {                             /* what the pass takes from the state (pass_begin) */
+        s->bmask = 0; s->a1 = 0; s->st_new = 1;
+        for (int i = 0; i < s->ncol; i++) {
+            if (s->sig.cfmt[i] && fmt_can_blend((VkFormat)s->sig.cfmt[i])) s->bmask |= (uint8_t)(1u << i);
+            if (s->col[i].tex && s->col[i].tex->vk && rt16_r11(s->col[i].tex->vk)) s->a1 |= 8u << (i * 4);
+        }
+    }
 }
 static void scan_begin(Scan *s) {
     for (int i = 0; i < 5; i++) s->prog[i] = R.prog[i];
@@ -2765,6 +2806,10 @@ static void scan_begin(Scan *s) {
     s->tex_int[0] = R.tex_int[0]; s->tex_int[1] = R.tex_int[1];
     s->tex_sint[0] = R.tex_sint[0]; s->tex_sint[1] = R.tex_sint[1];
     s->tpool = R.tpool;
+    if (!D.has_eds3) {
+        s->chanmask = R.chanmask; s->smask = R.sample_mask; s->poly = R.poly[2]; s->a2c = R.ms[1]; s->dclamp = R.depth_clamp != 0; s->blend_on = R.blend_on;
+        memcpy(s->blend, R.blend, sizeof s->blend);
+    }
     scan_sig(s);
 }
 static VStage *scan_find_stage(Prog *p, int st, const uint32_t *key, uint32_t fo, uint32_t io) {      /* io: SSrc.iout of a fragment stage */
@@ -2828,6 +2873,16 @@ static void scan_draw(Scan *s, unsigned prim) {
         vl = vlay_number(bd, nb, ad, na);
         tag = (tag ^ (uint64_t)vl * 0x9E3779B97F4A7C15ull) | 1;
     }
+    if (!D.has_eds3) {
+        if (s->st_new) {
+            uint64_t h = (uint64_t)(s->chanmask & ~s->a1) << 32 | s->smask, w;
+            h = (h ^ (h >> 29)) * 0x9E3779B97F4A7C15ull;
+            h = (h ^ ((uint64_t)s->poly | (uint64_t)s->a2c << 8 | (uint64_t)s->dclamp << 16 | (uint64_t)(s->blend_on & s->bmask) << 24)) * 0x9E3779B97F4A7C15ull;
+            for (int i = 0; i < 8; i++) { memcpy(&w, s->blend[i], 8); h = (h ^ (h >> 29) ^ w) * 0x9E3779B97F4A7C15ull; }
+            s->st_tag = h ^ h >> 32; s->st_new = 0;
+        }
+        tag = ((tag ^ s->st_tag) * 0x9E3779B97F4A7C15ull) | 1;
+    }
     unsigned slot = (unsigned)(tag >> 20) & 8191;
     if (g_scan_seen[slot] == tag) {
         if (!tess && !p2 && D.has_vids) {
@@ -2866,6 +2921,7 @@ static void scan_draw(Scan *s, unsigned prim) {
         if (!vs || !vs->ok) return;
         PKey k = s->sig;
         k.vs = vs->id; k.fs = fs ? fs->id : 0; k.topo_class = tc; k.logic = s->logic; k.sshade = p1 ? (uint8_t)p1->sample_shading : 0;
+        if (!D.has_eds3) pkey_state(&k, s->chanmask & ~s->a1, s->smask, s->poly, s->a2c, s->dclamp, s->blend_on & s->bmask, s->blend);
         if (vl) pkey_vlay_set(&k, vl);
         uint32_t patch = tess ? s->patch : 0;
         uint64_t h = ext_pipe_hash(&k, gs, tcs, tes, patch);
@@ -2911,6 +2967,7 @@ static void scan_draw(Scan *s, unsigned prim) {
     }
     PKey k = s->sig;
     k.topo_class = tclass[prim]; k.logic = s->logic; k.sshade = p1 ? (uint8_t)p1->sample_shading : 0;
+    if (!D.has_eds3) pkey_state(&k, s->chanmask & ~s->a1, s->smask, s->poly, s->a2c, s->dclamp, s->blend_on & s->bmask, s->blend);
     if (vl) pkey_vlay_set(&k, vl);
     if (vs_made && fs_made) {
         if (!vs->ok || (fs && !fs->ok)) return;
@@ -3010,7 +3067,13 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
         }
         case OP_VBUF: if (!D.has_vids && m->nargs >= 2) { int first = (int)a[0], count = (int)a[1]; if (first >= 0 && first < 32 && count > 0) { if ((size_t)count * 16 > blob_len) count = (int)(blob_len / 16); for (int i = 0; i < count && first + i < 32; i++) { uint64_t r2[2]; memcpy(r2, blob + i * 16, 16); if (r2[0] && r2[1]) s->vbuf_on |= 1u << (first + i); else s->vbuf_on &= ~(1u << (first + i)); } } } break;
         case OP_VSTREAM: if (!D.has_vids && m->nargs >= 1) { int n = (int)a[0]; if (n < 0) n = 0; if (n > 32) n = 32; if ((size_t)n * 8 > blob_len) n = (int)(blob_len / 8); for (int i = 0; i < n; i++) memcpy(&s->vstream[i * 2], blob + i * 8, 8); } break;
-        case OP_COLOR: if (m->nargs < 1) break; s->logic = ((const uint8_t *)&a[0])[1]; break;
+        case OP_COLOR: if (m->nargs < 1) break; s->logic = ((const uint8_t *)&a[0])[1]; s->blend_on = *(const uint8_t *)&a[0]; s->st_new = 1; break;
+        case OP_BLEND: if (m->nargs < 1) break; blend_unpack((const uint8_t *)&a[0], s->blend[*(const uint8_t *)&a[0] & 7]); s->st_new = 1; break;
+        case OP_CHANMASK: if (m->nargs < 1) break; s->chanmask = (uint32_t)a[0]; s->st_new = 1; break;
+        case OP_MULTISAMPLE: if (m->nargs < 1) break; s->a2c = ((const uint8_t *)&a[0])[1]; s->st_new = 1; break;
+        case OP_POLYGON: if (m->nargs < 1) break; s->poly = ((const uint8_t *)&a[0])[2]; s->st_new = 1; break;
+        case OP_SAMPLEMASK: if (m->nargs < 1) break; s->smask = (uint32_t)a[0]; s->st_new = 1; break;
+        case OP_DEPTHCLAMP: if (m->nargs < 1) break; s->dclamp = (uint8_t)(a[0] & 1); s->st_new = 1; break;
         case OP_DRAW_ARRAYS: case OP_DRAW_ELEMENTS: if (m->nargs < 1) break; scan_draw(s, (unsigned)a[0]); break;
         case OP_CALL: {
             if (m->nargs < 1) break;

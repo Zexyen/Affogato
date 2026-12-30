@@ -2714,13 +2714,15 @@ static CmdBuf *cb_get(uint64_t g) {
 }
 /* Bindings dominate the large lists. Store only the arguments their encoder and both replay
  * paths use; other commands retain x1..x7. rec_state needs three words of scratch. */
+int nvn_scan_state = 1;                            /* nvn_vk_draw.c clears it on a GPU with extended dynamic state 3 */
 static Cmd *rec(Ctx *c, uint32_t op, size_t blob) {
     static const uint8_t nargs[OP_COUNT] = {
         [OP_PROGRAM]=2, [OP_UBO]=3, [OP_SSBO]=3, [OP_TEXTURES]=3, [OP_IMAGES]=3, [OP_VBUF]=2, [OP_VATTR]=1, [OP_VSTREAM]=1, [OP_CALL]=1,
         [OP_BLEND]=3, [OP_COLOR]=3, [OP_CHANMASK]=3, [OP_MULTISAMPLE]=3, [OP_POLYGON]=3, [OP_DEPTHSTENCIL]=3
     };
     static const uint8_t scan_op[OP_COUNT] = {         /* the cases of scan_list, including nested command lists */
-        [OP_PROGRAM]=1, [OP_TARGETS]=1, [OP_VATTR]=1, [OP_VBUF]=1, [OP_VSTREAM]=1, [OP_COLOR]=1, [OP_PATCHSIZE]=1, [OP_DRAW_ARRAYS]=1, [OP_DRAW_ELEMENTS]=1, [OP_CALL]=1
+        [OP_PROGRAM]=1, [OP_TARGETS]=1, [OP_VATTR]=1, [OP_VBUF]=1, [OP_VSTREAM]=1, [OP_COLOR]=1, [OP_PATCHSIZE]=1, [OP_DRAW_ARRAYS]=1, [OP_DRAW_ELEMENTS]=1, [OP_CALL]=1,
+        [OP_BLEND]=2, [OP_CHANMASK]=2, [OP_MULTISAMPLE]=2, [OP_POLYGON]=2, [OP_SAMPLEMASK]=2, [OP_DEPTHCLAMP]=2, [OP_TEXPOOL]=2, [OP_TEXTURES]=2      /* 2: only without extended dynamic state 3 (nvn_scan_state) */
     };
     CmdBuf *cb = cb_get(A0);
     unsigned na = nargs[op] ? nargs[op] : 7;
@@ -2745,7 +2747,7 @@ static Cmd *rec(Ctx *c, uint32_t op, size_t blob) {
     }
     Cmd *m = (Cmd *)(cb->data + cb->len);
     if (!cb->len) cb->prev_scan = 0;
-    else if (scan_op[op]) {
+    else if (scan_op[op] && (scan_op[op] == 1 || nvn_scan_state)) {
         size_t delta = (cb->len - cb->prev_scan) / 8;
         ((Cmd *)(cb->data + cb->prev_scan))->next_scan = delta <= UINT16_MAX ? (uint16_t)delta : 0;
         cb->prev_scan = cb->len;
