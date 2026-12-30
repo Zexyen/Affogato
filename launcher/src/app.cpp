@@ -1826,9 +1826,11 @@ void App::dump_changed()
 		std::vector<std::string> args = tool;
 		args.insert(args.end(), {"--dump", dump});
 		int code = -1;
-		const std::string found = run_capture(args, paths.repo, &code);
-		if (code == 0)
-			keys_file = found.substr(0, found.find_first_of("\r\n"));
+		std::string found = run_capture(args, paths.repo, &code);
+		found.erase(found.find_last_not_of("\r\n") + 1);
+		found.erase(0, found.find_last_of('\n') + 1);    // ld.so may complain about Steam's overlay first, so the path is the last line
+		if (code == 0 && file_exists(found))
+			keys_file = found;
 	}
 	verified = false;
 	dump_modified = accept_modified = false;    // a new dump is checked as it is
