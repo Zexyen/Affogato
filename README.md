@@ -63,7 +63,8 @@ function that registers the game's own SDK imports), `GAME_IMAGE_OPTIONS` (one t
 `GAME_PROMPT_TEXTURES` (`prompts.c` paints in the textures' own memory, `runtime/prompts.h`), `GAME_PAD_BIND_IN_PLAY`,
 `GAME_SWITCHES` and `GAME_PAD_SWITCHES` (on and off settings of the game's own), `GAME_PAD_POLL`, `GAME_TEX_PACK_DIR` and
 `GAME_FS_HOOKS` (calls into its sources), `GAME_TEXTURES_GB`, `GAME_SCALES`, `GAME_PAD_LAYOUTS` (button layouts of the game's
-own), `GAME_STEPS` and `GAME_BUILTIN_MODS` (what the launcher shows of the game's own steps and mods), `GAME_LIVE_ASPECT`
+own), `GAME_STEPS` and `GAME_BUILTIN_MODS` (what the launcher shows of the game's own steps and mods), `GAME_PROGRAM_MISSING`
+(what it says when another program of the application isn't built), `GAME_LIVE_ASPECT`
 (`runtime/game_options.h` has all of these),
 `PROJECT_APPIMAGE_DIR`, `PROJECT_APPIMAGE_NAME` and `PROJECT_PACK_EXT` (`runtime/project_names.h`). Its `agbuild/mod.rs` may
 have `post_lift`, `edit_function`, `STEPS`, `command`, `verify_package`, the `texture*` functions, `native_edit` and
