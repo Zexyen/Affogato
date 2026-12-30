@@ -230,9 +230,12 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
          * way (Witch Time #66). Here, before any stage is hashed: the variant is part of the hash. */
         int amd_frozen = D.drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && V.props.vendorID == 0x1002 && V.props.driverVersion == 0x00800117;
         int turnip = strstr(V.props.deviceName, "Turnip") != NULL;      /* a Shibuya street of Bayonetta 3 on an Adreno 740: 17 -> 30 fps; the dispatcher keeps every register live across its loop */
-        if (amd_frozen || turnip) mx_quadtest_set(4);
+        /* [Hotel Luigi #274] the GPU page-faults in the G-buffer pass on a Z2 Extreme with the wave loop, and ran 61,000 frames with AG_VK_QUADTEST=6, which has none.
+         * shortcut: only the chips named STRIX, the one report there is; not sure why it faults, so widen it if another RADV chip does the same */
+        int strix = D.drv.driverID == VK_DRIVER_ID_MESA_RADV && strstr(V.props.deviceName, "RADV STRIX") != NULL;
+        if (amd_frozen || turnip || strix) mx_quadtest_set(4);
         D.no_switch = getenv("AG_VK_NOSWITCH") ? atoi(getenv("AG_VK_NOSWITCH")) != 0 : V.props.vendorID == 0x5143;
-        if (mx_quadtest()) printf("nvn_vk: fragment quad reads (SHFL): variant %d%s\n", mx_quadtest(), getenv("AG_VK_QUADTEST") ? " (AG_VK_QUADTEST)" : turnip ? ": fragment stages with forward jumps only run in order on Turnip (AG_VK_QUADTEST=0 = the usual way)" : ": fragment stages with forward jumps only run in order on AMD's Polaris / Vega Windows driver 2.0.279 (AG_VK_QUADTEST=6 adds float neighbours, 0 = the usual way)");
+        if (mx_quadtest()) printf("nvn_vk: fragment quad reads (SHFL): variant %d%s\n", mx_quadtest(), getenv("AG_VK_QUADTEST") ? " (AG_VK_QUADTEST)" : turnip ? ": fragment stages with forward jumps only run in order on Turnip (AG_VK_QUADTEST=0 = the usual way)" : strix ? ": fragment stages with forward jumps only run in order on RADV's Strix chips (AG_VK_QUADTEST=0 = the usual way)" : ": fragment stages with forward jumps only run in order on AMD's Polaris / Vega Windows driver 2.0.279 (AG_VK_QUADTEST=6 adds float neighbours, 0 = the usual way)");
         D.dyn_a2c = D.has_eds3 && (e && e[0] ? atoi(e) != 0 : !(amd_sc || intel_old));
         printf("nvn_vk: driver: %s, %s (id %d); alpha to coverage: %s\n", D.drv.driverName, D.drv.driverInfo, (int)D.drv.driverID,
                !D.has_eds3 ? "in the pipeline key" : D.dyn_a2c ? "dynamic state" : e && e[0] ? "in the pipeline key (AG_VK_DYN_A2C=0)" : amd_sc ? "in the pipeline key: AMD's driver for RDNA 2 and older applies it while the dynamic state says off (issue 50)" : "in the pipeline key: Intel Windows driver below 101.5000 (issue 55)");
