@@ -167,6 +167,7 @@ void nvn_vk_program_set(void *prog);        /* Vulkan, GUEST thread, from nvnPro
 
 /* ---------------------------------------------------------------- front-end services for the Vulkan back end (end of nvn_gl.c) */
 int nvn_front_fmt(int nvn_format, Fmt *f);                                  /* fmt_get */
+extern int nvn_scan_state;                                                 /* the look-ahead of nvn_vk_m4.c is given the state and texture commands too (no extended dynamic state 3) */
 uint8_t *nvn_front_list(uint64_t handle, size_t *len);                      /* list_lookup */
 void nvn_front_batch_begin(void);                                           /* a new submitted batch: texture memory is looked at again once */
 void nvn_front_barrier_texmem(void);                                        /* nvnCommandBufferBarrier bit 0x10 */

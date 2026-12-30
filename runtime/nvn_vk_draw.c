@@ -28,7 +28,7 @@ static void cbrb_land(int si);
     X(vkCmdSetPrimitiveTopology) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) \
     X(vkCmdSetDepthBiasEnable) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetPrimitiveRestartEnable) X(vkCmdSetRasterizerDiscardEnable) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdDrawIndirect) X(vkCmdDrawIndexedIndirect) \
     X(vkCmdClearAttachments) X(vkCmdUpdateBuffer) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdCopyImage) X(vkCmdBlitImage) X(vkCmdResolveImage) X(vkCmdClearDepthStencilImage) X(vkGetFenceStatus) \
-    X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkResetQueryPool) X(vkCreatePipelineCache) X(vkGetPipelineCacheData) X(vkDestroyPipelineCache) X(vkCmdCopyBuffer) \
+    X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkResetQueryPool) X(vkCreatePipelineCache) X(vkGetPipelineCacheData) X(vkMergePipelineCaches) X(vkDestroyPipelineCache) X(vkCmdCopyBuffer) \
     X(vkCreateDescriptorUpdateTemplate) X(vkUpdateDescriptorSetWithTemplate) X(vkDestroyDescriptorUpdateTemplate)
 #define X(n) static PFN_##n n;
 VKD(X)
@@ -199,6 +199,7 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     /* session 4: blend / mask / polygon / multisample state out of the pipeline key, only when the GPU has ALL of these (else all stay in the key) */
     D.has_eds3 = D.has_eds3 && D.eds3.extendedDynamicState3ColorBlendEnable && D.eds3.extendedDynamicState3ColorBlendEquation && D.eds3.extendedDynamicState3ColorWriteMask && D.eds3.extendedDynamicState3PolygonMode &&
                  D.eds3.extendedDynamicState3AlphaToCoverageEnable && D.eds3.extendedDynamicState3SampleMask && (D.eds3.extendedDynamicState3DepthClampEnable || !D.f2.features.depthClamp);
+    if (D.has_eds3) nvn_scan_state = 0;
     printf("nvn_vk: extended dynamic state 3 (blend enable / equation / write mask, polygon mode, alpha to coverage, sample mask, depth clamp dynamic = not in the pipeline key): %s%s\n",
            D.has_eds3 ? "yes" : "no",
            D.has_eds3 ? "" : eds3e && eds3e[0] && !atoi(eds3e) ? " (AG_VK_EDS3=0)" : !eds3_want && intel_igpu ? " (disabled by default on Intel integrated Windows drivers, Witch Time #330; AG_VK_EDS3=1 enables it)" : "");
@@ -1523,6 +1524,13 @@ static VkFormat vertex_vkfmt(int nf) {
     static int init;
     if (!init) { for (int i = 0; i < 256; i++) lut[i] = vertex_vkfmt_compute(i); init = 1; }
     return (unsigned)nf < 256u ? lut[nf] : VK_FORMAT_UNDEFINED;
+}
+/* OP_BLEND's state as R.blend holds it (the replay, and the look-ahead of nvn_vk_m4.c); returns whether its advanced OVERLAY is emulated */
+static inline int blend_unpack(const uint8_t *b, uint8_t nt[8]) {
+    int adv = b[7] >= 5 && b[7] <= 50 && (b[0] >> 3 & 3) < 3, ovl = b[7] == 23 && !D.has_adv;
+    if (ovl) { static const uint8_t f[6] = {9, 3, 8, 2, 1, 1}; memcpy(nt, f, 6); } else memcpy(nt, b + 1, 6);
+    nt[6] = adv && D.has_adv ? b[7] : 0; nt[7] = nt[6] ? b[0] : 0;
+    return ovl;
 }
 /* The vertex input of a draw as Vulkan describes it (the draw, and the look-ahead of nvn_vk_m4.c). Attribute i reads
  * location i; a stream an attribute names that has a buffer (bit set in `present`) gets a binding of its own, in the order
@@ -7122,9 +7130,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
     memset(&k, 0, D.has_eds3 && !tess && !gs ? __builtin_offsetof(PKey, blend) : sizeof k);
     k.vs = vs->id; k.fs = fs ? fs->id : 0; k.topo_class = tess ? 3 : tclass[prim]; k.logic = R.logic; k.sshade = fs ? (uint8_t)R.prog[1]->sample_shading : 0;
     if (!D.has_eds3) {                             /* without extended dynamic state 3 this state is part of the key */
-        k.chanmask = R.chanmask & ~g_rt16_a1; k.sample_mask = R.sample_mask; k.poly = R.poly[2] < 3 ? R.poly[2] : 2;
-        k.a2c = R.ms[1] != 0; k.dclamp = R.depth_clamp && D.f2.features.depthClamp; k.blend_on = R.blend_on & R.pass_blend_mask;
-        memcpy(k.blend, R.blend, sizeof k.blend);
+        pkey_state(&k, R.chanmask & ~g_rt16_a1, R.sample_mask, R.poly[2], R.ms[1], R.depth_clamp, R.blend_on & R.pass_blend_mask, R.blend);
     }
     if (!D.dyn_a2c) k.a2c = R.ms[1] != 0;          /* [issue 50] */
     if (!D.has_vids) { uint32_t n = vlay_number(vbd, vnb, vad, vna); pkey_vlay_set(&k, n); vs->vlay = n; }      /* finding 116 */
@@ -8836,12 +8842,9 @@ static void replay(uint64_t handle, int depth) {
             if (m->nargs < 1) break;
             const uint8_t *b = (const uint8_t *)&a[0];
             uint8_t *t = R.blend[b[0] & 7];
-            int adv = b[7] >= 5 && b[7] <= 50 && (b[0] >> 3 & 3) < 3;
-            int ovl = b[7] == 23 && !D.has_adv;
-            if (__builtin_expect(b[7] && !(adv && D.has_adv) && !ovl, 0)) nvn_vk_missing("an advanced blend equation (nvnBlendStateSetAdvancedMode) on a GPU without VK_EXT_blend_operation_advanced");
             uint8_t nt[8];
-            if (ovl) { static const uint8_t f[6] = {9, 3, 8, 2, 1, 1}; memcpy(nt, f, 6); } else memcpy(nt, b + 1, 6);
-            nt[6] = adv && D.has_adv ? b[7] : 0; nt[7] = nt[6] ? b[0] : 0;
+            int ovl = blend_unpack(b, nt);
+            if (__builtin_expect(b[7] && !nt[6] && !ovl, 0)) nvn_vk_missing("an advanced blend equation (nvnBlendStateSetAdvancedMode) on a GPU without VK_EXT_blend_operation_advanced");
             uint8_t nav = (uint8_t)((R.adv_ovl & ~(1u << (b[0] & 7))) | (unsigned)ovl << (b[0] & 7));
             if (memcmp(t, nt, 8) || R.adv_ovl != nav) { memcpy(t, nt, 8); R.adv_ovl = nav; R.dyn3_dirty = 1; }
             break;
