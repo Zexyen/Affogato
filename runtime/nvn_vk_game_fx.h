@@ -158,6 +158,10 @@ static int game_shadow_map(int format, int target, int w, int h, int layers) {
 #ifndef GAME_BOOT_SHADERS
 #define GAME_BOOT_SHADERS 0
 #endif
+/* GAME_WARM_PASSES, on a Mac: the passes the fragment stages are compiled for ahead (nvn_vk_m4.c warm_main), rows of {colour
+ * targets the stage writes, the pass's colour formats' number, {formats}, depth format}: a stage is compiled once for each row
+ * with its number of targets, integer formats only with integer outputs. The pipes.bin of a played game has what its draws use.
+ * Undefined: the five passes of g_warm_pass, whatever the stage writes. */
 
 /* Ambient occlusion (nvn_vk_ao.c, for a game without its own): drawn with FSR's scene and camera, so those have to be found first.
  * The game's units in a metre, and what of the scene's draws is opaque: AO goes onto the scene before the frame's first that is not.

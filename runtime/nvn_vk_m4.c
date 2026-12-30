@@ -69,14 +69,17 @@ static VkPipelineCache g_pcache;
  * for eight RGBA8 attachments: 38 ms at its first draw, for the pass it is drawn in: 19 ms), so each stage is compiled
  * for the passes of g_warm_pass. The vertex stages are not compiled ahead: tried (a depth-only pipeline of each, its
  * attributes as four floats or integers), 20 ms each and no shorter holds.
- * One thread, while the game runs: Metal compiles one text at a time whatever the number of threads asking (13 workers:
- * 880 ms each, its compiler process on 1.2 cores), and what several PROCESSES compile at once each keeps in a cache file
- * of its own that a later run does not read (12 processes: 246 s for 7,662 stages, and a lone process then compiled them
- * again). About 160 ms a stage, once per macOS version; a marker in the cache folder says it is done. */
+ * While the game runs, on threads of the lowest priority. With our pipeline cache it was one text at a time whatever the number
+ * of threads asking, which looked like Metal's limit and was the lock MoltenVK holds on that cache (Affogato #48); without
+ * it, Hotel Luigi's 4,577 stages on an M5 Pro: 12 threads 50 s, one about 8 minutes. Half as many as the workers, so that a
+ * smaller Mac has cores left for the game (AG_VK_WARM_THREADS). Several PROCESSES are of no use: each keeps what it compiled in
+ * a cache file of its own that a later run does not read. Once per macOS version; a marker in the cache folder says it is done. */
+static int g_pc_split;                            /* pipe_make */
 static int g_warm, g_warm_nvs;
 static LONG64 g_warm_n, g_warm_fail, g_warm_skip, g_warm_tk, g_warm_total;
 static struct VStage *g_warm_vs[256];
-static HANDLE g_warm_thread;
+static HANDLE g_warm_thread, g_warm_more[15];
+static int g_pw_nthread;
 static char g_warm_marker[260];
 static LONG64 g_pw_stages, g_pw_pipes, g_pw_failed, g_pipe_miss;
 static VStage *g_vstage[4096], *g_vh[4096];        /* by hb, by h */
@@ -1378,11 +1381,11 @@ whole:;
     uint64_t pk = pipe_cpf_key(p, 0), sk = p->gs ? p->gs->h : fs ? fs->h : vs->h;      /* [issue 368] a fault here is put on the stage too: its other pipelines are not asked again in this run */
     int listed = cpf_count(pk) >= 2;
     LONG64 t_mk = tk();
-    VkResult r = fail_test("AG_VK_FAILPIPE", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : cpf_count(sk) >= 2 ? VK_CPF_FAULT : cpf_make(1, pk, &gi, &p->p);
+    VkResult r = fail_test("AG_VK_FAILPIPE", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : cpf_count(sk) >= 2 ? VK_CPF_FAULT : cpf_make(p->warm && g_pc_split ? 3 : 1, pk, &gi, &p->p);      /* a warm pipeline on MoltenVK: Metal keeps the compiled stage; our cache would grow to 420 MB, all of it compiled again at a start with Metal's cache empty (1 s a MB) */
     if (r == VK_CPF_FAULT && !listed && cpf_count(sk) < 2) cpf_note(sk, 0);
-    if (r == VK_SUCCESS) pc_dirty_note(pk, &fb, t_mk);      /* warm pipelines too: they exist to fill the cache */
+    if (r == VK_SUCCESS && !(p->warm && g_pc_split)) pc_dirty_note(pk, &fb, t_mk);      /* warm pipelines too: they exist to fill the cache */
     if (p->warm) {                                 /* [witchtime] warm_main: made for the driver's cache of compiled stages only */
-        if (r == VK_SUCCESS) vkDestroyPipeline(V.device, p->p, NULL); else g_warm_fail++;
+        if (r == VK_SUCCESS) vkDestroyPipeline(V.device, p->p, NULL); else InterlockedIncrement64(&g_warm_fail);
         vkDestroyPipelineLayout(V.device, p->layout, NULL);
         for (int i = 0; i < 2; i++) vkDestroyDescriptorSetLayout(V.device, p->dl[i], NULL);
         return 0;
@@ -1572,14 +1575,47 @@ static const struct { uint8_t ncolor, blend_on, blend[6]; uint32_t chanmask; } g
     {1, 1, {5, 2, 2, 2, 1, 5}, 0xf},               /* added: source alpha, one */
 };
 #define WARM_NPASS ((int)(sizeof g_warm_pass / sizeof g_warm_pass[0]))
-static void pipe_warm(VStage *fs, int pass) {
-    static Pipe p;
+static void stage_precompile_int_tex(const SSrc *src, uint64_t hb, const VStage *base, int fo_mark);
+/* A game with GAME_WARM_PASSES (nvn_vk_game_fx.h): how many colour targets a stage writes says which pass it is drawn in. */
+typedef struct { uint8_t outs, ncolor; int32_t cfmt[4], dfmt; } WarmPass;
+#ifdef GAME_WARM_PASSES
+static const WarmPass g_warm_game[] = { GAME_WARM_PASSES };
+#define WARM_NGAME ((int)(sizeof g_warm_game / sizeof g_warm_game[0]))
+#else
+static const WarmPass g_warm_game[1];
+#define WARM_NGAME 0
+#endif
+static int warm_fits(const WarmPass *g, uint32_t targets) {      /* targets: a bit for each the stage writes */
+    int n = 0;
+    for (int b = 0; b < 8; b++) n += targets >> b & 1;
+    return g->outs == n;
+}
+/* A pass with integer targets has the stage translated anew (SSrc.iout), which only a draw used to ask for: made when the program is
+ * handed over, so that it can be compiled ahead too. */
+static void warm_int_out(const SSrc *src) {        /* a worker */
+    uint32_t omap, targets = 0;
+    if (!WARM_NGAME || !g_warm || src->stage != 1 || src->iout || src->code_len < 0x50) return;
+    memcpy(&omap, src->code + 0x48, 4);            /* the program header's colour outputs, four bits a target */
+    for (int b = 0; b < 8; b++) targets |= (uint32_t)((omap >> 4 * b & 15) != 0) << b;
+    for (int g = 0; g < WARM_NGAME; g++) {
+        static const uint32_t zero[4];
+        SSrc s2 = *src;
+        int how;
+        if (!warm_fits(&g_warm_game[g], targets) || !(s2.iout = iout_of(g_warm_game[g].cfmt, g_warm_game[g].ncolor))) continue;
+        uint64_t hb = ssrc_hb(&s2);
+        VStage *v = stage_ensure(&s2, hb, zero, 0, &how);
+        if (how == 1) InterlockedIncrement64(&g_w_stages);
+        stage_precompile_int_tex(&s2, hb, v, 0);
+    }
+}
+static VStage *warm_vs(const VStage *fs) {         /* the vertex stage that writes exactly what this stage reads (all of them vec4, as mx_translate declares them); NULL: none */
+    static SRWLOCK lk = SRWLOCK_INIT;
     VStage *vs = NULL;
+    AcquireSRWLockExclusive(&lk);
     for (int i = 0; i < g_warm_nvs; i++) if (g_warm_vs[i]->out_attr == fs->in_attr) vs = g_warm_vs[i];
-    if (!vs) {                                     /* the vertex stage that writes exactly what this stage reads (all of them vec4, as mx_translate declares them) */
+    if (!vs && g_warm_nvs < 256) {
         char src[2600], *d = src;
         uint64_t h;
-        if (g_warm_nvs == 256) { g_warm_fail++; return; }
         d += sprintf(d, "#version 450\n");
         for (unsigned n = 0; n < 32; n++) if (fs->in_attr >> n & 1) d += sprintf(d, "layout(location = %u) out vec4 out_attr%u;\n", n, n);
         d += sprintf(d, "void main() {\n    gl_Position = vec4(0.0);\n");
@@ -1588,69 +1624,149 @@ static void pipe_warm(VStage *fs, int pass) {
         vs = calloc(1, sizeof *vs);
         vs->out_attr = fs->in_attr; vs->ok = 1; vs->state = 2;
         vs->mod = module_from_glsl(0, src, "the vertex stage of a compile made ahead", &h);
-        if (!vs->mod) { free(vs); g_warm_fail++; return; }
-        g_warm_vs[g_warm_nvs++] = vs;
+        if (vs->mod) g_warm_vs[g_warm_nvs++] = vs; else { free(vs); vs = NULL; }
     }
+    ReleaseSRWLockExclusive(&lk);
+    return vs;
+}
+static void pipe_warm(VStage *fs, int pass, const WarmPass *g) {      /* g: a pass of the game's own table, NULL: g_warm_pass[pass] */
+    Pipe p;
+    VStage *vs = warm_vs(fs);
+    if (!vs) { InterlockedIncrement64(&g_warm_fail); return; }
     memset(&p, 0, sizeof p);
     PKey *k = &p.k;
-    k->ncolor = g_warm_pass[pass].ncolor; if (k->ncolor) k->cfmt[0] = GAME_RT16_SCENE && rt16_on() ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     k->dfmt = VK_FORMAT_D32_SFLOAT_S8_UINT; k->samples = 1; k->poly = 2; k->logic = 3; k->sample_mask = 0xffffffffu; k->topo_class = 2;
-    k->chanmask = g_warm_pass[pass].chanmask; k->blend_on = g_warm_pass[pass].blend_on;
+    if (g) {
+        k->ncolor = g->ncolor; k->dfmt = g->dfmt; k->chanmask = (1u << 4 * g->ncolor) - 1;
+        for (int i = 0; i < g->ncolor; i++) k->cfmt[i] = g->cfmt[i];
+        pass = 0;
+    } else {
+        k->ncolor = g_warm_pass[pass].ncolor; if (k->ncolor) k->cfmt[0] = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+        k->chanmask = g_warm_pass[pass].chanmask; k->blend_on = g_warm_pass[pass].blend_on;
+    }
+    if (GAME_RT16_SCENE && rt16_on()) for (int i = 0; i < k->ncolor; i++) if (k->cfmt[i] == VK_FORMAT_B10G11R11_UFLOAT_PACK32) k->cfmt[i] = VK_FORMAT_R16G16B16A16_SFLOAT;
     for (int i = 0; i < 8; i++) memcpy(k->blend[i], g_warm_pass[i ? 0 : pass].blend, 6);
     p.vs = vs; p.fs = fs; p.warm = 1;
     LONG64 t0 = tk();
     pipe_build(&p);
-    g_warm_tk += tk() - t0; g_warm_n++;
+    InterlockedAdd64(&g_warm_tk, tk() - t0); InterlockedIncrement64(&g_warm_n);
 }
-static int warm_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
-static DWORD WINAPI warm_main(void *arg) {
+/* The colour targets a fragment stage's SPIR-V writes (bits 0..7), and which of them are integers (bits 8..15). */
+static uint32_t spv_outs(uint64_t h) {
+    char path[300];
+    uint32_t mask = 0, id[8], ty[8], num[8] = {0}, no = 0;
+    snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    fseek(fp, 0, SEEK_END); long n = ftell(fp) / 4; fseek(fp, 0, SEEK_SET);
+    uint32_t *w = n > 5 ? malloc((size_t)n * 4) : NULL;
+    if (w && fread(w, 4, (size_t)n, fp) == (size_t)n) {
+        for (int pass = 0; pass < 4; pass++)       /* the variables, then the type each points to, that vector's, and the integers and locations */
+            for (long i = 5; i < n && (w[i] >> 16) && i + (long)(w[i] >> 16) <= n; i += w[i] >> 16) {
+                uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+                if (op == 54) break;               /* the first function: no more declarations */
+                if (pass == 0 && op == 59 && len >= 4 && w[i + 3] == 3 && no < 8) { ty[no] = w[i + 1]; id[no++] = w[i + 2]; }      /* OpVariable Output */
+                if (pass == 1 && op == 32 && len >= 4) for (uint32_t o = 0; o < no; o++) if (ty[o] == w[i + 1]) ty[o] = w[i + 3];      /* OpTypePointer */
+                if (pass == 2 && op == 23 && len >= 4) for (uint32_t o = 0; o < no; o++) if (ty[o] == w[i + 1]) ty[o] = w[i + 2];      /* OpTypeVector */
+                if (pass == 3 && op == 21 && len >= 4) for (uint32_t o = 0; o < no; o++) if (ty[o] == w[i + 1]) num[o] = 1;      /* OpTypeInt */
+                if (pass == 2 && op == 71 && len >= 4 && w[i + 2] == 30 && w[i + 3] < 8) for (uint32_t o = 0; o < no; o++) if (id[o] == w[i + 1]) id[o] = 0x80000000u | w[i + 3];      /* OpDecorate Location */
+            }
+        for (uint32_t o = 0; o < no; o++) if (id[o] >> 31) mask |= (num[o] ? 0x101u : 1u) << (id[o] & 7);
+    }
+    free(w); fclose(fp);
+    return mask;
+}
+typedef struct { uint64_t h, hb; int plain; } WarmRec;
+static WarmRec *g_warm_rec;                        /* the fragment stage records */
+static int g_warm_nrec;
+static LONG64 g_warm_next, g_warm_t0, g_warm_last;
+static int warm_cmp(const void *a, const void *b) {
+    const WarmRec *x = a, *y = b;
+    if (x->hb != y->hb) return x->hb < y->hb ? -1 : 1;
+    return x->h < y->h ? -1 : x->h > y->h;
+}
+static DWORD WINAPI warm_work(void *arg) {         /* every stage for the first pass, then every stage for the second ... */
     (void)arg;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-    while (!g_m4_quit && g_prep_thread && g_prep_state != 2 && g_prep_state != 3) Sleep(500);      /* after the preparation: its records are what is compiled */
-    char pat[300];
-    WIN32_FIND_DATAA fd;
-    uint64_t *vh = NULL;                           /* the variants of the fragment stage records */
-    int n = 0, cap = 0;
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-    LONG64 t0 = tk(), last = t0;
-    snprintf(pat, sizeof pat, "%s/*.st", vkc_file("stage"));
-    HANDLE h = FindFirstFileA(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (fd.cFileName[0] != '1' || fd.cFileName[1] != '_') continue;
-            if (n == cap) vh = realloc(vh, (size_t)(cap = cap ? cap * 2 : 4096) * sizeof *vh);
-            vh[n++] = strtoull(fd.cFileName + 2, NULL, 16);
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
-    }
-    qsort(vh, (size_t)n, sizeof *vh, warm_cmp);    /* the same order in every run: one that was cut short finds its first part in Metal's cache */
-    g_warm_total = (LONG64)WARM_NPASS * n;
-    printf("nvn_vk_warm: %d fragment stages of the cache are compiled by Metal now, each for the %d passes most used, one at a time, while the game runs (a first use of one not yet done holds its frame as before)\n", n, WARM_NPASS);
-    for (LONG64 i = 0; i < g_warm_total && !g_m4_quit; i++) {      /* every stage for the first pass, then every stage for the second ... */
-        int pass = (int)(i / n);
-        uint64_t h1 = vh[i % n];
+    for (LONG64 i; !g_m4_quit && (i = InterlockedIncrement64(&g_warm_next) - 1) < g_warm_total; ) {
+        int pass = (int)(i / g_warm_nrec);
+        uint64_t h1 = g_warm_rec[i % g_warm_nrec].h;
         StageRec r;
         VkShaderModule mod;
         VStage *v, t;
         EnterCriticalSection(&g_sh_lock);
         for (v = g_vh[h1 & 4095]; v; v = v->next_h) if (v->h == h1 && v->stage == 1) break;
         LeaveCriticalSection(&g_sh_lock);
-        if (v && v->warm && !pass) { g_warm_skip++; continue; }      /* a pipeline of the game was made with it (for which pass is not known: the later rounds take every stage) */
-        if (!stage_rec_read(1, h1, &r) || !(mod = module_from_spv(r.spv))) { g_warm_fail++; continue; }
+        if (v && v->warm && !pass) { InterlockedIncrement64(&g_warm_skip); continue; }      /* a pipeline of the game was made with it (for which pass is not known: the later rounds take every stage) */
+        if (!stage_rec_read(1, h1, &r) || !(mod = module_from_spv(r.spv))) { InterlockedIncrement64(&g_warm_fail); continue; }
         memset(&t, 0, sizeof t);
         vstage_from_rec(&t, &r, h1, mod);
         t.stage = 1; t.state = 2;
-        pipe_warm(&t, pass);
+        if (WARM_NGAME) {
+            uint32_t o = spv_outs(r.spv);
+            for (int g = 0; g < WARM_NGAME; g++) if (warm_fits(&g_warm_game[g], o & 0xff) && (iout_of(g_warm_game[g].cfmt, g_warm_game[g].ncolor) & 0xff) == o >> 8) pipe_warm(&t, 0, &g_warm_game[g]);
+        } else pipe_warm(&t, pass, NULL);
         vkDestroyShaderModule(V.device, mod, NULL);
-        if (tk() - last > 60 * fq.QuadPart) { last = tk(); printf("nvn_vk_warm: %lld of %lld compiles (%.0f s)\n", (long long)i + 1, (long long)g_warm_total, (double)(last - t0) / (double)fq.QuadPart); }
+        LONG64 last = g_warm_last, now = tk();
+        if (now - last > 60 * fq.QuadPart && InterlockedCompareExchange64(&g_warm_last, now, last) == last) printf("nvn_vk_warm: %lld of %lld (%.0f s)\n", (long long)i + 1, (long long)g_warm_total, (double)(now - g_warm_t0) / (double)fq.QuadPart);
     }
-    if (!g_m4_quit) {
+    return 0;
+}
+static DWORD WINAPI warm_main(void *arg) {
+    (void)arg;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    while (!g_m4_quit && g_prep_thread && g_prep_state != 2 && g_prep_state != 3) Sleep(500);      /* after the preparation: its records are what is compiled */
+    if (GAME_BOOT_SHADERS && g_prep_state != 2)    /* no containers: the stages are those the game hands over before its first frame, or an earlier run's records */
+        while (!g_m4_quit && !g_prep_marked && !(g_boot_shaders_done && g_jq_done >= g_jq_queued && g_bq_done >= g_bq_queued)) Sleep(500);
+    if (g_m4_quit) return 0;
+    char pat[300];
+    WIN32_FIND_DATAA fd;
+    WarmRec *rec = NULL;
+    int n = 0, cap = 0;
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    snprintf(pat, sizeof pat, "%s/*.st", vkc_file("stage"));
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.cFileName[0] != '1' || fd.cFileName[1] != '_') continue;
+            if (n == cap) rec = realloc(rec, (size_t)(cap = cap ? cap * 2 : 4096) * sizeof *rec);
+            WarmRec w = {strtoull(fd.cFileName + 2, NULL, 16), 0, 0};
+            if (WARM_NGAME) {
+                StageRec r;
+                if (!stage_rec_read(1, w.h, &r) || (r.fo & MX_FO_NO_EARLY)) continue;      /* that variant is only for a draw with an alpha test */
+                w.hb = r.hb; w.plain = !(r.key[0] | r.key[1] | r.key[2] | r.key[3]);
+            }
+            rec[n++] = w;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    qsort(rec, (size_t)n, sizeof *rec, warm_cmp);  /* the same order in every run: one that was cut short finds its first part in Metal's cache */
+    if (WARM_NGAME) {                              /* a code with a variant for integer textures is drawn with that one */
+        int m = 0;
+        for (int i = 0, e; i < n; i = e) {
+            int var = 0;
+            for (e = i; e < n && rec[e].hb == rec[i].hb; e++) var |= !rec[e].plain;
+            for (int k = i; k < e; k++) if (!var || !rec[k].plain) rec[m++] = rec[k];
+        }
+        n = m;
+    }
+    g_warm_rec = rec; g_warm_nrec = n;
+    g_warm_total = (LONG64)(WARM_NGAME ? 1 : WARM_NPASS) * n;
+    int nt = getenv("AG_VK_WARM_THREADS") ? atoi(getenv("AG_VK_WARM_THREADS")) : g_pc_split ? g_pw_nthread / 2 : 1;
+    nt = nt < 1 ? 1 : nt > 16 ? 16 : nt;
+    printf("nvn_vk_warm: %d fragment stages of the cache are compiled by Metal now, each for %s, %d at a time, while the game runs (a first use of one not yet done holds its frame as before)\n", n, WARM_NGAME ? "the pass its colour targets name" : "the passes most used", nt);
+    g_warm_t0 = g_warm_last = tk();
+    for (int i = 1; i < nt; i++) g_warm_more[i - 1] = CreateThread(NULL, 8 << 20, warm_work, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    warm_work(NULL);
+    for (int i = 0; i < 15; i++) if (g_warm_more[i]) { WaitForSingleObject(g_warm_more[i], INFINITE); CloseHandle(g_warm_more[i]); g_warm_more[i] = NULL; }
+    if (!g_m4_quit && n) {                         /* none: nothing was compiled, so nothing is marked as done */
         FILE *fp = fopen(g_warm_marker, "wb");
         if (fp) { fprintf(fp, "%d fragment stages\n", n); fclose(fp); }
         printf("nvn_vk_warm: FINISHED: %lld compiles in %.0f s (%lld left out: a pipeline of the game had them compiled; %lld the driver refused or without their files); marker %s\n",
-               (long long)g_warm_n, (double)(tk() - t0) / (double)fq.QuadPart, (long long)g_warm_skip, (long long)g_warm_fail, g_warm_marker);
+               (long long)g_warm_n, (double)(tk() - g_warm_t0) / (double)fq.QuadPart, (long long)g_warm_skip, (long long)g_warm_fail, g_warm_marker);
     }
-    free(vh);
+    free(rec); g_warm_rec = NULL;
     return 0;
 }
 static void warm_start(void) {                     /* after prep_start */
@@ -1666,7 +1782,10 @@ static void warm_start(void) {                     /* after prep_start */
 #endif
     if (!g_warm) return;
     snprintf(g_warm_marker, sizeof g_warm_marker, "%s/compiled4_v%u_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, RS_ON ? 3 : 0, os, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
-    if (GetFileAttributesA(g_warm_marker) != INVALID_FILE_ATTRIBUTES && !(getenv("AG_VK_WARM") && atoi(getenv("AG_VK_WARM")) == 2)) {
+    int marked = 0;
+    FILE *mf = GetFileAttributesA(g_warm_marker) != INVALID_FILE_ATTRIBUTES ? fopen(g_warm_marker, "rb") : NULL;
+    if (mf) { if (fscanf(mf, "%d", &marked) != 1) marked = 0; fclose(mf); }      /* "0 fragment stages": it ran before the game's shaders were there (Affogato #48) */
+    if (marked && !(getenv("AG_VK_WARM") && atoi(getenv("AG_VK_WARM")) == 2)) {
         printf("nvn_vk_warm: the fragment stages of the cache were compiled by Metal in an earlier run (%s; AG_VK_WARM=2 does it again)\n", g_warm_marker);
         return;
     }
@@ -1832,7 +1951,7 @@ static _Thread_local int t_cpf_in, t_cpf_kind;
 static _Thread_local uint64_t t_cpf_h;
 extern void (*host_fault_hook)(unsigned long code, const char *what);
 static void cpf_hook(unsigned long code, const char *what) {
-    static const char *const kind[3] = {"the pipeline of compute variant", "the graphics pipeline or library", "the shader module of SPIR-V"};
+    static const char *const kind[4] = {"the pipeline of compute variant", "the graphics pipeline or library", "the shader module of SPIR-V", "the graphics pipeline"};
     if (!t_cpf_in) return;
 #ifdef _WIN32
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
@@ -1878,7 +1997,6 @@ static void cpf_note(uint64_t h, int cached) {
 /* MoltenVK holds a pipeline cache's lock while Metal compiles what the cache lacks: with the one cache of ours, a pipeline at
  * a time in the whole program, and the render thread queued behind the workers (Affogato #48). So the cache is only asked
  * there (nothing compiled); what it lacks is compiled into a cache of its own and merged. AG_VK_PCSPLIT=0: as elsewhere. */
-static int g_pc_split;
 static LONG64 g_pc_split_n;
 static VkResult pipe_make(int kind, VkPipelineCache pc, void *ci, void *out) {
     VkPipelineCreateFlags *flags = &((VkComputePipelineCreateInfo *)ci)->flags;      /* sits where it does in VkGraphicsPipelineCreateInfo */
@@ -1897,14 +2015,14 @@ static VkResult pipe_make(int kind, VkPipelineCache pc, void *ci, void *out) {
     if (own) { vkMergePipelineCaches(V.device, pc, 1, &own); vkDestroyPipelineCache(V.device, own, NULL); }
     return r;
 }
-/* kind 0 vkCreateComputePipelines, 1 vkCreateGraphicsPipelines, 2 vkCreateShaderModule; ci and out as that call takes them.
+/* kind 0 vkCreateComputePipelines, 1 vkCreateGraphicsPipelines, 2 vkCreateShaderModule, 3 as 1 without our cache; ci and out as that call takes them.
  * setjmp needs only a frame that stays live during the call: this one. */
 static VkResult cpf_make(int kind, uint64_t key, void *ci, void *out) {
     static int test_on = -1;
     static uint64_t test_h;
     if (test_on < 0) { const char *e = getenv("AG_VK_TEST_CPFAULT"); test_h = e ? strtoull(e, NULL, 16) : 0; test_on = test_h != 0; }
     int n = cpf_count(key);
-    VkPipelineCache pc = n || kind == 2 ? VK_NULL_HANDLE : g_pcache;
+    VkPipelineCache pc = n || kind >= 2 ? VK_NULL_HANDLE : g_pcache;
     if (n >= 2 || (n && kind == 2)) return VK_CPF_FAULT;
     if (n) ((VkComputePipelineCreateInfo *)ci)->flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;      /* flags sit where they do in VkGraphicsPipelineCreateInfo; the optimiser is the usual culprit */
     t_cpf_h = key; t_cpf_kind = kind;
@@ -2195,7 +2313,7 @@ static void job_prog(Job *j) {
     if (!vs->ok || (fs && !fs->ok)) return;
     VStage *fne = fs ? noearly_sibling(&j->src[1], fs, zero) : NULL;      /* Witch Time #324 */
     variants_known(&j->src[0], hv);                /* session 7: what earlier runs needed of this code at a draw */
-    if (fs) { variants_known(&j->src[1], fs->hb); stage_precompile_int_tex(&j->src[1], fs->hb, fs, 0); }
+    if (fs) { variants_known(&j->src[1], fs->hb); stage_precompile_int_tex(&j->src[1], fs->hb, fs, 0); warm_int_out(&j->src[1]); }
     if (fs && (fs->in_attr & ~vs->out_attr)) {    /* fragment inputs the vertex code never writes: the variant that declares them */
         vs = stage_ensure(&j->src[0], hv, zero, fs->in_attr & ~vs->out_attr, &how);
         if (how == 1) InterlockedIncrement64(&g_w_stages);
@@ -2500,6 +2618,7 @@ static DWORD WINAPI pw_main(void *arg) {
             if (j->cont == -7) {
                 variants_known(&j->src[1], hb);
                 stage_precompile_int_tex(&j->src[1], hb, v, 1);
+                warm_int_out(&j->src[1]);
             }
         }
         else if (j->kind == 5) { int lh; pairlib_ensure(j->lvs, j->lfs, 1, 0, &lh); }
