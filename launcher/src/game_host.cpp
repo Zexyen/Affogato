@@ -1,5 +1,6 @@
 #include "game_host.h"
 #include "platform.h"
+#include "game_options.h"   // GAME_PROGRAM_MISSING
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -117,8 +118,7 @@ GameStart prepare_game(const Paths& paths, int program, bool after_switch)
 	const std::string build = program_build(paths, program);
 	if (!file_exists(main_elf(paths, program)) || !file_exists(build + "/" + GAME_LIB) || !file_exists(build + "/" + GAME_EXE))
 	{
-		g.error = program ? "The game asked for another of its programs, which is not built."
-			: "The game is not built yet.";
+		g.error = program ? GAME_PROGRAM_MISSING : "The game is not built yet.";
 		return g;
 	}
 	make_dir(paths.run);

@@ -92,6 +92,12 @@ enum { GAME_PAD_SWITCHES(GAME_PAD_SWITCH_ID_) GAME_PAD_SWITCH_COUNT };
 #define GAME_MODS_NOTE ""
 #endif
 
+/* What the launcher's title says when the game starts another program of its application and that one isn't built. A game that
+ * has one should name it here and say which dumps hold it, as the shared text can't. */
+#ifndef GAME_PROGRAM_MISSING
+#define GAME_PROGRAM_MISSING "This part of the game isn't built, your dump may not have it. Try another one with Change dump."
+#endif
+
 /* The disk space in GB of the textures `agbuild textures` converts (the game's agbuild/mod.rs finds them): the launcher then
  * makes them after a build and has their row under Graphics. 0: it does not. */
 #ifndef GAME_TEXTURES_GB
