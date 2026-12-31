@@ -53,8 +53,9 @@ skips the search.
 
 ## For the player
 
-1. Steam mode: Steam runs and is logged in. If no library is found, install a 64-bit Steam game (Spacewar:
-   `steam://install/480`) or put `steam_api64.dll` (Linux `libsteam_api.so`, macOS `libsteam_api.dylib`) beside the game.
+1. Steam mode: Steam runs and is logged in. If no library is found, install a 64-bit Steam game that has one or put `steam_api64.dll`
+   (Linux `libsteam_api.so`, macOS `libsteam_api.dylib`) beside the game. Spacewar doesn't help on Windows: it only has the
+   32-bit `steam_api.dll`. **Status** in PC Settings says what is missing, and opening local play again tries again.
 2. PC Settings (F1) > Multiplayer > **Play over**: Steam or LAN.
 3. Host: make a room in the game's local play. Then **Invite Steam friends** or **Copy lobby code**.
 4. Join: accept the invite, or copy the code and choose **Join from clipboard**; then search for rooms in the game's local

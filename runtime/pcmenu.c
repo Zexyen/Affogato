@@ -244,7 +244,7 @@ static const Row k_rows[] = {
 #define SWITCH_ROW(id, key, name, note, help) {key, name, help, NULL, "on", A_LIVE, 0, {"on", "off"}, {"On", "Off"}, PG_GENERAL},
     GAME_SWITCHES(SWITCH_ROW)
     /* ---- Multiplayer: there with the game's GAME_MULTIPLAYER (games/<slug>/runtime/project.h) ---- */
-    {"mp_status", "Status", "What the connection does now. Rooms are made and joined in the game itself: open its " GAME_MP_WHERE ".", NULL, "", A_MP_STATUS, 0,
+    {"mp_status", "Status", "What the connection does now. Rooms are made and joined in the game itself: open its " GAME_MP_WHERE ". Steam has to be running, and its library (Windows: steam_api64.dll) comes from a 64-bit Steam game you have installed, or put it beside the game.", NULL, "", A_MP_STATUS, 0,
      {"status"}, {""}, PG_MP},
     {"multiplayer", "Play over", "The game's " GAME_MP_WHERE " with other players. Steam: rooms are Steam lobbies, no port forwarding; Steam must be running. LAN: this network. Off: nobody is nearby.", "AG_MULTIPLAYER", GAME_MP_DEFAULT, A_MP_LIVE, 0,
      {"off", "steam", "lan"}, {"Off", "Steam", "LAN"}, PG_MP},

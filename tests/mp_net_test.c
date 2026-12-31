@@ -589,6 +589,51 @@ static void test_deferred_boot_init(void) {
 }
 
 
+/* A stand-in Steam library in the last of 80 game folders: found, and tried again once Steam is up */
+static void test_steam_discovery(void) {
+#ifdef __linux__
+    static const char *const names[] = {
+        "Init", "Shutdown", "GetHSteamPipe", "ManualDispatch_Init", "ManualDispatch_RunFrame", "ManualDispatch_GetNextCallback",
+        "ManualDispatch_FreeLastCallback", "ManualDispatch_GetAPICallResult", "SteamUser_v023", "SteamMatchmaking_v009",
+        "SteamNetworkingMessages_SteamAPI_v002", "ISteamUser_GetSteamID", "ISteamMatchmaking_CreateLobby",
+        "ISteamMatchmaking_JoinLobby", "ISteamMatchmaking_LeaveLobby", "ISteamMatchmaking_RequestLobbyList",
+        "ISteamMatchmaking_GetLobbyData", "ISteamMatchmaking_SetLobbyData", "ISteamNetworkingMessages_SendMessageToUser",
+        "ISteamNetworkingMessages_ReceiveMessagesOnChannel", "ISteamNetworkingMessages_AcceptSessionWithUser",
+    };
+    char root[] = "/tmp/ag-steam.XXXXXX", cmd[512], src[128], st[64];
+    assert(mkdtemp(root));
+    snprintf(cmd, sizeof cmd, "for i in $(seq 80); do mkdir -p %s/steamapps/common/game$i/bin; done", root);
+    assert(system(cmd) == 0);
+    setenv("AG_STEAM_ROOT", root, 1);
+    setenv("AG_MULTIPLAYER", "steam", 1);
+    mp_init();
+    mp_status_text(st, sizeof st);
+    assert(strcmp(st, "libsteam_api.so not found") == 0);
+
+    snprintf(src, sizeof src, "%s/stub.c", root);
+    FILE *f = fopen(src, "w");
+    assert(f);
+    fprintf(f, "char *getenv(const char *);\nint SteamAPI_InitFlat(char *e) { (void)e; return getenv(\"STUB_STEAM_UP\") ? 0 : 2; }\n");
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) fprintf(f, "long SteamAPI_%s(void) { return 0; }\n", names[i]);
+    fclose(f);
+    /* the folder readdir gives last: the one a limit on the folders of a library would miss */
+    snprintf(cmd, sizeof cmd, "cd %s && ${CC:-cc} -shared -fPIC -w stub.c -o \"steamapps/common/$(ls -U steamapps/common | tail -n 1)/bin/libsteam_api.so\"", root);
+    assert(system(cmd) == 0);
+    mp_init();
+    mp_status_text(st, sizeof st);
+    assert(strcmp(st, "Can't reach Steam, is it running?") == 0 && !mp_steam_ready());
+    setenv("STUB_STEAM_UP", "1", 1);
+    mp_init();
+    assert(mp_steam_ready() && mp_active_mode() == MP_MODE_STEAM);
+    mp_shutdown();
+
+    unsetenv("STUB_STEAM_UP"); unsetenv("AG_STEAM_ROOT"); unsetenv("AG_MULTIPLAYER");
+    snprintf(cmd, sizeof cmd, "rm -r %s", root);
+    assert(system(cmd) == 0);
+    printf("  mp_net_test: Steam library search, reasons and retry ok\n");
+#endif
+}
+
 static void test_pia_aes128_and_sha1(void) {
     /* FIPS 197 Appendix C.1 (AES-128) */
     const uint8_t key[16] = {0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f};
@@ -655,6 +700,7 @@ int main(void) {
     test_scan_filter();
     test_vdf_library_parser();
     test_deferred_boot_init();
+    test_steam_discovery();
     test_pia_aes128_and_sha1();
 #ifndef _WIN32
     test_two_process_lan_session();
