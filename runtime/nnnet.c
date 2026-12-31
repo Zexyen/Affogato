@@ -63,7 +63,8 @@ void os_init_event(uint64_t key, int autoclear);          /* os_threads.c */
 uint32_t fr_check_user(Ctx *c, uint64_t uid) {       /* also used by nnsdk.c (GetFriendList) */
     uint64_t lo = rd64(uid), hi = rd64(uid + 8);
     if (!lo && !hi) return 0x479;
-    uint64_t flag = sdk_symbol("__nnDetailNintendoSdkRuntimeObjectFileRefer") ? SDK_BASE + 0xbfba40 : 0;      /* the SDK image's own flag byte */
+    /* this offset is from one game's SDK. Bayonetta 2's image is smaller, so reading it crashed Tag Climax's Find Partner */
+    uint64_t flag = SDK_IMAGE_SIZE > 0xbfba40 && sdk_symbol("__nnDetailNintendoSdkRuntimeObjectFileRefer") ? SDK_BASE + 0xbfba40 : 0;
     if (flag && rd8(flag)) {
         int account_user_is_open(uint64_t lo, uint64_t hi);       /* nnfs.c: the host's account model (ListOpenUsers is not an import of the game) */
         (void)c;
