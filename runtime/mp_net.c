@@ -22,7 +22,9 @@
 #ifndef _WIN32
 #include <dlfcn.h>
 #include <dirent.h>
+#include <spawn.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #endif
 
 #include "project_names.h"
@@ -1131,6 +1133,61 @@ static int steam_discover_and_bind(SteamFlatApi *out_api, char *loaded_path, siz
     return 0;
 }
 
+/* No usable library on this PC: agbuild, which every release has beside the game's program, downloads Valve's into the
+ * install folder and checks it. Waited for, as Steam has to be there before the game opens its sockets. 1: it's worth looking again */
+static int steam_download(void) {
+#ifdef __ANDROID__
+    return 0;
+#else
+    static int tried;                                      /* once a run, so being offline doesn't hold up local play every time */
+    char tool[600], root[512];
+    if (tried || !GetModuleFileNameA(NULL, root, sizeof root - 1)) return 0;
+    root[sizeof root - 1] = '\0';
+    char *sep = mp_last_sep(root);
+    if (!sep) return 0;
+    *sep = '\0';
+#ifdef _WIN32
+    snprintf(tool, sizeof tool, "%s\\agbuild.exe", root);
+#else
+    snprintf(tool, sizeof tool, "%s/agbuild", root);
+#endif
+    FILE *fp = fopen(tool, "rb");
+    if (!fp) return 0;                                     /* shortcut: a build from source has it elsewhere, look there too if anyone needs it */
+    fclose(fp);
+    if ((sep = mp_last_sep(root))) *sep = '\0';
+    tried = 1;
+    g_steam_why = "Downloading " MP_STEAM_LIB "...";
+    printf("mp_net: no usable " MP_STEAM_LIB " on this PC, downloading it\n");
+    int code = -1;
+#ifdef _WIN32
+    char cmd[1200];
+    snprintf(cmd, sizeof cmd, "\"%s\" runtimes --steam --repo \"%s\"", tool, root);
+    STARTUPINFOA si = {.cb = sizeof si};
+    PROCESS_INFORMATION pi;
+    if (CreateProcessA(tool, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        DWORD ec = 1;
+        if (WaitForSingleObject(pi.hProcess, 15000) == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &ec)) code = (int)ec;
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+#else
+    extern char **environ;
+    char *argv[] = {tool, "runtimes", "--steam", "--repo", root, NULL};
+    pid_t pid;
+    if (posix_spawn(&pid, tool, NULL, NULL, argv, environ) == 0) {
+        int st = 0;
+        for (uint64_t end = mp_now_ms() + 15000; mp_now_ms() < end; Sleep(50))
+            if (waitpid(pid, &st, WNOHANG) == pid) { code = WIFEXITED(st) ? WEXITSTATUS(st) : -1; break; }
+    }
+#endif
+    if (code) {
+        g_steam_why = "Couldn't download " MP_STEAM_LIB;
+        printf("mp_net: " MP_STEAM_LIB " was not downloaded (%d)\n", code);
+    }
+    return code == 0;
+#endif
+}
+
 static int steam_load_and_init(uint32_t app_id) {
     if (g_steam.initialized) return 1;
     memset(&g_steam, 0, sizeof g_steam);
@@ -1150,7 +1207,8 @@ static int steam_load_and_init(uint32_t app_id) {
     char loaded_path[512] = {0};
     char err_buf[256] = {0};
     uint32_t want_app = g_steam.app_id;
-    if (!steam_discover_and_bind(&g_steam, loaded_path, sizeof loaded_path, err_buf, sizeof err_buf)) {
+    if (!steam_discover_and_bind(&g_steam, loaded_path, sizeof loaded_path, err_buf, sizeof err_buf) &&
+        !(steam_download() && steam_discover_and_bind(&g_steam, loaded_path, sizeof loaded_path, err_buf, sizeof err_buf))) {
         g_steam.app_id = want_app;
         snprintf(g_steam.last_error, sizeof g_steam.last_error, "%s",
                  err_buf[0] ? err_buf : "Steam API library not found");
