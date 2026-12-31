@@ -49,13 +49,17 @@ No Steamworks file is part of this repository, and none may go into a release: i
 project is GPL-3.0. `runtime/steam_flat.h`
 declares the few functions used, and the library is loaded at run time from, in this order, `AG_STEAM_API`, the game's
 folders, and the player's own Steam games (64-bit, Steamworks SDK 1.50 or later; the path found is kept). `AG_STEAM_NO_SCAN=1`
-skips the search.
+skips the search. When none of those has a usable one, the game runs `agbuild runtimes --steam`, which downloads Valve's
+library on the player's PC from a pinned commit of [Steamworks.NET](https://github.com/rlabrecque/Steamworks.NET) (Valve has
+no public download of it), checks its SHA-256 and puts it in the install folder. It's tried once a run, only with
+`multiplayer = steam`, and a copy the player put there is left alone. A build from source has no `agbuild` beside the game's
+program, so run the command yourself there.
 
 ## For the player
 
-1. Steam mode: Steam runs and is logged in. If no library is found, install a 64-bit Steam game that has one or put `steam_api64.dll`
-   (Linux `libsteam_api.so`, macOS `libsteam_api.dylib`) beside the game. Spacewar doesn't help on Windows: it only has the
-   32-bit `steam_api.dll`. **Status** in PC Settings says what is missing, and opening local play again tries again.
+1. Steam mode: Steam runs and is logged in. The library comes from one of your Steam games, or is downloaded the first
+   time you open local play if none has it. If that fails, put `steam_api64.dll` (Linux `libsteam_api.so`, macOS
+   `libsteam_api.dylib`) beside the game yourself. Spacewar doesn't help on Windows: it only has the 32-bit `steam_api.dll`. **Status** in PC Settings says what is missing, and opening local play again tries again.
 2. PC Settings (F1) > Multiplayer > **Play over**: Steam or LAN.
 3. Host: make a room in the game's local play. Then **Invite Steam friends** or **Copy lobby code**.
 4. Join: accept the invite, or copy the code and choose **Join from clipboard**; then search for rooms in the game's local

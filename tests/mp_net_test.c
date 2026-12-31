@@ -600,7 +600,7 @@ static void test_steam_discovery(void) {
         "ISteamMatchmaking_GetLobbyData", "ISteamMatchmaking_SetLobbyData", "ISteamNetworkingMessages_SendMessageToUser",
         "ISteamNetworkingMessages_ReceiveMessagesOnChannel", "ISteamNetworkingMessages_AcceptSessionWithUser",
     };
-    char root[] = "/tmp/ag-steam.XXXXXX", cmd[512], src[128], st[64];
+    char root[] = "/tmp/ag-steam.XXXXXX", cmd[2048], src[128], st[64];
     assert(mkdtemp(root));
     snprintf(cmd, sizeof cmd, "for i in $(seq 80); do mkdir -p %s/steamapps/common/game$i/bin; done", root);
     assert(system(cmd) == 0);
@@ -627,10 +627,26 @@ static void test_steam_discovery(void) {
     assert(mp_steam_ready() && mp_active_mode() == MP_MODE_STEAM);
     mp_shutdown();
 
+    /* no game has it any more: agbuild beside the program gets it (here one that copies the stand-in) */
+    char exe[256], *slash;
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    assert(n > 0);
+    exe[n] = 0;
+    assert((slash = strrchr(exe, '/')));
+    *slash = 0;
+    snprintf(cmd, sizeof cmd, "cd %s && mv steamapps/common/*/bin/libsteam_api.so stub.so && printf '#!/bin/sh\\n[ \"$1 $2\" = \"runtimes --steam\" ] && cp %s/stub.so %s/libsteam_api.so\\n' > '%s/agbuild' && chmod +x '%s/agbuild'",
+             root, root, exe, exe, exe);
+    assert(system(cmd) == 0);
+    mp_init();
+    assert(mp_steam_ready() && mp_active_mode() == MP_MODE_STEAM);
+    mp_shutdown();
+    snprintf(cmd, sizeof cmd, "rm '%s/agbuild' '%s/libsteam_api.so'", exe, exe);
+    assert(system(cmd) == 0);
+
     unsetenv("STUB_STEAM_UP"); unsetenv("AG_STEAM_ROOT"); unsetenv("AG_MULTIPLAYER");
     snprintf(cmd, sizeof cmd, "rm -r %s", root);
     assert(system(cmd) == 0);
-    printf("  mp_net_test: Steam library search, reasons and retry ok\n");
+    printf("  mp_net_test: Steam library search, download, reasons and retry ok\n");
 #endif
 }
 

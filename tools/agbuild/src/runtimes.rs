@@ -5,6 +5,8 @@
 //! affogato-launcher(.exe): where runtime/nvn_vk_dlss.c, nvn_vk_fsr4.c, nvn_vk_xess.c and nvn_vk_fg.c look first. A file already
 //! there with the pinned SHA-256 is not downloaded again; a vendor whose files are there in another version (the
 //! player's own) is left as it is.
+//! `agbuild runtimes --steam` gets Valve's Steamworks library the same way: the game runs it when Steam multiplayer is on
+//! and no usable library was found on the PC (runtime/mp_net.c steam_download).
 
 use crate::util::sha256_file;
 use std::fs;
@@ -17,6 +19,8 @@ const DLSS_REPO: (&str, &str) = ("NVIDIA/DLSS", "9981c6350dc58c0ce21f024fd65e31e
 const FSR_REPO: (&str, &str) = ("GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "7539ae8b6568ad29ed78a753404351daf3b5cca7");
 /// Intel's XeSS SDK v3.0.2: XeSS Super Resolution 2.0.2 (libxess.dll, which has the Vulkan interface).
 const XESS_REPO: (&str, &str) = ("intel/xess", "8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0");
+/// Valve's Steamworks library, SDK 1.65. Valve has no public repository of it, so it comes from Steamworks.NET 2025.165.0.
+const STEAM_REPO: (&str, &str) = ("rlabrecque/Steamworks.NET", "ea51b029a5dbcb47a99d3c1fac930b811672ed32");
 
 /// a file of a vendor's repository: its path there, its SHA-256, its name in the install folder
 struct File(&'static str, &'static str, &'static str);
@@ -97,11 +101,43 @@ const INTEL: &[File] = &[
 #[cfg(not(windows))]
 const INTEL: &[File] = &[];
 
+#[cfg(windows)]
+const VALVE: &[File] = &[File(
+    "com.rlabrecque.steamworks.net/Plugins/steam_api64.dll",
+    "e6d9bafb9a41e42fba7b21553db49f8719027af3f0deb23ff86cfc44d60e776d",
+    "steam_api64.dll",
+)];
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const VALVE: &[File] = &[File(
+    "com.rlabrecque.steamworks.net/Plugins/libsteam_api.so",
+    "eb2dd015b84177cf4f4326fe578aab375fd8931bbbd719c7492420d9777007fe",
+    "libsteam_api.so",
+)];
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const VALVE: &[File] = &[File(
+    "com.rlabrecque.steamworks.net/Plugins/linuxarm64/libsteam_api.so",
+    "6010ff5049f0154a270092cb93729f1fc691d28e3b8a6f5fc6f8fcccfbd1e508",
+    "libsteam_api.so",
+)];
+#[cfg(target_os = "macos")]
+const VALVE: &[File] = &[File(
+    "com.rlabrecque.steamworks.net/Plugins/steam_api.bundle/Contents/MacOS/libsteam_api.dylib",
+    "a37faf19675b943a3c9717d25d9a881f5addb7f0ee728e03de7aac143ba759d2",
+    "libsteam_api.dylib",
+)];
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+)))]
+const VALVE: &[File] = &[];
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Vendor {
     Nvidia,
     Amd,
     Intel,
+    Valve,
 }
 
 impl Vendor {
@@ -110,6 +146,7 @@ impl Vendor {
             Vendor::Nvidia => DLSS_REPO,
             Vendor::Amd => FSR_REPO,
             Vendor::Intel => XESS_REPO,
+            Vendor::Valve => STEAM_REPO,
         }
     }
     fn files(self) -> &'static [File] {
@@ -117,6 +154,7 @@ impl Vendor {
             Vendor::Nvidia => NVIDIA,
             Vendor::Amd => AMD,
             Vendor::Intel => INTEL,
+            Vendor::Valve => VALVE,
         }
     }
     fn what(self) -> &'static str {
@@ -124,6 +162,7 @@ impl Vendor {
             Vendor::Nvidia => "NVIDIA DLSS (DLSS SDK v310.9.16)",
             Vendor::Amd => "AMD FSR 4 (FSR SDK v2.4.0)",
             Vendor::Intel => "Intel XeSS (XeSS SDK v3.0.2)",
+            Vendor::Valve => "Steamworks library (SDK 1.65)",
         }
     }
 }
@@ -275,11 +314,14 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
     }
 }
 
-/// agbuild runtimes --accept-licenses <nvidia,amd,intel> [--repo <folder>]
+/// agbuild runtimes [--steam] [--accept-licenses <nvidia,amd,intel>] [--repo <folder>]
 pub fn main(root: &Path, args: &[String]) -> i32 {
     let mut vendors = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        if a == "--steam" && !vendors.contains(&Vendor::Valve) {
+            vendors.push(Vendor::Valve);
+        }
         let list = match a.split_once('=') {
             Some(("--accept-licenses", v)) => Some(v.to_string()),
             None if a == "--accept-licenses" => it.next().cloned(),
@@ -302,7 +344,7 @@ pub fn main(root: &Path, args: &[String]) -> i32 {
         }
     }
     if vendors.is_empty() {
-        eprintln!("usage: agbuild runtimes --accept-licenses <nvidia,amd,intel> [--repo <folder>]");
+        eprintln!("usage: agbuild runtimes [--steam] [--accept-licenses <nvidia,amd,intel>] [--repo <folder>]");
         return 2;
     }
     match fetch(root, &vendors, &mut |l| println!("{}", l)) {
@@ -326,7 +368,7 @@ mod tests {
 
     #[test]
     fn pins_are_whole() {
-        for v in [Vendor::Nvidia, Vendor::Amd, Vendor::Intel] {
+        for v in [Vendor::Nvidia, Vendor::Amd, Vendor::Intel, Vendor::Valve] {
             for f in v.files() {
                 assert!(f.1.len() == 64 && f.1.bytes().all(|b| b.is_ascii_hexdigit()), "{}", f.2);
             }
@@ -337,7 +379,7 @@ mod tests {
     fn players_own_copy_is_left_alone() {
         let dir = std::env::temp_dir().join(format!("ag-runtimes-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        for v in [Vendor::Nvidia, Vendor::Amd, Vendor::Intel] {
+        for v in [Vendor::Nvidia, Vendor::Amd, Vendor::Intel, Vendor::Valve] {
             if let Some(f) = v.files().iter().find(|f| !f.2.starts_with("LICENSE")) {
                 fs::write(dir.join(f.2), b"the player's own").unwrap();
             }
@@ -345,7 +387,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         fs::write(dir.join("libnvidia-ngx-dlss.so.1.2.3"), b"the player's own, another version").unwrap();
         let mut lines = Vec::new();
-        assert!(fetch(&dir, &[Vendor::Nvidia, Vendor::Amd, Vendor::Intel], &mut |l| lines.push(l.to_string())).is_ok());
+        assert!(fetch(&dir, &[Vendor::Nvidia, Vendor::Amd, Vendor::Intel, Vendor::Valve], &mut |l| lines.push(l.to_string())).is_ok());
         assert!(lines.iter().all(|l| !l.contains("downloading")), "{:?}", lines);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -354,13 +396,13 @@ mod tests {
     fn players_own_copy_in_build_is_left_alone() {
         let dir = std::env::temp_dir().join(format!("ag-runtimes-build-test-{}", std::process::id()));
         fs::create_dir_all(dir.join("build")).unwrap();
-        for v in [Vendor::Nvidia, Vendor::Amd, Vendor::Intel] {
+        for v in [Vendor::Nvidia, Vendor::Amd, Vendor::Intel, Vendor::Valve] {
             if let Some(f) = v.files().iter().find(|f| !f.2.starts_with("LICENSE")) {
                 fs::write(dir.join("build").join(f.2), b"the player's own, beside the game").unwrap();
             }
         }
         let mut lines = Vec::new();
-        assert!(fetch(&dir, &[Vendor::Nvidia, Vendor::Amd, Vendor::Intel], &mut |l| lines.push(l.to_string())).is_ok());
+        assert!(fetch(&dir, &[Vendor::Nvidia, Vendor::Amd, Vendor::Intel, Vendor::Valve], &mut |l| lines.push(l.to_string())).is_ok());
         assert!(lines.iter().all(|l| !l.contains("downloading")), "{:?}", lines);
         fs::remove_dir_all(&dir).unwrap();
     }
