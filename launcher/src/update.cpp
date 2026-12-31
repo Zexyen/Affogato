@@ -144,7 +144,8 @@ void run_update(Paths paths, std::string tag, std::string url, std::string sha25
 		got.erase(at, archive.size() + 2);    // agbuild names the file first, and the band has room for the reason only
 	if (code)    // Witch Time #248: not a damaged download: the file could not be read, or agbuild did not run
 		return set(State::failed, "Cannot check the download: " + (got.empty() ? "build/agbuild" AG_EXE " did not start" : got));
-	if (got.substr(0, 64) != sha256)    // the size tells a cut or replaced download (a few KB) from changed bytes
+	// Steam's overlay makes ld.so print an error before the checksum, so look for it anywhere in the output (Hotel Luigi #277)
+	if (got.find(sha256) == std::string::npos)    // the size tells a cut or replaced download (a few KB) from changed bytes
 		return set(State::failed, "The download is damaged (checksum mismatch, " + std::to_string(fs::file_size(to_path(archive), ec)) + " bytes); try again");
 	set(State::working, "Unpacking " + tag + "...");
 	out = run_capture({"tar", "-xf", archive, "-C", dir + "/new"}, paths.build, &code);
