@@ -833,9 +833,10 @@ static int mp_skip_scan_subdir(const char *name) {
     return 0;
 }
 
+#define MP_SCAN_GAME_DIRS 4000                            /* folders looked into per game */
 typedef struct {
     const char *lib_name;
-    int dirs_visited;
+    int dirs_visited;                                      /* in the game being searched */
     uint64_t deadline_ms;
     int best_score;
     SteamFlatApi best_api;
@@ -868,8 +869,17 @@ static void mp_scan_consider_file(SteamLibScan *sc, const char *path) {
     }
 }
 
+static void mp_scan_add_subdir(char (**subdirs)[260], int *n, const char *name) {
+    if ((*n & 63) == 0) {
+        void *more = realloc(*subdirs, (size_t)(*n + 64) * sizeof **subdirs);
+        if (!more) return;
+        *subdirs = more;
+    }
+    snprintf((*subdirs)[(*n)++], sizeof **subdirs, "%s", name);
+}
+
 static void mp_scan_dir_for_steam_api(SteamLibScan *sc, const char *dir, int depth) {
-    if (sc->best_score >= 2 || depth > 7 || sc->dirs_visited >= 4000 || mp_now_ms() >= sc->deadline_ms) return;
+    if (sc->best_score >= 2 || depth > 7 || sc->dirs_visited >= MP_SCAN_GAME_DIRS || mp_now_ms() >= sc->deadline_ms) return;
     sc->dirs_visited++;
 
 #ifdef _WIN32
@@ -878,15 +888,14 @@ static void mp_scan_dir_for_steam_api(SteamLibScan *sc, const char *dir, int dep
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA(pattern, &fd);
     if (h == INVALID_HANDLE_VALUE) return;
-    char subdirs[64][260];
+    char (*subdirs)[260] = NULL;
     int nsub = 0;
     do {
         const char *name = fd.cFileName;
         if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (depth < 7 && nsub < 64 && !mp_skip_scan_subdir(name))
-                snprintf(subdirs[nsub++], sizeof subdirs[0], "%s", name);
+            if (depth < 7 && !mp_skip_scan_subdir(name)) mp_scan_add_subdir(&subdirs, &nsub, name);
         } else if (_stricmp(name, sc->lib_name) == 0) {
             char full[512];
             snprintf(full, sizeof full, "%s\\%s", dir, name);
@@ -896,14 +905,16 @@ static void mp_scan_dir_for_steam_api(SteamLibScan *sc, const char *dir, int dep
     } while (FindNextFileA(h, &fd));
     FindClose(h);
     for (int i = 0; i < nsub && sc->best_score < 2; i++) {
+        if (depth == 0) sc->dirs_visited = 0;              /* each game gets its own share, so a huge one can't use it all up */
         char child[512];
         snprintf(child, sizeof child, "%s\\%s", dir, subdirs[i]);
         mp_scan_dir_for_steam_api(sc, child, depth + 1);
     }
+    free(subdirs);
 #else
     DIR *d = opendir(dir);
     if (!d) return;
-    char subdirs[64][260];
+    char (*subdirs)[260] = NULL;
     int nsub = 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
@@ -914,8 +925,7 @@ static void mp_scan_dir_for_steam_api(SteamLibScan *sc, const char *dir, int dep
         struct stat st;
         if (lstat(full, &st) != 0 || S_ISLNK(st.st_mode)) continue;
         if (S_ISDIR(st.st_mode)) {
-            if (depth < 7 && nsub < 64 && !mp_skip_scan_subdir(name))
-                snprintf(subdirs[nsub++], sizeof subdirs[0], "%s", name);
+            if (depth < 7 && !mp_skip_scan_subdir(name)) mp_scan_add_subdir(&subdirs, &nsub, name);
         } else if (S_ISREG(st.st_mode) && strcmp(name, sc->lib_name) == 0) {
             mp_scan_consider_file(sc, full);
             if (sc->best_score >= 2) break;
@@ -923,10 +933,12 @@ static void mp_scan_dir_for_steam_api(SteamLibScan *sc, const char *dir, int dep
     }
     closedir(d);
     for (int i = 0; i < nsub && sc->best_score < 2; i++) {
+        if (depth == 0) sc->dirs_visited = 0;              /* each game gets its own share, so a huge one can't use it all up */
         char child[512];
         snprintf(child, sizeof child, "%s/%s", dir, subdirs[i]);
         mp_scan_dir_for_steam_api(sc, child, depth + 1);
     }
+    free(subdirs);
 #endif
 }
 
@@ -965,16 +977,21 @@ static void steam_cache_write(const char *cache_file, const char *path) {
     fclose(fp);
 }
 
+#ifdef _WIN32
+#define MP_STEAM_LIB "steam_api64.dll"
+#elif defined(__APPLE__)
+#define MP_STEAM_LIB "libsteam_api.dylib"
+#else
+#define MP_STEAM_LIB "libsteam_api.so"
+#endif
+static const char *volatile g_steam_why = "Steam unavailable";      /* why Steam isn't there, for the Status row */
+
 static int steam_discover_and_bind(SteamFlatApi *out_api, char *loaded_path, size_t path_cap,
                                    char *err_buf, size_t err_cap) {
+    const char *lib_name = MP_STEAM_LIB;
 #ifdef _WIN32
-    const char *lib_name = "steam_api64.dll";
     const char sep = '\\';
-#elif defined(__APPLE__)
-    const char *lib_name = "libsteam_api.dylib";
-    const char sep = '/';
 #else
-    const char *lib_name = "libsteam_api.so";
     const char sep = '/';
 #endif
     char cand[16][512];
@@ -1046,12 +1063,15 @@ static int steam_discover_and_bind(SteamFlatApi *out_api, char *loaded_path, siz
             continue;
         }
         if (!found_failed[0]) {
+#ifdef _WIN32
+            unsigned long load_err = (unsigned long)GetLastError();      /* before fopen changes it */
+#endif
             FILE *fp = fopen(cand[i], "rb");
             if (fp) {
                 fclose(fp);
                 snprintf(found_failed, sizeof found_failed, "%s", cand[i]);
 #ifdef _WIN32
-                found_err = (unsigned long)GetLastError();
+                found_err = load_err;
 #endif
             }
         }
@@ -1066,7 +1086,7 @@ static int steam_discover_and_bind(SteamFlatApi *out_api, char *loaded_path, siz
             SteamLibScan sc;
             memset(&sc, 0, sizeof sc);
             sc.lib_name = lib_name;
-            sc.deadline_ms = mp_now_ms() + 1500;
+            sc.deadline_ms = mp_now_ms() + 5000;          /* a cold hard disk is slow, and the path found is kept for the next start */
             for (int i = 0; i < nlibs && sc.best_score < 2; i++) {
                 char common[512];
                 snprintf(common, sizeof common, "%s%csteamapps%ccommon", libs[i], sep, sep);
@@ -1088,6 +1108,7 @@ static int steam_discover_and_bind(SteamFlatApi *out_api, char *loaded_path, siz
         }
     }
 
+    g_steam_why = found_failed[0] ? MP_STEAM_LIB " didn't load" : found_old_sdk > 0 ? MP_STEAM_LIB " is too old" : MP_STEAM_LIB " not found";
     if (err_buf && err_cap) {
         if (found_failed[0]) {
 #ifdef _WIN32
@@ -1156,7 +1177,7 @@ static int steam_load_and_init(uint32_t app_id) {
         ok = g_steam.Init() ? 1 : 0;
         if (!ok) snprintf(g_steam.last_error, sizeof g_steam.last_error, "SteamAPI_Init failed (is Steam running?)");
     }
-    if (!ok) return 0;
+    if (!ok) { g_steam_why = "Can't reach Steam, is it running?"; return 0; }
 
     g_steam.ManualDispatch_Init();
 
@@ -2186,9 +2207,9 @@ static void mp_apply_options_locked(void) {
                 if (mm) g_steam.MM_SetLobbyType(mm, g_steam_lobby_id, mp_steam_lobby_type());
             }
         } else {
-            static int logged_once;
-            if (!logged_once) {
-                logged_once = 1;
+            static const char *logged;
+            if (logged != g_steam_why) {                   /* once for each reason */
+                logged = g_steam_why;
                 printf("mp_net: Steam multiplayer unavailable (%s); falling back to offline solo LDN. "
                        "Place libsteam_api.so / steam_api64.dll beside the executable (or set multiplayer = lan).\n",
                        g_steam.last_error);
@@ -2240,7 +2261,8 @@ void mp_boot_init(void) {
 
 void mp_init(void) {
     AcquireSRWLockExclusive(&g_mp_init_lock);
-    if (g_mp_inited) { ReleaseSRWLockExclusive(&g_mp_init_lock); return; }
+    /* Steam that wasn't there is tried again each time local play opens, as it may be running or have its library by now */
+    if (g_mp_inited && !(g_cfg_mode == MP_MODE_STEAM && g_active_mode == MP_MODE_OFF)) { ReleaseSRWLockExclusive(&g_mp_init_lock); return; }
     mp_apply_options_locked();
     g_mp_inited = 1;
     ReleaseSRWLockExclusive(&g_mp_init_lock);
@@ -2736,7 +2758,7 @@ void mp_status_text(char *buf, size_t cap) {
         else if (g_role == 2) snprintf(buf, cap, "LAN joined (%u/%u)", g_net_info[0x67], g_net_info[0x66]);
         else snprintf(buf, cap, "LAN ready (UDP :%u)", g_lan_bound_port);
     } else {
-        snprintf(buf, cap, "Steam unavailable (offline)");
+        snprintf(buf, cap, "%s", g_cfg_mode == MP_MODE_LAN ? "LAN unavailable" : g_steam_why);
     }
     ReleaseSRWLockExclusive(&g_mp_lock);
 }
@@ -2779,9 +2801,9 @@ int mp_join_by_code(const char *code, char *msg_out, size_t msg_cap) {
         AcquireSRWLockExclusive(&g_mp_lock);
         int want = g_cfg_mode;
         ReleaseSRWLockExclusive(&g_mp_lock);
-        if (!g_mp_inited && want == MP_MODE_STEAM) mp_init();
+        if (want == MP_MODE_STEAM) mp_init();
         if (g_active_mode != MP_MODE_STEAM || !g_steam.initialized) {
-            if (msg_out) snprintf(msg_out, msg_cap, "Steam not connected");
+            if (msg_out) snprintf(msg_out, msg_cap, "%s", want == MP_MODE_STEAM ? g_steam_why : "Steam not connected");
             return 0;
         }
         AcquireSRWLockExclusive(&g_mp_lock);
