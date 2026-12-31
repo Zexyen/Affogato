@@ -42,7 +42,7 @@ typedef struct {
                                | fsr3_performance (4) | fsr3_ultra_performance (5): FSR 3.1 upscaling to the internal resolution; 6 .. 10 DLSS,
                                11 .. 15 FSR 4, 16 .. 20 XeSS, 21 .. 25 FSR 1 spatial (EASU + RCAS), 26 .. 30 TAA / TAAU (built-in lightweight
                                single-pass temporal AA/upscaling) in the same order; env AG_UPSCALER wins */
-    float sharpness;        /* [witchtime] issue 119: sharpness = 0 .. 100 in the file, 0 .. 1 here; 0 = off. The upscaled picture is sharpened (nvn_vk_fsr.c fsr_run: any upscaler mode); env AG_SHARPNESS wins */
+    float sharpness;        /* [witchtime] issue 119: sharpness = 0 .. 100 in the file, 0 .. 1 here; 0 = off. The upscaled picture is sharpened (nvn_vk_fsr.c fsr_run: any upscaler mode), or the finished one without an upscaler (fsr1_present); env AG_SHARPNESS wins */
     int frame_gen_no_hud;   /* [witchtime] frame_generation_hud = on | off: off = the generator is not given the picture without the HUD (nvn_vk_fg.c fg_draw) */
     int frame_gen_on, frame_gen_kind;      /* [witchtime] the file's frame_generation = off | on and frame_generator = fsr (1) | dlss (2) | warp (3) */
     int frame_gen;          /* [witchtime] what runs: 0 off | 1 fsr | 2 dlss | 3 warp (built-in Motion Warp extrapolation, all platforms) | 4 test (AG_FRAMEGEN only) (nvn_vk_fg.c); env AG_FRAMEGEN = off | on | fsr | dlss | warp | test wins */

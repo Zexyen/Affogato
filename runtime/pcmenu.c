@@ -173,7 +173,7 @@ static const Row k_rows[] = {
       "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance", "XeSS Native AA", "XeSS Quality", "XeSS Balanced", "XeSS Performance", "XeSS Ultra Performance",
       "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance",
       "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance"}, PG_GRAPHICS},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
-    {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 1, FSR 3, DLSS, FSR 4, XeSS or TAA alike). Needs Upscaling on. High values can show bright outlines and more noise.", "AG_SHARPNESS", "0", A_LIVE, 0,
+    {"sharpness", "Sharpness", "Sharpens the picture, after the upscaler when one is on. With Upscaling off it sharpens the HUD too. High values can show bright outlines and more noise.", "AG_SHARPNESS", "0", A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
     {"frame_generation", "Frame generation", "Experimental. Doubles the on-screen frame rate (needs 2x display refresh, e.g. 60 Hz for 30 fps / 120 Hz for 60 fps, or vsync off). Motion Warp is built in (all platforms, any upscaler, 0 added latency). FSR and DLSS (Windows) need a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and their DLLs beside " PROJECT_LAUNCHER ".exe.", "AG_FRAMEGEN", "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}, PG_GRAPHICS},      /* [witchtime] issue 119 (nvn_vk_fg.c) */

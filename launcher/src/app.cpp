@@ -118,7 +118,7 @@ const std::vector<SettingDef>& setting_defs()
 			 {"xess", "XeSS Native AA"}, {"xess_quality", "XeSS Quality"}, {"xess_balanced", "XeSS Balanced"}, {"xess_performance", "XeSS Performance"}, {"xess_ultra_performance", "XeSS Ultra Performance"},
 			 {"fsr1", "FSR 1"}, {"fsr1_quality", "FSR 1 Quality"}, {"fsr1_balanced", "FSR 1 Balanced"}, {"fsr1_performance", "FSR 1 Performance"}, {"fsr1_ultra_performance", "FSR 1 Ultra Performance"},
 			 {"taa", "TAA"}, {"taa_quality", "TAA Quality"}, {"taa_balanced", "TAA Balanced"}, {"taa_performance", "TAA Performance"}, {"taa_ultra_performance", "TAA Ultra Performance"}}, 2},
-		{"sharpness", "Sharpness", "Sharpens the picture after the upscaler; needs Upscaling on",
+		{"sharpness", "Sharpness", "Sharpens the picture, with or without Upscaling",
 			{{"0", "Off"}, {"20", "20 %"}, {"40", "40 %"}, {"60", "60 %"}, {"80", "80 %"}, {"100", "100 %"}}, 2},
 		{"frame_generation", "Frame generation", "Motion Warp: built in; FSR/DLSS: DLLs + upscaler", {{"off", "Off"}, {"on", "On"}}, 2},
 		{"frame_generator", "Frame generation: type", "Motion Warp (built in), FSR, or DLSS (RTX 40+)", {{"fsr", "FSR"}, {"dlss", "DLSS"}, {"warp", "Motion Warp"}}, 2},
