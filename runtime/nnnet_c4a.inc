@@ -465,6 +465,11 @@ static void socket_Send(Ctx *c) {                         /* (fd, const void *, 
     so_put(o);
     if (e) so_fail(c, e); else RETI(r);
 }
+/* Winsock has no MSG_DONTWAIT and recv would wait forever on a blocking socket, so ask first. Errors count as readable so recv can report them. */
+static int so_readable_now(SoObj *o) {
+    WSAPOLLFD p = {.fd = o->s, .events = POLLRDNORM};
+    return WSAPoll(&p, 1, 0) != 0;
+}
 static void socket_Recv(Ctx *c) {                         /* (fd, void *, size_t, int flags) */
     uint64_t buf = A1, sz = A2;
     int msg_flags = (int)A3, fd_flags = 0;
@@ -482,10 +487,8 @@ static void socket_Recv(Ctx *c) {                         /* (fd, void *, size_t
         if (vr > 0) { so_put(o); RETI(vr); return; }
         if (o->vudp_only) { so_put(o); so_fail(c, 11); return; }
     }
+    if ((msg_flags & SO_MSG_DONTWAIT) && !so_readable_now(o)) { so_put(o); so_fail(c, 11); return; }
     int hf = (msg_flags & SO_MSG_PEEK) ? MSG_PEEK : 0;
-#ifndef _WIN32
-    if (msg_flags & SO_MSG_DONTWAIT) hf |= MSG_DONTWAIT;
-#endif
     int r = recv(o->s, (char *)(uintptr_t)buf, (int)sz, hf);
     int e = r < 0 ? so_wsa_errno(WSAGetLastError(), 0) : 0;
     so_put(o);
@@ -561,10 +564,8 @@ static void socket_RecvFrom(Ctx *c) {                     /* (fd, void *, size_t
     struct sockaddr_in a;
     so_socklen_t alen = sizeof a;
     memset(&a, 0, sizeof a);
+    if ((msg_flags & SO_MSG_DONTWAIT) && !so_readable_now(o)) { so_put(o); so_fail(c, 11); return; }
     int hf = peek ? MSG_PEEK : 0;
-#ifndef _WIN32
-    if (msg_flags & SO_MSG_DONTWAIT) hf |= MSG_DONTWAIT;
-#endif
     int r = recvfrom(o->s, (char *)(uintptr_t)buf, (int)sz, hf, (struct sockaddr *)&a, &alen);
     int e = r < 0 ? so_wsa_errno(WSAGetLastError(), 0) : 0;
     so_put(o);
