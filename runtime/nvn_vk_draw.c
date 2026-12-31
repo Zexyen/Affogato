@@ -2874,6 +2874,8 @@ static VkImageView vt_view(VTex *vt, const EView *e, int dim, int attach) {
         for (int i = 0; i < 4; i++) { z[i] = e->swz[i] < 6 ? e->swz[i] : 0; if (swap && (z[i] == 2 || z[i] == 4)) z[i] ^= 6; }      /* R (2) <-> B (4) */
         ci.components.r = sw[z[0]]; ci.components.g = sw[z[1]]; ci.components.b = sw[z[2]]; ci.components.a = sw[z[3]];
     }
+    VkImageViewUsageCreateInfo vu = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    if (!attach && !vt->t) { vu.usage = VK_IMAGE_USAGE_SAMPLED_BIT; ci.pNext = &vu; }      /* an image of ours, only sampled here: a generated picture's sRGB format has no storage (fsr1_present) */
     VkResult r = vkCreateImageView(V.device, &ci, NULL, &n->view);
     if (r != VK_SUCCESS) vkd_fail("vkCreateImageView (type %d, format %d of image format %d, levels %d+%d, layers %d+%d of %d, attach %d): %s", (int)ci.viewType, (int)ci.format, (int)vt->fmt, e->lvl0, e->nlvl, e->lay0, e->nlay, vt->layers, attach, vk_result_name(r));
     n->next = vt->views; vt->views = n; R.views++;

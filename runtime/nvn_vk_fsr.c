@@ -510,6 +510,7 @@ static int fg_is_warp(void) { return gfx_options()->frame_gen == 3; }      /* FG
 static int ao_want(void); static void ao_run(Tex *col, Tex *depth, int mode); static void ao_shutdown(void);      /* nvn_vk_ao.c */
 static int fsr_want(void) { rs_scale(); return g_rs_mode >= 1 && (fsr_is_fsr1(g_rs_mode) ? F1.ok >= 0 : fsr_is_taa(g_rs_mode) ? (F.ok >= 0 && T.ok >= 0) : F.ok >= 0); }      /* the mode as latched with the scales (rs_scale) */
 static int fsr_temporal(void) { rs_scale(); return g_rs_mode >= 1 && !fsr_is_fsr1(g_rs_mode) && F.ok >= 0 && (!fsr_is_taa(g_rs_mode) || T.ok >= 0); }      /* temporal upscalers only (jitter, dither, temporal history) */
+static int fsr1_sharp_only(void) { return !fsr_want() && gfx_options()->sharpness > 0.0f; }      /* Hotel Luigi #278: no upscaler runs, so the present sharpens the finished picture */
 static int fsr_need_mv(void) { return fsr_temporal() || (fg_is_warp() && F.ok >= 0); }      /* motion vectors needed: temporal upscaler or Motion Warp FG */
 /* the scene's scale is the picture's / this (AMD's ratios); 1 where FSR cannot run, so the scene is never left small without it */
 static const char *fsr_mv_unable(void);
@@ -982,14 +983,17 @@ static void fsr1_scene_run(Tex *col, int fx) {
 }
 
 /* vk_present2: spatial FSR 1 EASU (+ optional RCAS) from the window texture crop into tgt when upscaling to the display
- * (or sharpening at 1:1 when the scene pass did not already run RCAS). Returns 1 if written to tgt, 0 to fall back to blit.
+ * (or sharpening at 1:1 when the scene pass did not already run RCAS). Without an upscaler (fsr1_sharp_only) the picture is scaled
+ * by the same linear blit as ever and only then sharpened, so the window gets the whole effect at any resolution_scale.
+ * Returns 1 if written to tgt, 0 to fall back to blit.
  * win: the game's window texture, whose format says what src holds (a generated RGBA16F picture does not name it). */
 static int fsr1_present(VTex *src, const VTex *win, const int s4[4], VkImage tgt, const VkImageBlit *dst_blit, int restore_transfer_src) {
-    if (!fsr_is_fsr1(g_rs_mode) || F1.ok < 0 || !restore_transfer_src) return 0;      /* rs_reduce intermediates lack SAMPLED_BIT and only run on >2x downscale */
+    int fsr1 = fsr_is_fsr1(g_rs_mode);
+    if (F1.ok < 0 || !(fsr1 ? restore_transfer_src : fsr1_sharp_only())) return 0;      /* FSR 1 leaves a >2x downscale (rs_reduce) to the blit */
     int sw = s4[2], sh = s4[3];
     int dw = dst_blit->dstOffsets[1].x - dst_blit->dstOffsets[0].x;
     int dh = dst_blit->dstOffsets[1].y - dst_blit->dstOffsets[0].y;
-    int upscale = dw >= sw && dh >= sh && (dw > sw || dh > sh);
+    int scale = dw != sw || dh != sh, upscale = fsr1 && scale && dw >= sw && dh >= sh, blit = !fsr1 && scale;
     int sharp = gfx_options()->sharpness > 0.0f && F1.scene_frame != F.frame - 1;
     if ((!upscale && !sharp) || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return 0;
     if (!fsr1_setup()) return 0;
@@ -998,12 +1002,12 @@ static int fsr1_present(VTex *src, const VTex *win, const int s4[4], VkImage tgt
     memset(&e, 0, sizeof e);
     if (src->t) e.format = src->t->b.format;
     e.nlvl = 1; e.nlay = 1; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
-    VkImageView src_view = vt_view(src, &e, DIM_2D, 0);
-    vt_layout(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    int ow = upscale ? dw : sw, oh = upscale ? dh : sh;
+    VkImageView src_view = blit ? VK_NULL_HANDLE : vt_view(src, &e, DIM_2D, 0);
+    if (!blit) vt_layout(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    int ow = upscale || blit ? dw : sw, oh = upscale || blit ? dh : sh;
     fsr1_img_ensure(&F1.p_out, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh);
-    if (upscale && sharp) fsr1_img_ensure(&F1.p_sharp, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh);
-    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    if ((upscale && sharp) || blit) fsr1_img_ensure(&F1.p_sharp, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh);
+    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
     struct { float con0[4], con1[4]; uint32_t dim[4]; } u;
     FImg *out = &F1.p_out;
     if (upscale) {
@@ -1019,6 +1023,16 @@ static int fsr1_present(VTex *src, const VTex *win, const int s4[4], VkImage tgt
             fsr1_dispatch(F1.pipe_rcas, F1.p_out.all, VK_IMAGE_LAYOUT_GENERAL, F1.p_sharp.lvl[0], &u, sizeof u, dw, dh);
             out = &F1.p_sharp;
         }
+    } else if (blit) {
+        VkImageBlit sb = *dst_blit;
+        sb.dstOffsets[0].x = 0; sb.dstOffsets[0].y = 0; sb.dstOffsets[1].x = dw; sb.dstOffsets[1].y = dh;
+        vkCmdBlitImage(R.cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, F1.p_out.vt->img, VK_IMAGE_LAYOUT_GENERAL, 1, &sb, VK_FILTER_LINEAR);
+        fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        u.con0[0] = exp2f(2.0f * gfx_options()->sharpness - 2.0f); u.con0[1] = u.con0[2] = u.con0[3] = 0.0f;
+        u.con1[0] = 0.0f; u.con1[1] = 0.0f; u.con1[2] = (float)(dw - 1); u.con1[3] = (float)(dh - 1);
+        u.dim[0] = (uint32_t)dw; u.dim[1] = (uint32_t)dh; u.dim[2] = space; u.dim[3] = 0u;
+        fsr1_dispatch(F1.pipe_rcas, F1.p_out.all, VK_IMAGE_LAYOUT_GENERAL, F1.p_sharp.lvl[0], &u, sizeof u, dw, dh);
+        out = &F1.p_sharp;
     } else {
         u.con0[0] = exp2f(2.0f * gfx_options()->sharpness - 2.0f); u.con0[1] = u.con0[2] = u.con0[3] = 0.0f;
         u.con1[0] = (float)s4[0]; u.con1[1] = (float)s4[1]; u.con1[2] = (float)(s4[0] + sw - 1); u.con1[3] = (float)(s4[1] + sh - 1);
@@ -1032,7 +1046,7 @@ static int fsr1_present(VTex *src, const VTex *win, const int s4[4], VkImage tgt
     VkFilter flt = (ow == dw && oh == dh) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
     vkCmdBlitImage(R.cmd, out->vt->img, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, flt);
     vt_layout(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);      /* fl_capture expects vt in TRANSFER_SRC */
-    if (F1.pres_runs++ == 0) printf("nvn_vk_fsr1: first present pass %dx%d to %dx%d (%s%s, space %u)\n", sw, sh, dw, dh, upscale ? "EASU" : "", upscale && sharp ? "+RCAS" : sharp ? "RCAS" : "", space);
+    if (F1.pres_runs++ == 0) printf("nvn_vk_fsr1: first present pass %dx%d to %dx%d (%s%s, space %u)\n", sw, sh, dw, dh, upscale ? "EASU" : blit ? "blit+" : "", upscale && sharp ? "+RCAS" : sharp ? "RCAS" : "", space);
     return 1;
 }
 
@@ -2013,14 +2027,16 @@ static void fsr_present(void) {
     if (!fsr_need_mv() && F.img[FI_MV].vt) {
         vt_garbage(F.img[FI_MV].vt); memset(&F.img[FI_MV], 0, sizeof F.img[FI_MV]);
     }
-    if (!fsr_is_fsr1(g_rs_mode) && (F1.s_out.vt || F1.p_out.vt)) {
-        if (F1.s_out.vt) vt_garbage(F1.s_out.vt);
+    if (!fsr_is_fsr1(g_rs_mode) && F1.s_out.vt) {
+        vt_garbage(F1.s_out.vt);
         if (F1.s_sharp.vt) vt_garbage(F1.s_sharp.vt);
-        if (F1.p_out.vt) vt_garbage(F1.p_out.vt);
-        if (F1.p_sharp.vt) vt_garbage(F1.p_sharp.vt);
         memset(&F1.s_out, 0, sizeof F1.s_out); memset(&F1.s_sharp, 0, sizeof F1.s_sharp);
-        memset(&F1.p_out, 0, sizeof F1.p_out); memset(&F1.p_sharp, 0, sizeof F1.p_sharp);
         F1.scene_out = NULL;
+    }
+    if (!fsr_is_fsr1(g_rs_mode) && !fsr1_sharp_only() && F1.p_out.vt) {      /* fsr1_sharp_only still draws with these */
+        vt_garbage(F1.p_out.vt);
+        if (F1.p_sharp.vt) vt_garbage(F1.p_sharp.vt);
+        memset(&F1.p_out, 0, sizeof F1.p_out); memset(&F1.p_sharp, 0, sizeof F1.p_sharp);
     }
     if (g_mvlog.on > 0) {
         if (F.frame % 300 == 0) printf("nvn_vk_fsr: motion blocks, frame %lld: %d pre-pass draws, %d blocks: %d with last frame's bytes (%d of them changed), %d the game named no slot for, %d whose slot was not drawn last frame; %d draws with a vertex stream from a compute buffer, %d whose vertex stage reads a storage buffer; velocity pass: %d draws, %d pipelines so far (%.1f ms in all, %d stages without)\n",
